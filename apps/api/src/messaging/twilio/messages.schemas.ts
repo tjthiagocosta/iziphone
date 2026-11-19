@@ -8,6 +8,8 @@ import type {
 
 const RawPayloadSchema = z.record(z.string(), z.unknown());
 
+export const TWILIO_API_BASE_URL = 'https://api.twilio.com';
+
 const TwilioMessagesCreateResponseSchema = z.looseObject({
   sid: z.string().regex(/^(SM|MM)[0-9a-fA-F]{32}$/),
   status: z.string().optional(),
@@ -96,6 +98,65 @@ const TwilioStatusPayloadSchema = z.looseObject({
   ChannelStatusMessage: OptionalFormValueSchema,
 });
 
+/*
+ * A message as the REST API lists it, read for the catch-up that stores the
+ * incoming texts the webhook missed (docs/decisions/0019). The SDK hands back
+ * class instances that also carry the client, and with it the credentials, so
+ * only the fields named here leave this boundary: the object schema drops the
+ * rest. Sender and destination go through the same rules as the webhook's
+ * `From` and `To`, so a text stores identically whichever way it came.
+ */
+const ListedMessageSchema = z.object({
+  sid: z.string().regex(/^(SM|MM)[0-9a-f]{32}$/i),
+  accountSid: z.string().regex(/^AC[0-9a-f]{32}$/i),
+  from: z.string().transform((value, ctx) => {
+    const address = toMessageAddress(value);
+    if (address === null) {
+      ctx.addIssue({ code: 'custom', message: 'Invalid message sender' });
+      return z.NEVER;
+    }
+    return address.value;
+  }),
+  to: z.string().transform((value, ctx) => {
+    const normalized = normalizePhoneNumber(value);
+    if (normalized === null) {
+      ctx.addIssue({ code: 'custom', message: 'Invalid phone number' });
+      return z.NEVER;
+    }
+    return normalized;
+  }),
+  /** Blank becomes null, as an empty `Body` does on the webhook. */
+  body: z
+    .string()
+    .nullish()
+    .transform((value) => value?.trim() || null),
+  direction: z.string(),
+  status: z.string(),
+  numMedia: z
+    .string()
+    .regex(/^\d+$/)
+    .transform((value) => Number.parseInt(value, 10)),
+  dateCreated: z.date(),
+  messagingServiceSid: z
+    .string()
+    .nullish()
+    .transform((value) => value ?? null),
+});
+
+const ListedMediaSchema = z.object({
+  sid: z.string().regex(/^ME[0-9a-f]{32}$/i),
+  contentType: z.string().min(1),
+  parentSid: z.string(),
+});
+
+/** Only a finished incoming text is the webhook's to have stored. */
+const ReceivedInboundSchema = z.object({
+  direction: z.literal('inbound'),
+  status: z.literal('received'),
+});
+
+export type TwilioListedMessage = z.infer<typeof ListedMessageSchema>;
+
 export type TwilioMessagesCreateResponse = z.infer<
   typeof TwilioMessagesCreateResponseSchema
 >;
@@ -130,6 +191,76 @@ export function normalizeTwilioInboundEvent(
     keyword: parsed.OptOutType?.toUpperCase() ?? null,
     media,
     rawPayload,
+  };
+}
+
+/**
+ * Whether a listed message is an incoming text Twilio has finished receiving.
+ * Anything else, an outgoing message or one still arriving, is not a text the
+ * webhook missed, and is passed over rather than counted as unreadable.
+ */
+export function isReceivedInbound(resource: unknown): boolean {
+  return ReceivedInboundSchema.safeParse(resource).success;
+}
+
+/** Throws a `ZodError` when the resource is not a message this side can read. */
+export function parseTwilioListedMessage(
+  resource: unknown,
+): TwilioListedMessage {
+  return ListedMessageSchema.parse(resource);
+}
+
+/**
+ * A listed incoming text as the inbound webhook would have delivered it. The
+ * media URLs are the ones the webhook's `MediaUrlN` carry, so the media
+ * ingestion fetches them unchanged and with the same credentials rule.
+ * Throws a `ZodError` when a media resource does not parse or belongs to
+ * another message.
+ */
+export function toListedInboundEvent(
+  message: TwilioListedMessage,
+  mediaResources: readonly unknown[],
+): MessagingTransportInboundEvent {
+  const media = mediaResources.map((resource) =>
+    ListedMediaSchema.refine((item) => item.parentSid === message.sid, {
+      message: 'Media belongs to another message',
+      path: ['parentSid'],
+    }).parse(resource),
+  );
+  const providerTimestamp = message.dateCreated.toISOString();
+
+  return {
+    provider: 'TWILIO',
+    channel: media.length > 0 ? 'MMS' : 'SMS',
+    providerMessageId: message.sid,
+    providerTimestamp,
+    from: message.from,
+    to: message.to,
+    body: message.body,
+    // The REST resource does not say which opt-out keyword Twilio recognised;
+    // the store path reads the body instead.
+    keyword: null,
+    media: media.map((item) => ({
+      url: `${TWILIO_API_BASE_URL}/2010-04-01/Accounts/${message.accountSid}/Messages/${message.sid}/Media/${item.sid}`,
+      mimeType: item.contentType,
+      fileName: item.sid,
+    })),
+    rawPayload: {
+      sid: message.sid,
+      accountSid: message.accountSid,
+      from: message.from,
+      to: message.to,
+      body: message.body,
+      direction: message.direction,
+      status: message.status,
+      numMedia: message.numMedia,
+      dateCreated: providerTimestamp,
+      messagingServiceSid: message.messagingServiceSid,
+      media: media.map((item) => ({
+        sid: item.sid,
+        contentType: item.contentType,
+      })),
+    },
   };
 }
 

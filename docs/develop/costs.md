@@ -18,6 +18,14 @@ Console, under Twilio's fees; the requests the admin console makes to read
 the messaging services and their campaigns, and to put a number in one, are
 not billed. See [Phone numbers](../admin/phone-numbers.md).
 
+The API also reads back the incoming texts its webhook missed
+([0019](../decisions/0019-missed-incoming-texts-are-read-back-from-twilio.md)).
+That is about one request every five minutes for each number that can text,
+to list its recent messages, plus one for each missed picture message, to
+list its media. They are reads of the account's own message log, of the same
+kind as the messaging service reads above, and are not billed; the texts they
+find were billed by Twilio when they arrived.
+
 Object storage is billed by whoever hosts your bucket. Because the API copies
 each recording into the bucket and deletes it at Twilio, the audio you keep is
 charged by your storage provider rather than by Twilio — see

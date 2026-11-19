@@ -1,14 +1,18 @@
 import type { Prisma, PrismaClient } from '@repo/db';
-import type { MessageActivityNotifier } from './activity-notifier.js';
-import type { MessageConversationService } from './conversation.service.js';
+import type { PublishConnection } from '@repo/events';
+import type { ApiConfig } from '../config.js';
+import type { MediaStore } from '../media-store/index.js';
+import { MessageActivityNotifier } from './activity-notifier.js';
+import { MessageConversationService } from './conversation.service.js';
 import { lineOwnerOf } from './conversation-scope.js';
 import type { MessagingLogger } from './logger.js';
-import type { MessagingMediaService } from './media.service.js';
+import { MessagingMediaService } from './media.service.js';
 import type {
   MessagingTransport,
   MessagingTransportInboundEvent,
   MessagingTransportStatusEvent,
 } from './transport.js';
+import { TwilioMessagesService } from './twilio/messages.service.js';
 import { classifyWebhookWriteFailure } from './webhook-failure.js';
 
 /*
@@ -41,6 +45,31 @@ export interface WebhookProcessResult {
   outcome: 'processed' | 'deduplicated' | 'quarantined' | 'orphaned';
 }
 
+/** What became of one inbound text handed to the store path. */
+export interface InboundStoreResult {
+  outcome: 'processed' | 'deduplicated' | 'quarantined';
+}
+
+/**
+ * When a text the webhook missed really arrived, for a text the catch-up
+ * stores after the fact. The webhook passes none: its text arrives now.
+ */
+export interface InboundArrival {
+  receivedAt: Date;
+}
+
+/**
+ * The suppression changed between this transaction's read of it and its
+ * write. The transaction rolls back and the text is tried again on the next
+ * run, against what the suppression is then.
+ */
+export class SuppressionChangedError extends Error {
+  constructor() {
+    super('The suppression changed while a caught-up keyword was applied');
+    this.name = 'SuppressionChangedError';
+  }
+}
+
 type OptOutAction =
   | { action: 'suppress'; keyword: string }
   | { action: 'release'; keyword: string }
@@ -48,9 +77,11 @@ type OptOutAction =
 
 /** One run of the inbound transaction. */
 type InboundAttempt =
-  | { kind: 'stored'; result: WebhookProcessResult }
+  | { kind: 'stored'; result: InboundStoreResult }
   | { kind: 'duplicate' }
   | { kind: 'lost-race'; constraint: string | null; error: unknown };
+
+type SuppressionPair = { contactId: string; sourcePhoneNumberId: string };
 
 export class MessageWebhookService {
   private readonly db: PrismaClient;
@@ -76,13 +107,31 @@ export class MessageWebhookService {
    * at the same time is run again, because it rolled back and kept nothing.
    */
   async processInboundEvent(payload: unknown): Promise<WebhookProcessResult> {
-    const event = this.transport.normalizeInboundEvent(payload);
-    const dedupeKey = `inbound:${event.providerMessageId}`;
+    return this.storeInboundEvent(
+      this.transport.normalizeInboundEvent(payload),
+    );
+  }
 
-    const attempt = await this.attemptInbound(event, dedupeKey);
+  /**
+   * The one path every inbound text is stored through, whether the webhook
+   * delivered it or the catch-up found it at the provider afterwards.
+   *
+   * A text given an `arrival` sorts at that time, never moves its thread's
+   * last activity backwards, and changes the suppression only when its
+   * keyword is newer than everything already known about the pair
+   * (`keywordIsNewest`). A text without one arrives now, which is newer than
+   * anything stored, so it takes the plain writes.
+   */
+  async storeInboundEvent(
+    event: MessagingTransportInboundEvent,
+    arrival?: InboundArrival,
+  ): Promise<InboundStoreResult> {
+    const dedupeKey = inboundDedupeKey(event.providerMessageId);
+
+    const attempt = await this.attemptInbound(event, dedupeKey, arrival);
 
     if (attempt.kind !== 'lost-race') {
-      return this.inboundOutcome(event, attempt);
+      return this.inboundOutcome(event, attempt, arrival);
     }
 
     this.log.warn(
@@ -90,7 +139,9 @@ export class MessageWebhookService {
         providerMessageId: event.providerMessageId,
         constraint: attempt.constraint,
       },
-      'Retrying inbound message webhook after another delivery won a unique key',
+      arrival
+        ? 'Retrying a caught-up inbound message after another delivery won a unique key'
+        : 'Retrying inbound message webhook after another delivery won a unique key',
     );
 
     /*
@@ -98,26 +149,29 @@ export class MessageWebhookService {
      * conversation it created. A second loss is reported as a failure rather
      * than swallowed: the provider gets a 5xx and the error is logged.
      */
-    const retry = await this.attemptInbound(event, dedupeKey);
+    const retry = await this.attemptInbound(event, dedupeKey, arrival);
 
     if (retry.kind === 'lost-race') {
       throw retry.error;
     }
 
-    return this.inboundOutcome(event, retry);
+    return this.inboundOutcome(event, retry, arrival);
   }
 
   private inboundOutcome(
     event: MessagingTransportInboundEvent,
     attempt: Exclude<InboundAttempt, { kind: 'lost-race' }>,
-  ): WebhookProcessResult {
+    arrival: InboundArrival | undefined,
+  ): InboundStoreResult {
     if (attempt.kind === 'stored') {
       return attempt.result;
     }
 
     this.log.info(
       { providerMessageId: event.providerMessageId, channel: event.channel },
-      'Ignored an inbound message webhook the provider already delivered',
+      arrival
+        ? 'Ignored a caught-up inbound message that was already stored'
+        : 'Ignored an inbound message webhook the provider already delivered',
     );
 
     return { outcome: 'deduplicated' };
@@ -126,6 +180,7 @@ export class MessageWebhookService {
   private async attemptInbound(
     event: MessagingTransportInboundEvent,
     dedupeKey: string,
+    arrival: InboundArrival | undefined,
   ): Promise<InboundAttempt> {
     try {
       const result = await this.db.$transaction(
@@ -203,16 +258,9 @@ export class MessageWebhookService {
                 event: 'inbound',
                 payload: event.rawPayload,
               }),
-            },
-          });
-
-          await tx.messageConversation.update({
-            where: { id: conversation.id },
-            data: {
-              unreadCount: {
-                increment: 1,
-              },
-              lastMessageAt: message.createdAt,
+              // Where the text sorts in its thread. Left to the column
+              // default for the webhook, whose text arrives now.
+              ...(arrival ? { createdAt: arrival.receivedAt } : {}),
             },
           });
 
@@ -222,27 +270,46 @@ export class MessageWebhookService {
             sourcePhoneNumberId: conversation.sourcePhoneNumberId,
           };
 
-          if (optOut?.action === 'suppress') {
-            await tx.messageSuppression.upsert({
-              where: { contactId_sourcePhoneNumberId: suppressionPair },
-              update: {
-                keyword: optOut.keyword,
-                reason: 'Inbound STOP keyword',
-                suppressedAt: message.createdAt,
-                releasedAt: null,
-              },
-              create: {
-                ...suppressionPair,
-                keyword: optOut.keyword,
-                reason: 'Inbound STOP keyword',
-                suppressedAt: message.createdAt,
+          if (arrival) {
+            await this.fileCaughtUp(tx, {
+              conversationId: conversation.id,
+              receivedAt: arrival.receivedAt,
+              optOut,
+              pair: suppressionPair,
+            });
+          } else {
+            await tx.messageConversation.update({
+              where: { id: conversation.id },
+              data: {
+                unreadCount: {
+                  increment: 1,
+                },
+                lastMessageAt: message.createdAt,
               },
             });
-          } else if (optOut?.action === 'release') {
-            await tx.messageSuppression.updateMany({
-              where: { ...suppressionPair, releasedAt: null },
-              data: { releasedAt: message.createdAt },
-            });
+
+            if (optOut?.action === 'suppress') {
+              await tx.messageSuppression.upsert({
+                where: { contactId_sourcePhoneNumberId: suppressionPair },
+                update: {
+                  keyword: optOut.keyword,
+                  reason: 'Inbound STOP keyword',
+                  suppressedAt: message.createdAt,
+                  releasedAt: null,
+                },
+                create: {
+                  ...suppressionPair,
+                  keyword: optOut.keyword,
+                  reason: 'Inbound STOP keyword',
+                  suppressedAt: message.createdAt,
+                },
+              });
+            } else if (optOut?.action === 'release') {
+              await tx.messageSuppression.updateMany({
+                where: { ...suppressionPair, releasedAt: null },
+                data: { releasedAt: message.createdAt },
+              });
+            }
           }
 
           await tx.messageProviderEvent.update({
@@ -263,7 +330,9 @@ export class MessageWebhookService {
               channel: event.channel,
               optOut: optOut?.action ?? null,
             },
-            'Processed inbound message webhook',
+            arrival
+              ? 'Processed a caught-up inbound message'
+              : 'Processed inbound message webhook',
           );
 
           return {
@@ -299,6 +368,91 @@ export class MessageWebhookService {
 
       throw error;
     }
+  }
+
+  /**
+   * The writes of a text the catch-up found, which may be older than what
+   * the thread and the suppression already hold. Each write is guarded so
+   * that what is newer stays, even next to a webhook writing at the same time.
+   */
+  private async fileCaughtUp(
+    tx: Prisma.TransactionClient,
+    caughtUp: {
+      conversationId: string;
+      receivedAt: Date;
+      optOut: OptOutAction;
+      pair: SuppressionPair;
+    },
+  ): Promise<void> {
+    const { conversationId, receivedAt, optOut, pair } = caughtUp;
+
+    await tx.messageConversation.update({
+      where: { id: conversationId },
+      data: { unreadCount: { increment: 1 } },
+    });
+    // One conditional statement, so a later time another transaction wrote
+    // in between is never overwritten with this older one.
+    await tx.messageConversation.updateMany({
+      where: {
+        id: conversationId,
+        OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: receivedAt } }],
+      },
+      data: { lastMessageAt: receivedAt },
+    });
+
+    if (!optOut) {
+      return;
+    }
+
+    const suppression = await tx.messageSuppression.findUnique({
+      where: { contactId_sourcePhoneNumberId: pair },
+      select: { id: true, suppressedAt: true, releasedAt: true },
+    });
+
+    if (
+      !keywordIsNewest(receivedAt, {
+        suppression,
+        newestKeywordTextAt: await newestKeywordTextAfter(tx, pair, receivedAt),
+      })
+    ) {
+      this.log.info(
+        { optOut: optOut.action },
+        'Left the suppression alone: a newer keyword is already known',
+      );
+      return;
+    }
+
+    if (optOut.action === 'suppress') {
+      if (!suppression) {
+        // A row another transaction inserts first fails this one on the
+        // pair's unique key, and the store path runs it again.
+        await tx.messageSuppression.create({
+          data: {
+            ...pair,
+            keyword: optOut.keyword,
+            reason: 'Inbound STOP keyword',
+            suppressedAt: receivedAt,
+          },
+        });
+        return;
+      }
+
+      await changeSuppressionAsRead(tx, suppression, {
+        keyword: optOut.keyword,
+        reason: 'Inbound STOP keyword',
+        suppressedAt: receivedAt,
+        releasedAt: null,
+      });
+      return;
+    }
+
+    // Nothing suppressed, nothing to release. The stored text is what the
+    // keyword rule finds for the pair from now on.
+    if (!suppression || suppression.releasedAt !== null) {
+      return;
+    }
+
+    await changeSuppressionAsRead(tx, suppression, { releasedAt: receivedAt });
   }
 
   /**
@@ -498,11 +652,89 @@ export class MessageWebhookService {
   }
 }
 
+/** The dedupe key of an inbound text, shared with the catch-up's own lookup. */
+export function inboundDedupeKey(providerMessageId: string): string {
+  return `inbound:${providerMessageId}`;
+}
+
+/**
+ * Whether a keyword dated `at` is the newest word on the pair's suppression:
+ * later than the suppression's last change, and later than the newest
+ * STOP or START text already stored from that contact on that line. The
+ * second matters because a START with nothing to release changes no row, so
+ * the text is the only trace it leaves.
+ */
+export function keywordIsNewest(
+  at: Date,
+  known: {
+    suppression: { suppressedAt: Date; releasedAt: Date | null } | null;
+    newestKeywordTextAt: Date | null;
+  },
+): boolean {
+  return [
+    known.suppression?.suppressedAt,
+    known.suppression?.releasedAt,
+    known.newestKeywordTextAt,
+  ].every((time) => !time || at.getTime() > time.getTime());
+}
+
+/**
+ * When the newest stored STOP or START text from the contact on the line
+ * after `after` was received, or null. Read only for a caught-up keyword, and
+ * `after` is at most the catch-up's lookback ago, so it reads one contact's
+ * recent texts on one line.
+ */
+async function newestKeywordTextAfter(
+  tx: Prisma.TransactionClient,
+  pair: SuppressionPair,
+  after: Date,
+): Promise<Date | null> {
+  const newer = await tx.message.findMany({
+    where: {
+      direction: 'INBOUND',
+      createdAt: { gt: after },
+      conversation: pair,
+    },
+    orderBy: { createdAt: 'desc' },
+    select: { body: true, createdAt: true },
+  });
+
+  return (
+    newer.find((text) => resolveOptOut({ keyword: null, body: text.body }))
+      ?.createdAt ?? null
+  );
+}
+
+/**
+ * Writes the suppression only while it is still what was read; a row that
+ * changed in between throws `SuppressionChangedError`.
+ */
+async function changeSuppressionAsRead(
+  tx: Prisma.TransactionClient,
+  read: { id: string; suppressedAt: Date; releasedAt: Date | null },
+  data: Prisma.MessageSuppressionUpdateManyMutationInput,
+): Promise<void> {
+  const changed = await tx.messageSuppression.updateMany({
+    where: {
+      id: read.id,
+      suppressedAt: read.suppressedAt,
+      releasedAt: read.releasedAt,
+    },
+    data,
+  });
+
+  if (changed.count === 0) {
+    throw new SuppressionChangedError();
+  }
+}
+
 /**
  * Twilio flags recognised keywords in OptOutType; without it, a body that is
  * exactly one keyword counts. Any other body leaves the suppression alone.
  */
-function resolveOptOut(event: MessagingTransportInboundEvent): OptOutAction {
+function resolveOptOut(
+  event: Pick<MessagingTransportInboundEvent, 'keyword' | 'body'>,
+): OptOutAction {
   const keyword = event.keyword ?? event.body?.trim().toUpperCase() ?? null;
 
   if (!keyword) {
@@ -567,4 +799,40 @@ function shouldApplyStatusTransition(
 
 function toInputJsonValue(value: unknown) {
   return JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
+}
+
+export interface MessageWebhookServiceDeps {
+  db: PrismaClient;
+  redis: PublishConnection;
+  mediaStore: MediaStore;
+  config: Pick<ApiConfig, 'twilio' | 'publicUrl'>;
+  log: MessagingLogger;
+}
+
+/**
+ * The store path as the webhook routes and the catch-up both use it, built
+ * in one place so the two cannot drift apart.
+ */
+export function createMessageWebhookService(
+  deps: MessageWebhookServiceDeps,
+): MessageWebhookService {
+  const { db, redis, mediaStore, config, log } = deps;
+
+  return new MessageWebhookService({
+    db,
+    transport: new TwilioMessagesService({
+      credentials: config.twilio,
+      publicUrl: config.publicUrl,
+    }),
+    conversationService: new MessageConversationService(db),
+    mediaService: new MessagingMediaService({
+      db,
+      mediaStore,
+      publicUrl: config.publicUrl,
+      credentials: config.twilio,
+      log,
+    }),
+    activity: new MessageActivityNotifier({ db, redis, log }),
+    log,
+  });
 }

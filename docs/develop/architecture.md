@@ -92,6 +92,23 @@ that fails is logged and dropped, because the message is stored and the
 browser's poll still finds it. See
 [decision 0010](../decisions/0010-the-controller-relays-a-notification-it-does-not-understand.md).
 
+**Incoming texts arrive by webhook and are read back when it misses.** Twilio
+posts each incoming text once to the API's messaging webhook, and drops it if
+the API does not answer. Every five minutes, and ten seconds after boot, a job
+in the API (`apps/api/src/messaging/inbound-catch-up.service.ts`) lists each
+line's incoming texts at Twilio and stores the missing ones through the
+webhook's own store path, so the duplicate key, the quarantine, the media
+download and the `message:activity` notice are the same for both. Where a
+line's last complete read ended is a row in `inbound_message_checkpoints`, in
+Postgres, so a Redis flush cannot lose it; the run itself holds a Redis lock
+(`messaging:inbound:catch-up`, declared in `@repo/events`) so that one API
+instance does it at a time. A caught-up text keeps the time Twilio received
+it, never moves its thread's last activity backwards, and changes a
+suppression only when its STOP or START is the newest word from that contact
+on that line. The decisions (the window, when a checkpoint may move, the
+order of lines) are pure functions in `inbound-catch-up.ts`. See
+[decision 0019](../decisions/0019-missed-incoming-texts-are-read-back-from-twilio.md).
+
 Hold and transfer are not commands. The softphone asks the call controller for
 them directly (`POST /api/voice/calls/:legUuid/hold`, `/transfer` and
 `/transfer/cancel`, with the realtime JWT), because only the controller can

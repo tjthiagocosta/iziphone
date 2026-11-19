@@ -60,8 +60,41 @@ a warning at boot when it is. Never leave it off on a stack Twilio, or anybody
 else, can reach. See
 [0015](../decisions/0015-twilio-signatures-are-checked-unless-a-development-stack-says-otherwise.md).
 
+## Texts the webhook missed
+
+Twilio posts each incoming text to the API once. If the API cannot answer at
+that moment, during a restart, a deploy or a crash, Twilio logs error 11200 in
+the Console's debugger and does not send that text again. The API reads such
+texts back: ten seconds after it starts, and then every five minutes, it asks
+Twilio for the incoming texts of every number that can text, and stores the
+ones it does not have, with their media, in their threads. A text missed
+during a restart therefore appears within about six minutes, sorted at the
+time it was sent, and a STOP or START missed the same way is applied if
+nothing newer from that contact on that line has been seen since.
+
+What it reads, per line, is the account's message log for texts sent to the
+number, from ten minutes before the point the previous run finished up to one
+minute ago, and the media list of each picture message it stores. It reads no
+further back than seven days, nor before the number was added here, and never
+changes anything at Twilio. With several API instances, one of them does it
+per run. A deployment without Twilio credentials skips it.
+
+The API's log shows what it did. A warning, `Stored an incoming text the
+webhook missed, read back from Twilio`, names each text it stored by message
+id and line id; a run of them is the sign of an outage worth looking into.
+Each run ends with an `Inbound text catch-up ran` summary. A text it cannot
+read, or cannot store, is logged as an error and tried again on every run; the
+line is read again from the same point until it goes through or is more than
+seven days old.
+
+A text delivered by a messaging service to its own address rather than to the
+API is stored the same way, about five minutes late; the readiness warning
+above is still the thing to fix. See
+[0019](../decisions/0019-missed-incoming-texts-are-read-back-from-twilio.md).
+
 ## Related
 
 - [Environment variables](environment.md) — every `TWILIO_*` and `WEBHOOK_BASE_URL` setting
 - [0004. Outbound calls carry a per-call grant](../decisions/0004-outbound-calls-carry-a-per-call-grant.md)
+- [0019. Missed incoming texts are read back from Twilio](../decisions/0019-missed-incoming-texts-are-read-back-from-twilio.md)
 - [Costs](../develop/costs.md) — what Twilio charges for

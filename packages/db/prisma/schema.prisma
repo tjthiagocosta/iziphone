@@ -218,6 +218,7 @@ model PhoneNumber {
   isPrimary            Boolean               @default(false) @map("is_primary")
   messageConversations MessageConversation[]
   messageSuppressions  MessageSuppression[]
+  inboundCheckpoint    InboundMessageCheckpoint?
 
   status PhoneNumberStatus @default(ACTIVE)
 
@@ -634,6 +635,20 @@ model MessageProviderEvent {
   @@index([messageId])
   @@index([conversationId])
   @@map("message_provider_events")
+}
+
+/// How far back the catch-up has read a line's incoming texts from Twilio, so
+/// that a text the webhook missed while the API was down is still stored
+/// (docs/decisions/0019). One row per line, gone with the line.
+model InboundMessageCheckpoint {
+  phoneNumberId String      @id @map("phone_number_id")
+  phoneNumber   PhoneNumber @relation(fields: [phoneNumberId], references: [id], onDelete: Cascade)
+  /// Every incoming text Twilio dated before this is stored, set aside, or
+  /// was already here.
+  checkedUntil  DateTime    @map("checked_until")
+  updatedAt     DateTime    @updatedAt @map("updated_at")
+
+  @@map("inbound_message_checkpoints")
 }
 
 // ============================================

@@ -1,11 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import twilio from 'twilio';
-import { MessageActivityNotifier } from './activity-notifier.js';
-import { MessageConversationService } from './conversation.service.js';
-import { MessagingMediaService } from './media.service.js';
-import { TwilioMessagesService } from './twilio/messages.service.js';
 import { createTwilioSignatureValidator } from './twilio/signature-validator.js';
-import { MessageWebhookService } from './webhook.service.js';
+import { createMessageWebhookService } from './webhook.service.js';
 
 export const twilioMessagesWebhookRoutes: FastifyPluginAsync = async (
   fastify,
@@ -21,21 +17,11 @@ export const twilioMessagesWebhookRoutes: FastifyPluginAsync = async (
     publicUrl: config.publicUrl,
     skipValidation: !config.checkTwilioSignatures,
   });
-  const webhookService = new MessageWebhookService({
+  const webhookService = createMessageWebhookService({
     db,
-    transport: new TwilioMessagesService({
-      credentials: config.twilio,
-      publicUrl: config.publicUrl,
-    }),
-    conversationService: new MessageConversationService(db),
-    mediaService: new MessagingMediaService({
-      db,
-      mediaStore,
-      publicUrl: config.publicUrl,
-      credentials: config.twilio,
-      log,
-    }),
-    activity: new MessageActivityNotifier({ db, redis, log }),
+    redis,
+    mediaStore,
+    config,
     log,
   });
 

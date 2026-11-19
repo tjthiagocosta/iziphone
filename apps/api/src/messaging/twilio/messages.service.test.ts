@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   type TwilioMessagesApiError,
+  type TwilioMessagesClientLike,
   TwilioMessagesService,
   TwilioMessagesTransportError,
 } from './messages.service.js';
@@ -184,5 +185,350 @@ describe('TwilioMessagesService', () => {
       }),
     ).rejects.toThrow(/Twilio credentials are not configured/);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('TwilioMessagesService.listInboundMessages', () => {
+  const LINE = '+15555550100';
+  const window = {
+    from: new Date('2026-04-06T11:50:00.000Z'),
+    to: new Date('2026-04-06T12:59:00.000Z'),
+  };
+
+  function sid(prefix: 'SM' | 'MM' | 'ME', n: number) {
+    return `${prefix}${n.toString(16).padStart(32, '0')}`;
+  }
+
+  function resource(overrides: Record<string, unknown> = {}) {
+    return {
+      sid: sid('SM', 1),
+      accountSid: ACCOUNT_SID,
+      from: CONTACT_NUMBER,
+      to: LINE,
+      body: 'Hello there',
+      direction: 'inbound',
+      status: 'received',
+      numMedia: '0',
+      dateCreated: new Date('2026-04-06T12:00:00.000Z'),
+      messagingServiceSid: null,
+      ...overrides,
+    };
+  }
+
+  function createClient(
+    listed: unknown[],
+    media: Record<string, unknown[] | Error> = {},
+  ) {
+    const messageContext = vi.fn((messageSid: string) => ({
+      media: {
+        list: vi.fn(async () => {
+          const answer = media[messageSid] ?? [];
+          if (answer instanceof Error) {
+            throw answer;
+          }
+          return answer;
+        }),
+      },
+    }));
+    const list = vi.fn(async () => listed);
+    const client = Object.assign(messageContext, { list });
+
+    return {
+      client: { messages: client } as unknown as TwilioMessagesClientLike,
+      list,
+      messageContext,
+    };
+  }
+
+  function readAll(listing: { texts: { read(): Promise<unknown> }[] }) {
+    return Promise.all(listing.texts.map((text) => text.read()));
+  }
+
+  function serviceWith(client: TwilioMessagesClientLike) {
+    return new TwilioMessagesService({
+      credentials: { accountSid: ACCOUNT_SID, authToken: AUTH_TOKEN },
+      publicUrl: 'https://api.example.com',
+      client,
+    });
+  }
+
+  test('asks Twilio for the line’s messages only, from the window’s start', async () => {
+    const { client, list } = createClient([]);
+
+    await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(list).toHaveBeenCalledWith({
+      to: LINE,
+      dateSentAfter: window.from,
+      pageSize: 1000,
+    });
+  });
+
+  test('returns an incoming SMS as the webhook would have delivered it', async () => {
+    const { client } = createClient([resource()]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.unreadable).toEqual([]);
+    expect(await readAll(listing)).toEqual([
+      expect.objectContaining({
+        channel: 'SMS',
+        providerMessageId: sid('SM', 1),
+        providerTimestamp: '2026-04-06T12:00:00.000Z',
+        from: CONTACT_NUMBER,
+        to: LINE,
+        body: 'Hello there',
+        keyword: null,
+        media: [],
+      }),
+    ]);
+  });
+
+  test('passes over outgoing texts and texts still arriving', async () => {
+    const { client } = createClient([
+      resource({
+        sid: sid('SM', 1),
+        direction: 'outbound-api',
+        status: 'sent',
+      }),
+      resource({ sid: sid('SM', 2), direction: 'outbound-reply' }),
+      resource({ sid: sid('SM', 3), status: 'receiving' }),
+      resource({ sid: sid('SM', 4) }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts.map((text) => text.providerMessageId)).toEqual([
+      sid('SM', 4),
+    ]);
+    expect(listing.unreadable).toEqual([]);
+  });
+
+  test('keeps the window’s start and leaves out its end', async () => {
+    const { client } = createClient([
+      resource({
+        sid: sid('SM', 1),
+        dateCreated: new Date(window.from.getTime() - 1),
+      }),
+      resource({ sid: sid('SM', 2), dateCreated: window.from }),
+      resource({
+        sid: sid('SM', 3),
+        dateCreated: new Date(window.to.getTime() - 1),
+      }),
+      resource({ sid: sid('SM', 4), dateCreated: window.to }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts.map((text) => text.providerMessageId)).toEqual([
+      sid('SM', 2),
+      sid('SM', 3),
+    ]);
+  });
+
+  test('returns the texts oldest first, whatever order Twilio lists them in', async () => {
+    const { client } = createClient([
+      resource({
+        sid: sid('SM', 3),
+        dateCreated: new Date('2026-04-06T12:30:00.000Z'),
+      }),
+      resource({
+        sid: sid('SM', 2),
+        dateCreated: new Date('2026-04-06T12:10:00.000Z'),
+      }),
+      resource({
+        sid: sid('SM', 1),
+        dateCreated: new Date('2026-04-06T12:10:00.000Z'),
+      }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts.map((text) => text.providerMessageId)).toEqual([
+      sid('SM', 1),
+      sid('SM', 2),
+      sid('SM', 3),
+    ]);
+  });
+
+  test('lists the media of an MMS and points at it as the webhook does', async () => {
+    const mms = sid('MM', 1);
+    const { client, messageContext } = createClient(
+      [resource({ sid: mms, numMedia: '1' }), resource({ sid: sid('SM', 2) })],
+      {
+        [mms]: [
+          { sid: sid('ME', 1), parentSid: mms, contentType: 'image/png' },
+        ],
+      },
+    );
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+    const [picture] = listing.texts;
+
+    expect(messageContext).not.toHaveBeenCalled();
+    expect(await picture?.read()).toMatchObject({
+      channel: 'MMS',
+      media: [
+        {
+          url: `https://api.twilio.com/2010-04-01/Accounts/${ACCOUNT_SID}/Messages/${mms}/Media/${sid('ME', 1)}`,
+          mimeType: 'image/png',
+          fileName: sid('ME', 1),
+        },
+      ],
+    });
+    expect(messageContext).toHaveBeenCalledTimes(1);
+    expect(messageContext).toHaveBeenCalledWith(mms);
+  });
+
+  test('asks for no media until a text is read, so a text already stored costs nothing more', async () => {
+    const { client, messageContext } = createClient([
+      resource({ sid: sid('MM', 1), numMedia: '3' }),
+      resource({ sid: sid('MM', 2), numMedia: '1' }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts).toHaveLength(2);
+    expect(messageContext).not.toHaveBeenCalled();
+  });
+
+  test('drops a text from before the window that Twilio’s day-wide filter returns, readable or not', async () => {
+    const { client } = createClient([
+      resource({
+        sid: sid('SM', 1),
+        to: 'EXAMPLECO',
+        dateCreated: new Date(window.from.getTime() - 60 * 1000),
+      }),
+      resource({ sid: sid('SM', 2) }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts.map((text) => text.providerMessageId)).toEqual([
+      sid('SM', 2),
+    ]);
+    expect(listing.unreadable).toEqual([]);
+  });
+
+  test('reports a text with no usable creation date as unreadable', async () => {
+    const { client } = createClient([
+      resource({ sid: sid('SM', 1), dateCreated: null }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts).toEqual([]);
+    expect(listing.unreadable).toEqual([
+      {
+        providerMessageId: sid('SM', 1),
+        reason: 'The message resource does not parse: dateCreated',
+      },
+    ]);
+  });
+
+  test('reports a resource it cannot read and still returns the others', async () => {
+    const { client } = createClient([
+      resource({ sid: sid('SM', 1), to: 'EXAMPLECO', body: 'Secret words' }),
+      resource({ sid: sid('SM', 2) }),
+    ]);
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    expect(listing.texts.map((text) => text.providerMessageId)).toEqual([
+      sid('SM', 2),
+    ]);
+    expect(listing.unreadable).toEqual([
+      {
+        providerMessageId: sid('SM', 1),
+        reason: 'The message resource does not parse: to',
+      },
+    ]);
+    expect(JSON.stringify(listing.unreadable)).not.toContain('Secret words');
+  });
+
+  test('fails to read a text whose media Twilio would not list, without passing the SDK’s error on', async () => {
+    const mms = sid('MM', 1);
+    const refusal = Object.assign(new Error('Service unavailable'), {
+      status: 503,
+      code: 20503,
+      config: { headers: { Authorization: 'Basic bm90LWEtcmVhbA==' } },
+    });
+    const { client } = createClient(
+      [resource({ sid: mms, numMedia: '2' }), resource({ sid: sid('SM', 2) })],
+      { [mms]: refusal },
+    );
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+    const [picture, text] = listing.texts;
+
+    const failure = await picture?.read().catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TwilioMessagesTransportError);
+    expect(failure).toMatchObject({
+      message:
+        'The message media could not be listed: 503 20503 Service unavailable',
+      cause: null,
+      request: {},
+    });
+    expect(JSON.stringify(failure)).not.toContain('Basic');
+    expect(await text?.read()).toMatchObject({
+      providerMessageId: sid('SM', 2),
+    });
+  });
+
+  test('fails to read a text whose media belongs to another message', async () => {
+    const mms = sid('MM', 1);
+    const { client } = createClient([resource({ sid: mms, numMedia: '1' })], {
+      [mms]: [
+        {
+          sid: sid('ME', 1),
+          parentSid: sid('MM', 9),
+          contentType: 'image/png',
+        },
+      ],
+    });
+
+    const listing = await serviceWith(client).listInboundMessages(LINE, window);
+
+    await expect(listing.texts[0]?.read()).rejects.toThrow(
+      'The message media does not parse: parentSid',
+    );
+  });
+
+  test('fails the whole listing when Twilio refuses it, without passing the SDK’s request on', async () => {
+    const refusal = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+      config: {
+        params: { To: LINE },
+        headers: { Authorization: 'Basic bm90LWEtcmVhbA==' },
+      },
+    });
+    const { client, list } = createClient([]);
+    list.mockRejectedValueOnce(refusal);
+
+    const failure = await serviceWith(client)
+      .listInboundMessages(LINE, window)
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TwilioMessagesTransportError);
+    expect(failure).toMatchObject({
+      message:
+        "Twilio could not list the line's messages: ECONNREFUSED connect ECONNREFUSED",
+      cause: null,
+      request: {},
+    });
+    expect(JSON.stringify(failure)).not.toContain('Basic');
+    expect(JSON.stringify(failure)).not.toContain(LINE);
+  });
+
+  test('fails without calling Twilio when credentials are missing', async () => {
+    const unconfigured = new TwilioMessagesService({
+      credentials: null,
+      publicUrl: 'https://api.example.com',
+    });
+
+    await expect(
+      unconfigured.listInboundMessages(LINE, window),
+    ).rejects.toThrow(/Twilio credentials are not configured/);
   });
 });
