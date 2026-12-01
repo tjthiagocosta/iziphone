@@ -12,6 +12,8 @@ import type { ClientToServerEvents, ServerToClientEvents } from '@repo/dto';
 import { Server } from 'socket.io';
 import { CALL_CONTROLLER_PORT, WEB_URL } from '../addresses';
 
+const SOFTPHONE_CONNECTS_WITHIN_MS = 5_000;
+
 /** Something a softphone sent, such as `call_reject`. */
 export interface ReceivedEvent {
   event: string;
@@ -50,11 +52,24 @@ export class FakeCallController {
     return this.io.of('/').sockets.size;
   }
 
-  /** Says something to every connected softphone, as the controller would. */
-  send<Event extends keyof ServerToClientEvents>(
+  /**
+   * Says something to every connected softphone, as the controller would,
+   * once there is one to hear it: a page shows its softphone as online when
+   * Twilio's device registered, which says nothing about this socket.
+   */
+  async send<Event extends keyof ServerToClientEvents>(
     event: Event,
     ...args: Parameters<ServerToClientEvents[Event]>
-  ): void {
+  ): Promise<void> {
+    const giveUpAt = Date.now() + SOFTPHONE_CONNECTS_WITHIN_MS;
+    while (this.softphones === 0) {
+      if (Date.now() > giveUpAt) {
+        throw new Error(
+          `No softphone connected to the fake call controller, so nobody would hear "${event}".`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
     this.io.emit(event, ...args);
   }
 

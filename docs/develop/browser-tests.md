@@ -32,7 +32,8 @@ pnpm exec playwright show-trace e2e/.results/<test>/trace.zip   # replay a failu
 ```
 
 The run starts its own copy of the web app on port 3210 and stops it at the
-end; `pnpm dev` can stay up on 3000 next to it. A failed test leaves a trace
+end; `pnpm dev` can stay up on 3000 next to it. A second run at the same time,
+from another checkout, needs its own ports: `E2E_PORT_BASE=3310 pnpm test:e2e`. A failed test leaves a trace
 (every step, the page at each one, the network) under `apps/web/e2e/.results/`.
 
 `pnpm check` does not run them: they need a browser and take most of a minute.
@@ -61,8 +62,8 @@ to steer:
 | Fixture | Stands in for | A test uses it to |
 | --- | --- | --- |
 | `api` | The API, and the call controller's HTTP routes | Say what a route answers: `api.answer('GET /api/user/departments', failure(503, '…'))`. Several answers are given in order and the last one repeats. `api.timesAsked(route)` counts the requests. |
-| `callController` | The call controller's socket | Say what the controller would: `callController.send('incoming_call', {…})`. `callController.received` is what the softphone sent back, such as `call_reject`. |
-| `softphone` | Twilio | Have Twilio deliver an invite, refuse the token, never finish a registration, or hang up the other side; and read the softphone's status. |
+| `callController` | The call controller's socket | Say what the controller would: `await callController.send('incoming_call', {…})`, which waits for the page's socket first. `callController.received` is what the softphone sent back, such as `call_reject`. |
+| `softphone` | Twilio | Have Twilio deliver an invite, refuse the token, never finish a registration, or hang up the other side; and read the softphone's status. These fail when there is no device or call to act on, so wait for the softphone to be online first. |
 
 ```ts
 import { department, expect, test } from './app';
@@ -73,9 +74,13 @@ test('an incoming call can be answered while the dialer is open', async ({
   softphone,
 }) => {
   await page.goto('/app/inbox');
+  // Twilio has nothing to deliver an invite to before the softphone is up.
+  await expect(
+    softphone.status('Online - Ready to receive calls'),
+  ).toBeVisible();
   await page.getByRole('button', { name: 'Make a call' }).click();
 
-  callController.send('incoming_call', {
+  await callController.send('incoming_call', {
     conversationUuid: 'CA-incoming-1',
     from: '+15550100123',
     to: department.line,
@@ -130,8 +135,9 @@ a fake one, but the page creates the real thing with
 then, the bundler resolves that import to `e2e/fakes/voice-sdk.ts`:
 `playwright.config.ts` starts `next dev` with `E2E_FAKE_VOICE_SDK=on`, and
 `next.config.ts` asks `src/lib/e2e-build.ts` what that means. The same rule
-refuses the flag in a production build, and refuses any value but `on`, so
-the fake cannot end up in something that is deployed. The run builds into `.next-e2e`,
+refuses the flag anywhere but under `next dev`, whatever `NODE_ENV` says, and
+refuses any value but `on`: `next build` and `next start` stop with an error,
+so the fake cannot end up in something that is deployed. The run builds into `.next-e2e`,
 never into `.next`, so it cannot hand a later `pnpm dev` a cache with the fake
 in it.
 

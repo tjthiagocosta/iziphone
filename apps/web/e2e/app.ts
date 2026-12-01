@@ -80,16 +80,28 @@ export class Softphone {
 
   /** Twilio stops accepting the current device's token. */
   async refuseToken(): Promise<void> {
-    await this.page.evaluate(() =>
-      window.fakeVoice?.devices.at(-1)?.refuseToken(),
-    );
+    await this.page.evaluate(() => {
+      const device = window.fakeVoice?.devices.at(-1);
+      if (!device) {
+        throw new Error(
+          'The softphone has no device yet. Wait for it to be online first.',
+        );
+      }
+      device.refuseToken();
+    });
   }
 
   /** Twilio delivers the invite of the call the controller offered. */
   async invite(from: string, callSid: string): Promise<void> {
     await this.page.evaluate(
       ([caller, sid]) => {
-        window.fakeVoice?.devices.at(-1)?.invite(caller, sid);
+        const device = window.fakeVoice?.devices.at(-1);
+        if (!device) {
+          throw new Error(
+            'The softphone has no device yet. Wait for it to be online first.',
+          );
+        }
+        device.invite(caller, sid);
       },
       [from, callSid] as const,
     );
@@ -97,12 +109,15 @@ export class Softphone {
 
   /** The other side hangs up the call the softphone is on. */
   async otherSideHangsUp(): Promise<void> {
-    await this.page.evaluate(() =>
-      window.fakeVoice?.devices
+    await this.page.evaluate(() => {
+      const call = window.fakeVoice?.devices
         .flatMap((device) => device.calls)
-        .at(-1)
-        ?.disconnect(),
-    );
+        .at(-1);
+      if (!call) {
+        throw new Error('The softphone has no call for anyone to hang up.');
+      }
+      call.disconnect();
+    });
   }
 }
 

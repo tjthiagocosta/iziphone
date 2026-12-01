@@ -127,9 +127,15 @@ export class Device implements VoiceDevice {
     }
   }
 
-  /** The SDK reports going unregistered as it is destroyed, then falls silent. */
+  /**
+   * The SDK ends every call on a device it destroys, reports going
+   * unregistered, then falls silent.
+   */
   destroy(): void {
     this.destroyed = true;
+    for (const call of this.calls) {
+      if (call.status() !== 'closed') call.disconnect();
+    }
     this.listeners.tell('unregistered');
     this.listeners.clear();
   }

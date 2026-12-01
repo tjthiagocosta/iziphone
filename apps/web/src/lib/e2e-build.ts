@@ -22,19 +22,28 @@ export interface E2eBuild {
   resolveAlias: Record<string, string>;
 }
 
-export interface E2eBuildEnv {
-  E2E_FAKE_VOICE_SDK?: string | undefined;
-  NODE_ENV?: string | undefined;
+export interface E2eBuildRequest {
+  /** What `E2E_FAKE_VOICE_SDK` is set to, if it is. */
+  flag: string | undefined;
+  /**
+   * Whether `next dev` is what loads the configuration. Not `NODE_ENV`:
+   * `next build` only defaults that to production, so a build run with it
+   * set to anything else would have passed for a development one.
+   */
+  isDevelopmentServer: boolean;
 }
 
 /**
  * The build changes a browser test run asked for, or `null` for every other
- * build. Throws for a production build, as the services refuse to start with
- * signature validation off in production: a wrong setting should stop the
- * build, not ship quietly.
+ * build. Throws anywhere but under `next dev`, so neither `next build` nor
+ * `next start` can produce or serve an app with the fake in it. It stops the
+ * build as the services refuse to start with signature validation off in
+ * production: a wrong setting should not ship quietly.
  */
-export function e2eBuild(env: E2eBuildEnv): E2eBuild | null {
-  const flag = env.E2E_FAKE_VOICE_SDK;
+export function e2eBuild({
+  flag,
+  isDevelopmentServer,
+}: E2eBuildRequest): E2eBuild | null {
   if (flag === undefined || flag === '') {
     return null;
   }
@@ -43,9 +52,9 @@ export function e2eBuild(env: E2eBuildEnv): E2eBuild | null {
       `${E2E_FAKE_VOICE_SDK} must be "on" or unset, not "${flag}".`,
     );
   }
-  if (env.NODE_ENV === 'production') {
+  if (!isDevelopmentServer) {
     throw new Error(
-      `${E2E_FAKE_VOICE_SDK}=on replaces the Twilio Voice SDK with a fake and is refused in a production build. Unset it.`,
+      `${E2E_FAKE_VOICE_SDK}=on replaces the Twilio Voice SDK with a fake and is allowed only under "next dev". Unset it.`,
     );
   }
   return {

@@ -31,7 +31,7 @@ test('a softphone is not replaced while a call is on it', async ({
   await expect(
     softphone.status('Online - Ready to receive calls'),
   ).toBeVisible();
-  callController.send('incoming_call', {
+  await callController.send('incoming_call', {
     conversationUuid: 'CA-incoming-1',
     from: CALLER,
     to: department.line,

@@ -75,8 +75,8 @@ real API.
 
 `apps/web/e2e` holds the browser tests (`*.e2e.ts`): the real app in Chromium
 against a fake API, a fake controller socket and a fake Twilio Voice SDK,
-which `next.config.ts` swaps in only under `E2E_FAKE_VOICE_SDK=on` and never
-in a production build. `e2e/app.ts` is the entry point a test imports from;
+which `next.config.ts` swaps in only under `next dev` with
+`E2E_FAKE_VOICE_SDK=on`; a build or `next start` with the flag set stops. `e2e/app.ts` is the entry point a test imports from;
 `docs/develop/browser-tests.md` has the rules.
 
 Design rule that must hold: **the call controller never touches Postgres.** It reads routing from the Redis cache the API writes, with an HTTP fallback to the API's `/internal` routes. Likewise **only the API talks to object storage**; the call controller has no bucket credentials.

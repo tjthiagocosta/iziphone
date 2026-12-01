@@ -42,17 +42,20 @@ export function failure(
   return { status, body: { error: `http_${status}`, message }, headers };
 }
 
-const CORS_HEADERS = {
-  'access-control-allow-origin': WEB_URL,
-  'access-control-allow-credentials': 'true',
-  vary: 'Origin',
-};
-
-/** The response headers a page may read, by the server that answers. */
-function exposedHeaders(origin: string): Record<string, string> {
+/**
+ * The cross-origin headers of the server at `origin`. The API takes the
+ * session cookie and lets the page read `Retry-After`; the call controller
+ * takes a bearer token, so it allows no credentials and exposes nothing.
+ */
+function crossOriginHeaders(origin: string): Record<string, string> {
+  const anyServer = { 'access-control-allow-origin': WEB_URL, vary: 'Origin' };
   return origin === API_URL
-    ? { 'access-control-expose-headers': 'Retry-After' }
-    : {};
+    ? {
+        ...anyServer,
+        'access-control-allow-credentials': 'true',
+        'access-control-expose-headers': 'Retry-After',
+      }
+    : anyServer;
 }
 
 export class FakeApi {
@@ -86,12 +89,13 @@ export class FakeApi {
 
   private async respond(route: Route): Promise<void> {
     const request = route.request();
+    const url = new URL(request.url());
 
     if (request.method() === 'OPTIONS') {
       await route.fulfill({
         status: 204,
         headers: {
-          ...CORS_HEADERS,
+          ...crossOriginHeaders(url.origin),
           'access-control-allow-methods': 'GET, HEAD, PUT, PATCH, POST, DELETE',
           'access-control-allow-headers': 'authorization, content-type',
         },
@@ -99,7 +103,6 @@ export class FakeApi {
       return;
     }
 
-    const url = new URL(request.url());
     const key = `${request.method()} ${url.pathname}`;
     this.asked.set(key, this.timesAsked(key) + 1);
 
@@ -114,8 +117,7 @@ export class FakeApi {
     await route.fulfill({
       status,
       headers: {
-        ...CORS_HEADERS,
-        ...exposedHeaders(url.origin),
+        ...crossOriginHeaders(url.origin),
         'content-type': 'application/json',
         ...headers,
       },
