@@ -36,6 +36,7 @@ function conversation(
     lastMessagePreview: 'Body of m3',
     lastMessageDirection: 'INBOUND',
     lastMessageStatus: 'RECEIVED',
+    lastMessageFailureCode: null,
     isSuppressed: false,
     createdAt: '2026-03-01T09:00:00.000Z',
     updatedAt: '2026-03-20T09:03:00.000Z',

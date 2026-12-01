@@ -572,6 +572,9 @@ function createWorld(initialOwner: Owner) {
       sendMms: () => {
         throw new Error('not used');
       },
+      normalizeStatusEvent: () => {
+        throw new Error('not used');
+      },
     },
     senderService: new MessageSenderService(client),
     conversationService,
@@ -1058,6 +1061,13 @@ function createDatabase() {
         );
         return row ? { ...row, attachments: [] } : null;
       },
+      findUniqueOrThrow: async ({ where }: { where: { id: string } }) => {
+        const row = byId('message', where.id);
+        if (!row) {
+          throw new Error('Message not found');
+        }
+        return { ...row, attachments: [] };
+      },
       findMany: async ({
         where,
         take,
@@ -1088,6 +1098,8 @@ function createDatabase() {
         }
         return row;
       },
+      // Orphaned status callbacks; these tests store none.
+      findMany: async () => [],
     },
   };
 

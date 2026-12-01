@@ -150,6 +150,7 @@ describe('a thread with a sender that is not a phone number', () => {
         lastMessagePreview: 'Your code is 4321',
         lastMessageDirection: 'INBOUND',
         lastMessageStatus: 'RECEIVED',
+        lastMessageFailureCode: null,
         isSuppressed: false,
         ...timestamps,
       });

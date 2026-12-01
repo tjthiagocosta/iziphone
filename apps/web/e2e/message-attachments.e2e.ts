@@ -57,6 +57,7 @@ const conversationLoaded = ok(MessageConversationSchema, {
   lastMessagePreview: 'Here it is',
   lastMessageDirection: 'INBOUND',
   lastMessageStatus: 'RECEIVED',
+  lastMessageFailureCode: null,
   isSuppressed: false,
   createdAt: '2026-01-05T15:04:00.000Z',
   updatedAt: '2026-01-05T15:04:00.000Z',

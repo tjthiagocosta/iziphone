@@ -78,6 +78,7 @@ const conversationInclude = {
       body: true,
       direction: true,
       status: true,
+      failureCode: true,
       attachments: {
         select: {
           id: true,
@@ -478,6 +479,7 @@ function mapConversation(
       : null,
     lastMessageDirection: latestMessage?.direction ?? null,
     lastMessageStatus: latestMessage?.status ?? null,
+    lastMessageFailureCode: latestMessage?.failureCode ?? null,
     isSuppressed: suppressionKeys.has(suppressionKey(conversation)),
     createdAt: conversation.createdAt.toISOString(),
     updatedAt: conversation.updatedAt.toISOString(),

@@ -63,6 +63,7 @@ const conversation: MessageConversationListItem = {
   lastMessagePreview: 'Hey',
   lastMessageDirection: 'INBOUND',
   lastMessageStatus: 'DELIVERED',
+  lastMessageFailureCode: null,
   isSuppressed: false,
   createdAt: '2026-03-19T09:00:00.000Z',
   updatedAt: '2026-03-20T09:00:00.000Z',

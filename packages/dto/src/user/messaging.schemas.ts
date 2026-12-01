@@ -97,6 +97,8 @@ export const MessageConversationSchema = z.object({
   lastMessagePreview: z.string().nullable(),
   lastMessageDirection: MessageDirectionSchema.nullable(),
   lastMessageStatus: MessageStatusSchema.nullable(),
+  /** The last message's failure code, which says how a failed text failed. */
+  lastMessageFailureCode: z.string().nullable(),
   /** The contact opted out (STOP); outbound sends are refused. */
   isSuppressed: z.boolean(),
   createdAt: IsoDateTimeSchema,

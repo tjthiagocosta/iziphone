@@ -2,6 +2,7 @@ import type { PrismaClient } from '@repo/db';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { MessagingMediaError } from './media.service.js';
 import { MessageSendService } from './send.service.js';
+import { normalizeTwilioStatusEvent } from './twilio/messages.schemas.js';
 import {
   TwilioMessagesApiError,
   TwilioMessagesTransportError,
@@ -55,7 +56,8 @@ describe('MessageSendService', () => {
         to: CONTACT_NUMBER,
         failureCode: null,
         failureReason: null,
-        sentAt: expect.any(String),
+        // Twilio taking the request is not the carrier taking the text.
+        sentAt: null,
         deliveredAt: null,
         failedAt: null,
         createdAt: '2026-04-02T12:00:00.000Z',
@@ -865,6 +867,216 @@ describe('MessageSendService', () => {
     expect(harness.transport.sendSms).not.toHaveBeenCalled();
   });
 
+  describe('a status callback that arrived before the send stored its id', () => {
+    const SMS_SID = buildAccepted('SMS').providerMessageId;
+    const send = (idempotencyKey: string) =>
+      harness.service.sendSms('user-1', {
+        fromPhoneNumberId: 'phone-1',
+        to: CONTACT_NUMBER,
+        body: 'Hello there',
+        idempotencyKey,
+      });
+    /** A status callback's form body as Twilio posts it. */
+    const callback = (
+      fields: Record<string, string>,
+    ): Record<string, string> => ({
+      MessageSid: SMS_SID,
+      From: SENDER_NUMBER,
+      To: CONTACT_NUMBER,
+      ...fields,
+    });
+
+    test('should end the message delivered when the early callback said so', async () => {
+      harness.addOrphanedStatus(
+        callback({
+          MessageStatus: 'delivered',
+          DateUpdated: 'Thu, 02 Apr 2026 12:00:01 +0000',
+        }),
+        new Date('2026-04-02T12:00:02.000Z'),
+      );
+
+      const result = await send('sms-orphan-delivered');
+
+      expect(result).toMatchObject({
+        outcome: 'sent',
+        message: {
+          status: 'DELIVERED',
+          deliveredAt: '2026-04-02T12:00:01.000Z',
+          // A delivered text was sent, though no "sent" report came.
+          sentAt: '2026-04-02T12:00:01.000Z',
+        },
+      });
+      expect(harness.providerEvents()).toEqual([
+        expect.objectContaining({
+          processingState: 'PROCESSED',
+          processingError: null,
+          messageId: 'message-1',
+        }),
+      ]);
+    });
+
+    test('should end the message failed, with its code, when the early callback said it failed', async () => {
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'undelivered', ErrorCode: '30006' }),
+        new Date('2026-04-02T12:00:01.000Z'),
+      );
+
+      const result = await send('sms-orphan-failed');
+
+      expect(result).toMatchObject({
+        outcome: 'sent',
+        message: { status: 'FAILED', failureCode: '30006' },
+      });
+    });
+
+    test('should date a sent report by when it arrived and read the text as sent', async () => {
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'sent' }),
+        new Date('2026-04-02T12:00:01.000Z'),
+      );
+
+      const result = await send('sms-orphan-sent');
+
+      expect(result).toMatchObject({
+        message: { status: 'ACCEPTED', sentAt: '2026-04-02T12:00:01.000Z' },
+      });
+    });
+
+    test('should keep a delivery that arrived before a sent report, both undated', async () => {
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'delivered' }),
+        new Date('2026-04-02T12:00:01.000Z'),
+      );
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'sent' }),
+        new Date('2026-04-02T12:00:02.000Z'),
+      );
+
+      const result = await send('sms-orphan-delivered-then-sent');
+
+      expect(result).toMatchObject({
+        message: {
+          status: 'DELIVERED',
+          // The callback's arrival, not the moment it was replayed.
+          deliveredAt: '2026-04-02T12:00:01.000Z',
+        },
+      });
+      expect(harness.providerEvents()).toEqual([
+        expect.objectContaining({
+          processingState: 'PROCESSED',
+          processingError: null,
+          messageId: 'message-1',
+        }),
+        expect.objectContaining({
+          processingState: 'PROCESSED',
+          processingError: null,
+          messageId: 'message-1',
+        }),
+      ]);
+    });
+
+    test('should apply every callback in the order they arrived', async () => {
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'delivered' }),
+        new Date('2026-04-02T12:00:03.000Z'),
+      );
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'sent' }),
+        new Date('2026-04-02T12:00:02.000Z'),
+      );
+
+      const result = await send('sms-orphan-sent-then-delivered');
+
+      expect(result).toMatchObject({
+        message: {
+          status: 'DELIVERED',
+          sentAt: '2026-04-02T12:00:02.000Z',
+          deliveredAt: '2026-04-02T12:00:03.000Z',
+        },
+      });
+    });
+
+    test('should leave alone a callback for another message', async () => {
+      harness.addOrphanedStatus(
+        callback({
+          MessageSid: `SM${'c'.repeat(32)}`,
+          MessageStatus: 'delivered',
+        }),
+        new Date('2026-04-02T12:00:01.000Z'),
+      );
+
+      const result = await send('sms-orphan-other');
+
+      expect(result).toMatchObject({ message: { status: 'ACCEPTED' } });
+      expect(harness.providerEvents()).toEqual([
+        expect.objectContaining({ processingState: 'ORPHANED' }),
+      ]);
+    });
+
+    test('should keep the provider id and succeed when the replay fails', async () => {
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'delivered' }),
+        new Date('2026-04-02T12:00:01.000Z'),
+      );
+      harness.messageProviderEventFindMany.mockRejectedValueOnce(
+        new Error('Transaction already closed'),
+      );
+
+      const result = await send('sms-orphan-replay-fails');
+
+      expect(result).toMatchObject({
+        outcome: 'sent',
+        message: { status: 'ACCEPTED' },
+      });
+      expect(harness.messageUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'ACCEPTED',
+            providerMessageId: SMS_SID,
+          }),
+        }),
+      );
+      expect(harness.log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: 'message-1',
+          providerMessageId: SMS_SID,
+        }),
+        'Could not apply status callbacks that arrived before the send was stored',
+      );
+      expect(harness.providerEvents()).toEqual([
+        expect.objectContaining({ processingState: 'ORPHANED' }),
+      ]);
+    });
+
+    test('should answer a sent text when it cannot be read again after the replay', async () => {
+      harness.addOrphanedStatus(
+        callback({ MessageStatus: 'delivered' }),
+        new Date('2026-04-02T12:00:01.000Z'),
+      );
+      harness.messageFindUniqueOrThrow.mockRejectedValueOnce(
+        new Error('Connection lost'),
+      );
+
+      const result = await send('sms-orphan-read-fails');
+
+      // The text is with Twilio: an error here would invite a second send.
+      expect(result).toMatchObject({
+        outcome: 'sent',
+        message: { id: 'message-1', status: 'ACCEPTED' },
+      });
+      expect(harness.log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: 'message-1' }),
+        'Could not read a sent message again after applying its status callbacks',
+      );
+    });
+
+    test('should not read a text again when no callback was waiting for it', async () => {
+      await send('sms-no-orphan');
+
+      expect(harness.messageFindUniqueOrThrow).not.toHaveBeenCalled();
+    });
+  });
+
   test('should never log phone numbers or message bodies', async () => {
     await harness.service.sendSms('user-1', {
       fromPhoneNumberId: 'phone-1',
@@ -935,7 +1147,20 @@ function createHarness() {
   const transport = {
     sendSms: vi.fn(async () => buildAccepted('SMS')),
     sendMms: vi.fn(async () => buildAccepted('MMS')),
+    // Orphans are stored as Twilio posted them, so they are read back the
+    // way the transport reads them.
+    normalizeStatusEvent: vi.fn(normalizeTwilioStatusEvent),
   };
+  /** Status callbacks stored before any message carried their provider id. */
+  const providerEvents: Array<{
+    id: string;
+    providerMessageId: string;
+    processingState: string;
+    processingError: string | null;
+    messageId: string | null;
+    payload: Record<string, string>;
+    createdAt: Date;
+  }> = [];
   const log = {
     info: vi.fn(),
     warn: vi.fn(),
@@ -990,6 +1215,82 @@ function createHarness() {
 
     return storedMessage;
   });
+  // A guarded status write: it applies only while the message is in one of
+  // the statuses named in its `where`.
+  const messageUpdateMany = vi.fn(
+    async ({
+      where,
+      data,
+    }: {
+      where: { id: string; status: { in: string[] }; sentAt?: null };
+      data: {
+        status: ReturnType<typeof buildStoredMessage>['status'];
+        failureCode?: string | null;
+        failureReason?: string | null;
+        sentAt?: Date;
+        deliveredAt?: Date;
+        failedAt?: Date;
+      };
+    }) => {
+      if (
+        !storedMessage ||
+        storedMessage.id !== where.id ||
+        !where.status.in.includes(storedMessage.status) ||
+        (where.sentAt === null && storedMessage.sentAt !== null)
+      ) {
+        return { count: 0 };
+      }
+      storedMessage = buildStoredMessage({
+        ...storedMessage,
+        status: data.status,
+        sentAt: data.sentAt ?? storedMessage.sentAt,
+        deliveredAt: data.deliveredAt ?? storedMessage.deliveredAt,
+        failureCode:
+          data.failureCode === undefined
+            ? storedMessage.failureCode
+            : data.failureCode,
+        failureReason:
+          data.failureReason === undefined
+            ? storedMessage.failureReason
+            : data.failureReason,
+        failedAt: data.failedAt ?? storedMessage.failedAt,
+      });
+      return { count: 1 };
+    },
+  );
+  // In arrival order, as the replay asks for them.
+  const messageProviderEventFindMany = vi.fn(
+    async ({
+      where,
+    }: {
+      where: { providerMessageId: string; processingState: string };
+    }) =>
+      providerEvents
+        .filter(
+          (event) =>
+            event.providerMessageId === where.providerMessageId &&
+            event.processingState === where.processingState,
+        )
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+  );
+  const fileProviderEvents = (
+    ids: string[],
+    data: {
+      processingState: string;
+      processingError: string | null;
+      messageId: string;
+    },
+  ) => {
+    for (const event of providerEvents) {
+      if (ids.includes(event.id)) {
+        Object.assign(event, {
+          processingState: data.processingState,
+          processingError: data.processingError,
+          messageId: data.messageId,
+        });
+      }
+    }
+  };
   const messageConversationUpdate = vi.fn(async () => ({}));
   // The harness keeps one message, in a thread of `storedThreadOwner`'s with
   // the contact it went to on `phone-1`, under the key it was sent with. Only
@@ -1030,6 +1331,28 @@ function createHarness() {
       findUnique: messageFindUnique,
       create: messageCreate,
       update: messageUpdate,
+      updateMany: messageUpdateMany,
+    },
+    messageProviderEvent: {
+      findMany: messageProviderEventFindMany,
+      update: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: string };
+          data: Parameters<typeof fileProviderEvents>[1];
+        }) => fileProviderEvents([where.id], data),
+      ),
+      updateMany: vi.fn(
+        async ({
+          where,
+          data,
+        }: {
+          where: { id: { in: string[] } };
+          data: Parameters<typeof fileProviderEvents>[1];
+        }) => fileProviderEvents(where.id.in, data),
+      ),
     },
     messageConversation: {
       findFirst: messageConversationFindFirst,
@@ -1069,8 +1392,10 @@ function createHarness() {
     transport,
     log,
     messageFindUnique,
+    messageFindUniqueOrThrow,
     messageCreate,
     messageUpdate,
+    messageProviderEventFindMany,
     messageSuppressionFindFirst,
     messageConversationFindFirst,
     phoneNumberFindFirst,
@@ -1079,6 +1404,22 @@ function createHarness() {
       lines.set('phone-1', line);
     },
     storedMessage: () => storedMessage,
+    providerEvents: () => providerEvents,
+    /**
+     * A status callback that arrived before any message had its provider id,
+     * stored as Twilio posted it.
+     */
+    addOrphanedStatus: (payload: Record<string, string>, receivedAt: Date) => {
+      providerEvents.push({
+        id: `event-${providerEvents.length + 1}`,
+        providerMessageId: payload.MessageSid ?? '',
+        processingState: 'ORPHANED',
+        processingError: 'No message found for provider message id',
+        messageId: null,
+        payload,
+        createdAt: receivedAt,
+      });
+    },
     /**
      * Stores a message as if an earlier request had sent it with
      * `clientReference`, in a thread that `threadOwner` holds.
@@ -1212,6 +1553,7 @@ function buildStoredMessage(
     failureCode: string | null;
     failureReason: string | null;
     sentAt: Date | null;
+    deliveredAt: Date | null;
     failedAt: Date | null;
     channel: 'SMS' | 'MMS';
     attachments: Array<{
@@ -1237,7 +1579,7 @@ function buildStoredMessage(
     failureCode: overrides.failureCode ?? null,
     failureReason: overrides.failureReason ?? null,
     sentAt: overrides.sentAt ?? null,
-    deliveredAt: null,
+    deliveredAt: overrides.deliveredAt ?? null,
     failedAt: overrides.failedAt ?? null,
     createdAt: new Date('2026-04-02T12:00:00.000Z'),
     attachments: overrides.attachments ?? [],

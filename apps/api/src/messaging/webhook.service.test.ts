@@ -356,7 +356,7 @@ describe('MessageWebhookService', () => {
         }),
       }),
     );
-    expect(harness.messageUpdate).toHaveBeenCalledWith(
+    expect(harness.messageUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: 'DELIVERED',
@@ -392,7 +392,7 @@ describe('MessageWebhookService', () => {
         }),
       }),
     );
-    expect(harness.messageUpdate).toHaveBeenCalledWith(
+    expect(harness.messageUpdateMany).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
           status: 'FAILED',
@@ -413,11 +413,11 @@ describe('MessageWebhookService', () => {
 
     expect(first).toEqual({ outcome: 'processed' });
     expect(retry).toEqual({ outcome: 'deduplicated' });
-    expect(harness.messageUpdate).toHaveBeenCalledTimes(1);
+    expect(harness.messageUpdateMany).toHaveBeenCalledTimes(1);
   });
 
   test('should not report a status write that lost another unique key as a duplicate', async () => {
-    harness.messageUpdate.mockRejectedValueOnce(
+    harness.messageUpdateMany.mockRejectedValueOnce(
       uniqueViolation('messages_provider_message_id_key'),
     );
 
@@ -434,7 +434,7 @@ describe('MessageWebhookService', () => {
     });
 
     expect(result).toEqual({ outcome: 'orphaned' });
-    expect(harness.messageUpdate).not.toHaveBeenCalled();
+    expect(harness.messageUpdateMany).not.toHaveBeenCalled();
     expect(harness.messageProviderEventUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         data: expect.objectContaining({
@@ -450,10 +450,164 @@ describe('MessageWebhookService', () => {
         providerStatus: 'submitted',
       }),
     );
-    harness.messageFindUnique.mockResolvedValueOnce({
-      id: 'message-1',
-      conversationId: 'conversation-1',
-      status: 'DELIVERED',
+    harness.setStoredStatus('DELIVERED');
+
+    const result = await harness.service.processStatusEvent({
+      MessageSid: 'SMignored',
+    });
+
+    expect(result).toEqual({ outcome: 'processed' });
+    expect(harness.storedStatus()).toBe('DELIVERED');
+  });
+
+  test('should name the statuses a report may replace in the write itself', async () => {
+    harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+      buildStatusEvent({ providerStatus: 'undeliverable', errorCode: '30006' }),
+    );
+
+    await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+    const [write] = harness.messageUpdateMany.mock.calls[0] ?? [];
+    expect(write?.where.status.in).toEqual(
+      expect.arrayContaining(['PENDING', 'ACCEPTED']),
+    );
+    expect(write?.where.status.in).not.toContain('DELIVERED');
+    expect(write?.where.status.in).not.toContain('FAILED');
+    expect(write?.where.status.in).not.toContain('REJECTED');
+  });
+
+  describe('a report that Twilio could not send the text', () => {
+    test('should replace a text Twilio had taken, with its code and reason', async () => {
+      harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+        buildStatusEvent({
+          providerStatus: 'rejected',
+          errorCode: '30007',
+          errorText: 'Message filtered',
+        }),
+      );
+
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.messageUpdateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            status: 'REJECTED',
+            failedAt: new Date('2026-04-06T12:00:05.000Z'),
+            failureCode: '30007',
+            failureReason: 'Message filtered',
+          }),
+        }),
+      );
+      expect(harness.storedStatus()).toBe('REJECTED');
+    });
+
+    test('should still give way to a delivery reported after it', async () => {
+      harness.setStoredStatus('REJECTED');
+
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.storedStatus()).toBe('DELIVERED');
+    });
+  });
+
+  describe('a report that the carrier took the text', () => {
+    const SENT_AT = new Date('2026-04-06T12:00:05.000Z');
+
+    test('should date the text sent and tell the browsers', async () => {
+      harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+        buildStatusEvent({ providerStatus: 'sent' }),
+      );
+
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.messageProviderEventCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            dedupeKey: `status:${MESSAGE_SID}:sent`,
+          }),
+        }),
+      );
+      expect(harness.storedStatus()).toBe('ACCEPTED');
+      expect(harness.storedSentAt()).toEqual(SENT_AT);
+      expect(harness.activity.notify).toHaveBeenCalledWith(
+        'conversation-1',
+        'status',
+      );
+    });
+
+    test('should move a text still pending to sent', async () => {
+      harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+        buildStatusEvent({ providerStatus: 'sent' }),
+      );
+      harness.setStoredStatus('PENDING');
+
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.storedStatus()).toBe('ACCEPTED');
+      expect(harness.storedSentAt()).toEqual(SENT_AT);
+    });
+
+    test('should change nothing on a text already dated sent', async () => {
+      const earlier = new Date('2026-04-06T12:00:02.000Z');
+      harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+        buildStatusEvent({ providerStatus: 'sent' }),
+      );
+      harness.setStoredSentAt(earlier);
+
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.storedSentAt()).toEqual(earlier);
+      expect(harness.activity.notify).not.toHaveBeenCalled();
+    });
+
+    test.each(['DELIVERED', 'FAILED', 'REJECTED'])(
+      'should never replace a %s text',
+      async (status) => {
+        harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+          buildStatusEvent({ providerStatus: 'sent' }),
+        );
+        harness.setStoredStatus(status);
+
+        await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+        expect(harness.storedStatus()).toBe(status);
+        expect(harness.storedSentAt()).toBeNull();
+        expect(harness.activity.notify).not.toHaveBeenCalled();
+      },
+    );
+
+    test('should be dated by a delivery when no sent report came first', async () => {
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.storedStatus()).toBe('DELIVERED');
+      expect(harness.storedSentAt()).toEqual(SENT_AT);
+    });
+
+    test('should keep its date when a delivery follows', async () => {
+      const earlier = new Date('2026-04-06T12:00:02.000Z');
+      harness.setStoredSentAt(earlier);
+
+      await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
+
+      expect(harness.storedStatus()).toBe('DELIVERED');
+      expect(harness.storedSentAt()).toEqual(earlier);
+    });
+  });
+
+  test('should not apply a failure decided against a status another callback has since replaced', async () => {
+    // Read as sent; by the time the failure is written, a delivery report
+    // handled at the same moment has stored DELIVERED.
+    harness.transport.normalizeStatusEvent.mockReturnValueOnce(
+      buildStatusEvent({ providerStatus: 'undeliverable', errorCode: '30003' }),
+    );
+    harness.messageFindUnique.mockImplementationOnce(async () => {
+      const read = {
+        id: 'message-1',
+        conversationId: 'conversation-1',
+        status: 'ACCEPTED',
+      };
+      harness.setStoredStatus('DELIVERED');
+      return read;
     });
 
     const result = await harness.service.processStatusEvent({
@@ -461,7 +615,8 @@ describe('MessageWebhookService', () => {
     });
 
     expect(result).toEqual({ outcome: 'processed' });
-    expect(harness.messageUpdate).not.toHaveBeenCalled();
+    expect(harness.storedStatus()).toBe('DELIVERED');
+    expect(harness.activity.notify).not.toHaveBeenCalled();
   });
 
   test('should tell the browsers about a stored inbound message', async () => {
@@ -528,11 +683,7 @@ describe('MessageWebhookService', () => {
     harness.transport.normalizeStatusEvent.mockReturnValueOnce(
       buildStatusEvent({ providerStatus: 'submitted' }),
     );
-    harness.messageFindUnique.mockResolvedValueOnce({
-      id: 'message-1',
-      conversationId: 'conversation-1',
-      status: 'DELIVERED',
-    });
+    harness.setStoredStatus('DELIVERED');
 
     await harness.service.processStatusEvent({ MessageSid: 'SMignored' });
 
@@ -635,12 +786,34 @@ function createHarness() {
   const messageConversationUpdate = vi.fn(async () => ({}));
   const messageSuppressionUpsert = vi.fn(async () => ({}));
   const messageSuppressionUpdateMany = vi.fn(async () => ({ count: 1 }));
+  /** The stored message's status, which the guarded status write checks. */
+  let storedStatus = 'ACCEPTED';
+  /** When the carrier took it, as a status report said; null until one does. */
+  let storedSentAt: Date | null = null;
   const messageFindUnique = vi.fn(async () => ({
     id: 'message-1',
     conversationId: 'conversation-1',
-    status: 'ACCEPTED',
+    status: storedStatus,
   }));
-  const messageUpdate = vi.fn(async () => ({}));
+  const messageUpdateMany = vi.fn(
+    async ({
+      where,
+      data,
+    }: {
+      where: { id: string; status: { in: string[] }; sentAt?: null };
+      data: { status: string; sentAt?: Date };
+    }) => {
+      if (
+        !where.status.in.includes(storedStatus) ||
+        (where.sentAt === null && storedSentAt !== null)
+      ) {
+        return { count: 0 };
+      }
+      storedStatus = data.status;
+      storedSentAt = data.sentAt ?? storedSentAt;
+      return { count: 1 };
+    },
+  );
 
   const transaction = {
     messageProviderEvent: {
@@ -653,7 +826,7 @@ function createHarness() {
     message: {
       create: messageCreate,
       findUnique: messageFindUnique,
-      update: messageUpdate,
+      updateMany: messageUpdateMany,
     },
     messageConversation: {
       update: messageConversationUpdate,
@@ -703,7 +876,17 @@ function createHarness() {
     messageSuppressionUpsert,
     messageSuppressionUpdateMany,
     messageFindUnique,
-    messageUpdate,
+    messageUpdateMany,
+    storedStatus: () => storedStatus,
+    storedSentAt: () => storedSentAt,
+    /** What the message's status is now, as another writer left it. */
+    setStoredStatus: (status: string) => {
+      storedStatus = status;
+    },
+    /** When an earlier report said the carrier took it. */
+    setStoredSentAt: (sentAt: Date) => {
+      storedSentAt = sentAt;
+    },
   };
 }
 
@@ -756,6 +939,7 @@ function buildStatusEventBase() {
     to: CONTACT_NUMBER,
     providerStatus: 'delivered' as
       | 'submitted'
+      | 'sent'
       | 'delivered'
       | 'rejected'
       | 'undeliverable',

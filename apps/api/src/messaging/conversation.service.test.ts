@@ -12,6 +12,7 @@ describe('MessageConversationService', () => {
   const messageConversationUpsert = vi.fn(async () => ({}));
   const messageConversationCount = vi.fn(async () => 0);
   const messageFindMany = vi.fn(async () => []);
+  const messageSuppressionFindMany = vi.fn(async () => []);
   const phoneNumberFindUnique = vi.fn(async () => null);
   const contactFindOrCreateByPhoneNumber = vi.fn(async () => ({
     id: 'contact-1',
@@ -28,6 +29,7 @@ describe('MessageConversationService', () => {
     messageConversationUpsert.mockImplementation(async () => ({}));
     messageConversationCount.mockImplementation(async () => 0);
     messageFindMany.mockImplementation(async () => []);
+    messageSuppressionFindMany.mockImplementation(async () => []);
     phoneNumberFindUnique.mockImplementation(async () => null);
     contactFindOrCreateByPhoneNumber.mockImplementation(async () => ({
       id: 'contact-1',
@@ -48,6 +50,9 @@ describe('MessageConversationService', () => {
         },
         message: {
           findMany: messageFindMany,
+        },
+        messageSuppression: {
+          findMany: messageSuppressionFindMany,
         },
         phoneNumber: {
           findUnique: phoneNumberFindUnique,
@@ -89,6 +94,69 @@ describe('MessageConversationService', () => {
         unreadCount: { gt: 0 },
       },
     });
+  });
+
+  test('should say how the last text of a conversation failed', async () => {
+    messageConversationFindUnique.mockImplementation(
+      async () =>
+        ({
+          id: 'conversation-1',
+          contactId: 'contact-1',
+          sourcePhoneNumberId: 'phone-1',
+          userId: 'user-1',
+          departmentId: null,
+          unreadCount: 0,
+          lastReadAt: null,
+          lastMessageAt: new Date('2026-04-02T12:00:00.000Z'),
+          createdAt: new Date('2026-04-01T12:00:00.000Z'),
+          updatedAt: new Date('2026-04-02T12:00:00.000Z'),
+          contact: {
+            id: 'contact-1',
+            name: null,
+            phoneNumber: '+15555550123',
+          },
+          sourcePhoneNumber: {
+            id: 'phone-1',
+            phoneNumber: '+15555550100',
+            label: null,
+            userId: 'user-1',
+            departmentId: null,
+          },
+          user: {
+            id: 'user-1',
+            name: 'Avery Stone',
+            email: 'avery@example.com',
+          },
+          department: null,
+          messages: [
+            {
+              body: 'Your order is ready',
+              direction: 'OUTBOUND',
+              status: 'FAILED',
+              failureCode: 'recipient_suppressed',
+              attachments: [],
+            },
+          ],
+        }) as never,
+    );
+
+    const conversation = await service.getForUser('user-1', 'conversation-1');
+
+    // The inbox tells a text that never left from one a carrier refused by
+    // this code, so it has to travel with the status.
+    expect(conversation).toMatchObject({
+      lastMessageStatus: 'FAILED',
+      lastMessageFailureCode: 'recipient_suppressed',
+    });
+    expect(messageConversationFindUnique).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          messages: expect.objectContaining({
+            select: expect.objectContaining({ failureCode: true }),
+          }),
+        }),
+      }),
+    );
   });
 
   test('should reset unread state when the user can access the conversation', async () => {

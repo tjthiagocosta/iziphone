@@ -123,6 +123,65 @@ on that line. The decisions (the window, when a checkpoint may move, the
 order of lines) are pure functions in `inbound-catch-up.ts`. See
 [decision 0019](../decisions/0019-missed-incoming-texts-are-read-back-from-twilio.md).
 
+**An outgoing text's status comes by callback and is asked for when it does
+not.** Twilio posts each status change of a text we sent to the API's status
+webhook. The transport reads Twilio's status into five: `submitted` (queued,
+accepted, sending, or a status not known here, stored `ACCEPTED`), `sent` (the
+carrier took it), `delivered`, `undeliverable` (Twilio's `undelivered`: the
+carrier did not deliver it, stored `FAILED`) and `rejected` (Twilio's `failed`
+or `canceled`: Twilio did not send it, stored `REJECTED`). A failure keeps its
+error code and reason, and `failedAt`. `Message.sentAt` is when a report said
+the carrier took the text: a `sent` report sets it on a text still on its way
+and leaves the status `ACCEPTED`, and a delivery sets it when no `sent` came
+first. Twilio taking the send request does not set it.
+
+Two rules in `webhook.service.ts` decide whether a report may change what is
+stored: `shouldApplyStatusTransition` for a status (delivered is never
+replaced, a failure gives way only to a late delivery) and
+`SENT_REPORT_APPLIES_TO` for a `sent` report (only a text with no `sentAt`
+that is still on its way). Every path writes through them with a guarded
+update: `applyStatusEvent` updates the row only where
+its status is still one the report may replace, so two callbacks racing in
+separate transactions cannot let an older one overwrite a newer one; a write
+that matches no row was superseded and notifies nobody.
+
+A callback that arrives before the send has stored Twilio's message id is kept
+as an orphan in `message_provider_events`. The send commits the id and
+`ACCEPTED` first, then, in a transaction of its own, replays every orphan for
+that id in the order they arrived (`applyOrphanedStatusEvents`); the guarded
+write decides which may replace which, and each is filed as processed. An
+orphan without a time of its own is dated by when it arrived. A replay that
+fails is logged and does not fail the send: the id is stored, so the sweep
+can ask about the text.
+
+A callback that never comes is covered by a sweep
+(`apps/api/src/messaging/outbound-status-sweep.ts`): every five minutes, and
+thirty seconds after boot, one API instance, holding a Redis lock
+(`messaging:outbound:status-sweep`, declared in `@repo/events`), asks Twilio
+about up to 50 outgoing texts that have been pending or accepted (sending or
+sent) for ten minutes or more and are under seven days old, least recently
+asked first. It fetches each message resource through `TwilioMessagesService`,
+which reads its status the way the callback is read, and applies the answer
+through the same guarded write, then sends the same `message:activity` notice
+a callback would. A text Twilio has nothing new about is marked asked, so a
+carrier that never reports does not keep the newer ones waiting. A text still
+pending with no Twilio id is left alone: it was never handed over, and the
+sweep has nothing to ask about. Its logs carry counts and message ids only.
+
+The browser reads a status off the stored row with pure functions in
+`apps/web/src/lib/conversation/message-status.ts` (Sending…, Sent, Delivered,
+Message failed, Undelivered, Status unknown) and turns a stored error code into
+a type and a sentence in `apps/web/src/lib/messaging/failure-reason.ts`. A text
+is "Message failed" when it was never sent: `REJECTED`, or `FAILED` with one of
+the codes the API stores when it refuses a text before Twilio has it
+(`recipient_suppressed`, `provider_transport_error`); any other `FAILED` is
+"Undelivered". The inbox reads the same rule off the conversation's
+`lastMessageStatus` and `lastMessageFailureCode`. "Status unknown" is a
+reading, not a stored status: the web app shows it once a text still sending
+is ten minutes old, and the API sweeps from the same age. Each side keeps its
+own `STATUS_UNKNOWN_AFTER_MS` because they deploy separately. See
+[decision 0023](../decisions/0023-a-text-that-did-not-arrive-says-so.md).
+
 Hold and transfer are not commands. The softphone asks the call controller for
 them directly (`POST /api/voice/calls/:legUuid/hold`, `/transfer` and
 `/transfer/cancel`, with the realtime JWT), because only the controller can

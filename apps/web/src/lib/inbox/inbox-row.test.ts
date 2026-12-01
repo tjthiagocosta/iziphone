@@ -46,6 +46,7 @@ const conversation: MessageConversationListItem = {
   lastMessagePreview: 'Hey, can you call me back?',
   lastMessageDirection: 'INBOUND',
   lastMessageStatus: 'DELIVERED',
+  lastMessageFailureCode: null,
   isSuppressed: false,
   createdAt: '2026-03-19T09:00:00.000Z',
   updatedAt: '2026-03-20T09:00:00.000Z',
@@ -176,5 +177,65 @@ describe('inboxRow for a conversation', () => {
     expect(
       rowForConversation({ lastMessageDirection: 'OUTBOUND' }).preview,
     ).toBe('You: Hey, can you call me back?');
+  });
+
+  test('says a last message of ours Twilio did not send failed', () => {
+    expect(
+      rowForConversation({
+        lastMessageDirection: 'OUTBOUND',
+        lastMessageStatus: 'REJECTED',
+        lastMessageFailureCode: '30008',
+      }),
+    ).toMatchObject({
+      preview: 'Message failed: Hey, can you call me back?',
+      isFailed: true,
+    });
+  });
+
+  test.each(['recipient_suppressed', 'provider_transport_error'])(
+    'says a last message of ours refused here with %s failed',
+    (failureCode) => {
+      expect(
+        rowForConversation({
+          lastMessageDirection: 'OUTBOUND',
+          lastMessageStatus: 'FAILED',
+          lastMessageFailureCode: failureCode,
+        }),
+      ).toMatchObject({
+        preview: 'Message failed: Hey, can you call me back?',
+        isFailed: true,
+      });
+    },
+  );
+
+  test.each(['FAILED', 'EXPIRED'] as const)(
+    'says a last message of ours that is %s was undelivered',
+    (status) => {
+      expect(
+        rowForConversation({
+          lastMessageDirection: 'OUTBOUND',
+          lastMessageStatus: status,
+          lastMessageFailureCode: '30003',
+        }),
+      ).toMatchObject({
+        preview: 'Undelivered: Hey, can you call me back?',
+        isFailed: true,
+      });
+    },
+  );
+
+  test('says nothing of failure for a last message that is on its way or arrived', () => {
+    for (const status of ['PENDING', 'ACCEPTED', 'DELIVERED'] as const) {
+      expect(
+        rowForConversation({
+          lastMessageDirection: 'OUTBOUND',
+          lastMessageStatus: status,
+        }),
+      ).toMatchObject({
+        preview: 'You: Hey, can you call me back?',
+        isFailed: false,
+      });
+    }
+    expect(rowForConversation().isFailed).toBe(false);
   });
 });

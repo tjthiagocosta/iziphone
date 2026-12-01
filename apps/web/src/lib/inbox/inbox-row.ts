@@ -1,4 +1,8 @@
 import { callCounterparty, callLine } from '@repo/dto';
+import {
+  type MessageFailure,
+  messageFailure,
+} from '../conversation/message-status';
 import { formatDuration } from '../duration';
 import { lineName } from '../line';
 import { formatPhoneNumber } from '../phone-number';
@@ -24,6 +28,8 @@ export interface InboxRow {
   /** What the row is, for the icon beside its preview. */
   icon: 'message' | 'call' | 'missed' | 'voicemail';
   isMissed: boolean;
+  /** The conversation's last message is one of ours that failed. */
+  isFailed: boolean;
   unreadCount: number;
   sortKey: number;
   /**
@@ -66,6 +72,7 @@ export function inboxRow(item: InboxItem): InboxRow {
           ? 'missed'
           : 'call',
       isMissed: isMissedCall(call),
+      isFailed: false,
       unreadCount: 0,
       sortKey: item.sortKey,
       href: null,
@@ -75,6 +82,14 @@ export function inboxRow(item: InboxItem): InboxRow {
 
   const { conversation } = item;
   const { contact, sourcePhoneNumber } = conversation;
+  const failure =
+    conversation.lastMessageDirection && conversation.lastMessageStatus
+      ? messageFailure({
+          direction: conversation.lastMessageDirection,
+          status: conversation.lastMessageStatus,
+          failureCode: conversation.lastMessageFailureCode,
+        })
+      : null;
 
   return {
     key: item.key,
@@ -83,17 +98,39 @@ export function inboxRow(item: InboxItem): InboxRow {
     identity: contact.id,
     fallback: contact.phoneNumber.slice(-2),
     line: lineName(sourcePhoneNumber),
-    preview:
-      conversation.lastMessageDirection === 'OUTBOUND'
-        ? `You: ${conversation.lastMessagePreview ?? ''}`
-        : (conversation.lastMessagePreview ?? ''),
+    preview: conversationPreview(
+      conversation.lastMessageDirection,
+      conversation.lastMessagePreview ?? '',
+      failure,
+    ),
     icon: 'message',
     isMissed: false,
+    isFailed: failure !== null,
     unreadCount: conversation.unreadCount,
     sortKey: item.sortKey,
     href: `/app/conversations/${conversation.id}`,
     callBack: null,
   };
+}
+
+const FAILURE_PREFIX = {
+  failed: 'Message failed',
+  undelivered: 'Undelivered',
+} as const;
+
+/**
+ * A text of ours that failed says so before anything else: the reader may
+ * be the only one who sees it before the contact is left waiting.
+ */
+function conversationPreview(
+  direction: 'INBOUND' | 'OUTBOUND' | null,
+  preview: string,
+  failure: MessageFailure | null,
+): string {
+  if (failure) {
+    return `${FAILURE_PREFIX[failure]}: ${preview}`;
+  }
+  return direction === 'OUTBOUND' ? `You: ${preview}` : preview;
 }
 
 function callPreview(call: {

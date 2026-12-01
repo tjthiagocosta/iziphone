@@ -9,6 +9,7 @@ export * from './auth/permissions.js';
 export * from './cache/availability.js';
 export * from './cache/inbound-catch-up.js';
 export * from './cache/outbound-grant.js';
+export * from './cache/outbound-status-sweep.js';
 export * from './cache/retention-sweep.js';
 export * from './cache/routing.js';
 export * from './cache/telephony.js';

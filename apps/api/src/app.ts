@@ -21,8 +21,11 @@ import { mailPlugin } from './mail/index.js';
 import { mediaStorePlugin } from './media-store/index.js';
 import {
   createInboundCatchUp,
+  createOutboundStatusSweep,
   type InboundCatchUpSchedule,
+  type OutboundStatusSweepSchedule,
   startInboundCatchUp,
+  startOutboundStatusSweep,
 } from './messaging/index.js';
 import { registerRoutes } from './routes.js';
 import { RoutingCacheService } from './routing/index.js';
@@ -105,6 +108,13 @@ export async function buildApp(config: ApiConfig) {
     log: fastify.log,
   });
   let catchUpSchedule: InboundCatchUpSchedule | null = null;
+  const statusSweep = createOutboundStatusSweep({
+    db: fastify.db,
+    redis: fastify.redis,
+    config: fastify.config,
+    log: fastify.log,
+  });
+  let statusSweepSchedule: OutboundStatusSweepSchedule | null = null;
 
   fastify.addHook('onReady', async () => {
     try {
@@ -120,11 +130,15 @@ export async function buildApp(config: ApiConfig) {
     catchUpSchedule = inboundCatchUp
       ? startInboundCatchUp(inboundCatchUp, fastify.log)
       : null;
+    statusSweepSchedule = statusSweep
+      ? startOutboundStatusSweep(statusSweep, fastify.log)
+      : null;
   });
 
   fastify.addHook('onClose', async () => {
     sweepSchedule?.stop();
     catchUpSchedule?.stop();
+    statusSweepSchedule?.stop();
     await callEventSubscriber.close();
   });
 

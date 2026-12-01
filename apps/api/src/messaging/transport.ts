@@ -1,7 +1,10 @@
 export type MessagingTransportProvider = 'TWILIO';
 export type MessagingTransportChannel = 'SMS' | 'MMS';
 export type MessagingTransportStatus =
+  /** The provider has it: queued, accepted, sending, or a status not known here. */
   | 'submitted'
+  /** The provider handed it to the carrier. */
+  | 'sent'
   | 'delivered'
   | 'rejected'
   | 'undeliverable';
@@ -112,7 +115,15 @@ export interface MessagingTransport {
     input: MessagingTransportSendMmsInput,
   ): Promise<MessagingTransportSendSuccess>;
   normalizeInboundEvent(payload: unknown): MessagingTransportInboundEvent;
-  normalizeStatusEvent(payload: unknown): MessagingTransportStatusEvent;
+  /**
+   * A status callback as the provider posted it. `receivedAt` is when it
+   * reached us, and dates a report that carries no time of its own; it
+   * defaults to now, which is right for a callback handled as it arrives.
+   */
+  normalizeStatusEvent(
+    payload: unknown,
+    receivedAt?: Date,
+  ): MessagingTransportStatusEvent;
   /**
    * The texts the provider received for one of our lines in the window, each
    * readable as the inbound webhook would have delivered it. Throws when the
@@ -122,4 +133,12 @@ export interface MessagingTransport {
     line: string,
     window: MessagingTransportWindow,
   ): Promise<MessagingTransportInboundListing>;
+  /**
+   * Where the provider says one of our outgoing texts is now, in the shape a
+   * status callback reports it. Throws when the provider cannot be asked or
+   * its answer does not parse.
+   */
+  readMessageStatus(
+    providerMessageId: string,
+  ): Promise<MessagingTransportStatusEvent>;
 }

@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useConversationThread } from '@/hooks/use-conversation-thread';
+import { useStatusClock } from '@/hooks/use-status-clock';
 import {
   callFromConversationLine,
   callToContact,
@@ -37,6 +38,13 @@ export function ConversationView({ conversationId }: ConversationViewProps) {
     refetch,
   } = useConversationThread(conversationId);
   const scrollRef = useRef<ThreadScrollHandle>(null);
+  const now = useStatusClock(
+    days.flatMap((day) =>
+      day.entries.flatMap((entry) =>
+        entry.kind === 'message' ? [entry.message] : [],
+      ),
+    ),
+  );
 
   if (isLoading && !conversation) {
     return <Notice>Loading…</Notice>;
@@ -106,6 +114,7 @@ export function ConversationView({ conversationId }: ConversationViewProps) {
                       key={entry.key}
                       entry={entry}
                       conversation={conversation}
+                      now={now}
                     />
                   ))}
                 </div>

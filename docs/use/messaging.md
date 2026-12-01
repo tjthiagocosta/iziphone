@@ -1,7 +1,8 @@
 # Messaging
 
-For agents. Covers the inbox, how a message reaches you, sending a text, and
-what the composer tells you when it will not let you send.
+For agents. Covers the inbox, how a message reaches you, sending a text,
+whether it arrived, and what the composer tells you when it will not let you
+send.
 
 ## The inbox
 
@@ -108,6 +109,58 @@ picture whose file cannot be fetched shows its label instead. A received file
 has no name, so its label starts with "Attachment". Sending an attachment is
 not available in the app yet.
 
+## Whether a text arrived
+
+Each text you send says under it where it is:
+
+- **Sending…** — Twilio has not handed it to the carrier yet: it is queued,
+  on its way, or the app has not heard back from Twilio.
+- **Sent** — Twilio handed it to the carrier. It stays "Sent" until the carrier
+  reports it delivered, and some carriers never do; after ten minutes, hovering
+  over it says so: "The carrier has not confirmed delivery. Some carriers never
+  do."
+- **Delivered** — the carrier reported it reached the phone. Nobody reports
+  whether it was read, so the app never says so.
+- **Message failed**, in red — the text was never sent. Twilio refused it, or
+  took it and could not send it, or it never reached Twilio, for example
+  because the contact had opted out.
+- **Undelivered**, in red — the text was sent, and the carrier reported it did
+  not deliver it.
+- **Status unknown** — ten minutes after you wrote it, the text still reads
+  "Sending…": nothing has confirmed it was sent. It does not mean it failed.
+  If it matters, ask the contact another way. The app keeps asking Twilio in the
+  background for a week, and the text changes if an answer comes.
+
+A failed or undelivered text says what kind of failure it was, then what you
+can do, for example "Undelivered · Spam content" followed by a sentence on
+what to change. The kinds are:
+
+- **Invalid recipient** — the number cannot take this text: the phone is off
+  or out of reach, the number is unknown, a landline, not a mobile number, or
+  blocks the message, or the contact opted out (they have to text START to the
+  line before they can receive texts from it again).
+- **Invalid number configuration** — the line cannot text that number: texting
+  that region is not enabled on the Twilio account, the line cannot reach that
+  number, or the line is not registered for business texting yet. An
+  administrator has to fix these.
+- **Spam content** — the carrier filtered the text as unwanted. Change the
+  wording and try again.
+- **Server failure** — Twilio could not take the text at that moment. Wait a
+  moment and try again. When Twilio did not answer at all, the text may or may
+  not have gone out, so check with the contact before sending it again.
+- **Rejected** — the carrier gave no reason, or one the app does not know; the
+  app shows what Twilio said, or its error number when it said nothing else.
+
+A thread left open changes by itself when a status arrives, or when a text
+turns ten minutes old; you do not have to reload.
+
+In the inbox, a conversation whose last text failed says so in red before its
+preview, for example "Undelivered: Your order is ready" or "Message failed:
+Your order is ready", so you can see it without opening the thread.
+
+There is no button to send a failed text again. Send it again from the composer
+if you want to; it goes out as a new message.
+
 ## When you cannot send
 
 The composer is disabled with the reason above it:
@@ -118,8 +171,9 @@ The composer is disabled with the reason above it:
 - "This number has changed hands since this conversation. Start a new message to write from it." — the number moved to somebody else since this thread, for example from one of your departments to another. The thread stays readable; write to the contact with **New message** from the number, which goes to its current owner's thread.
 - "This number cannot send text messages." — the line has no SMS capability.
 
-A message the provider rejected appears in the thread in red with the reason, so
-you can see it did not go out rather than assuming it did.
+A message the provider rejected appears in the thread in red as "Message
+failed" with the reason, so you can see it did not go out rather than assuming
+it did (see [Whether a text arrived](#whether-a-text-arrived)).
 
 ## Contacts
 

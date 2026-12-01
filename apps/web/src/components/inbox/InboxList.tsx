@@ -170,10 +170,17 @@ function InboxRowBody({ row }: { row: InboxRow }) {
           <Icon
             className={cn(
               'h-4 w-4 shrink-0',
-              row.isMissed ? 'text-destructive' : 'text-muted-foreground',
+              row.isMissed || row.isFailed
+                ? 'text-destructive'
+                : 'text-muted-foreground',
             )}
           />
-          <span className={cn('truncate', row.isMissed && 'text-destructive')}>
+          <span
+            className={cn(
+              'truncate',
+              (row.isMissed || row.isFailed) && 'text-destructive',
+            )}
+          >
             {row.preview}
           </span>
         </div>

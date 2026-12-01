@@ -182,6 +182,42 @@ describe('twilio-messages.schemas', () => {
     });
   });
 
+  test.each([
+    ['queued', 'submitted'],
+    ['accepted', 'submitted'],
+    ['sending', 'submitted'],
+    ['sent', 'sent'],
+    ['delivered', 'delivered'],
+    ['read', 'delivered'],
+    ['undelivered', 'undeliverable'],
+    ['failed', 'rejected'],
+    ['canceled', 'rejected'],
+    ['scheduled', 'submitted'],
+  ])('should read a %s callback as %s', (twilioStatus, providerStatus) => {
+    expect(
+      normalizeTwilioStatusEvent({
+        MessageSid: 'SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        From: '+15555550100',
+        To: '+15555550123',
+        MessageStatus: twilioStatus,
+      }).providerStatus,
+    ).toBe(providerStatus);
+  });
+
+  test('should date a status callback without a time of its own by when it arrived', () => {
+    const parsed = normalizeTwilioStatusEvent(
+      {
+        MessageSid: 'SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        From: '+15555550100',
+        To: '+15555550123',
+        MessageStatus: 'delivered',
+      },
+      new Date('2026-04-06T12:00:07.000Z'),
+    );
+
+    expect(parsed.providerTimestamp).toBe('2026-04-06T12:00:07.000Z');
+  });
+
   test('should reject status payloads without a status', () => {
     expect(() =>
       normalizeTwilioStatusEvent({

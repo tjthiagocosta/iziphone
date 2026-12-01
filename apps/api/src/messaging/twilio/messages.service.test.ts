@@ -532,3 +532,121 @@ describe('TwilioMessagesService.listInboundMessages', () => {
     ).rejects.toThrow(/Twilio credentials are not configured/);
   });
 });
+
+describe('TwilioMessagesService.readMessageStatus', () => {
+  const SID = `SM${'d'.repeat(32)}`;
+
+  function serviceReading(answer: unknown) {
+    const fetchMessage = vi.fn(async () => {
+      if (answer instanceof Error) {
+        throw answer;
+      }
+      return answer;
+    });
+    const messages = vi.fn(() => ({
+      fetch: fetchMessage,
+      media: { list: vi.fn(async () => []) },
+    }));
+
+    return {
+      messages,
+      service: new TwilioMessagesService({
+        credentials: { accountSid: ACCOUNT_SID, authToken: AUTH_TOKEN },
+        publicUrl: 'https://api.example.com',
+        client: {
+          messages: Object.assign(messages, { list: vi.fn() }),
+        } as unknown as TwilioMessagesClientLike,
+      }),
+    };
+  }
+
+  function resource(overrides: Record<string, unknown> = {}) {
+    return {
+      sid: SID,
+      status: 'delivered',
+      errorCode: null,
+      errorMessage: null,
+      numMedia: '0',
+      from: SENDER_NUMBER,
+      to: CONTACT_NUMBER,
+      body: 'Hello there',
+      direction: 'outbound-api',
+      dateUpdated: new Date('2026-04-06T12:05:00.000Z'),
+      ...overrides,
+    };
+  }
+
+  test('reads a delivered text as a status callback would report it', async () => {
+    const { service, messages } = serviceReading(resource());
+
+    const event = await service.readMessageStatus(SID);
+
+    expect(messages).toHaveBeenCalledWith(SID);
+    expect(event).toMatchObject({
+      providerMessageId: SID,
+      providerStatus: 'delivered',
+      providerTimestamp: '2026-04-06T12:05:00.000Z',
+      errorCode: null,
+    });
+  });
+
+  test('reads a failed text with its error code as text', async () => {
+    const { service } = serviceReading(
+      resource({ status: 'undelivered', errorCode: 30006 }),
+    );
+
+    await expect(service.readMessageStatus(SID)).resolves.toMatchObject({
+      providerStatus: 'undeliverable',
+      errorCode: '30006',
+    });
+  });
+
+  test('tells a text the carrier took apart from one Twilio still has', async () => {
+    const sent = serviceReading(resource({ status: 'sent' }));
+    const queued = serviceReading(resource({ status: 'queued' }));
+
+    await expect(sent.service.readMessageStatus(SID)).resolves.toMatchObject({
+      providerStatus: 'sent',
+    });
+    await expect(queued.service.readMessageStatus(SID)).resolves.toMatchObject({
+      providerStatus: 'submitted',
+    });
+  });
+
+  test('keeps neither the body nor a number in what it stores', async () => {
+    const { service } = serviceReading(resource());
+
+    const event = await service.readMessageStatus(SID);
+
+    expect(JSON.stringify(event.rawPayload)).not.toContain('Hello there');
+    expect(JSON.stringify(event.rawPayload)).not.toContain('5555550123');
+  });
+
+  test('throws a transport error, without the SDK error, when Twilio cannot be asked', async () => {
+    const { service } = serviceReading(
+      Object.assign(new Error('The requested resource was not found'), {
+        status: 404,
+        code: 20404,
+      }),
+    );
+
+    const failure = await service
+      .readMessageStatus(SID)
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(TwilioMessagesTransportError);
+    expect(failure).toMatchObject({
+      message:
+        'Twilio could not read the message: 404 20404 The requested resource was not found',
+      cause: null,
+    });
+  });
+
+  test('throws a transport error naming the fields when the answer does not parse', async () => {
+    const { service } = serviceReading(resource({ status: 42 }));
+
+    await expect(service.readMessageStatus(SID)).rejects.toThrow(
+      'The message resource does not parse: status',
+    );
+  });
+});

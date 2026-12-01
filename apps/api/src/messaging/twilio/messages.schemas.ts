@@ -149,6 +149,29 @@ const ListedMediaSchema = z.object({
   parentSid: z.string(),
 });
 
+/*
+ * One of our outgoing texts as the REST API reads it back, for the sweep that
+ * asks about a text whose status callback never arrived. As with a listed
+ * message, only the fields named here leave this boundary.
+ */
+const FetchedMessageStatusSchema = z.object({
+  sid: z.string().regex(/^(SM|MM)[0-9a-f]{32}$/i),
+  status: z.string().min(1),
+  errorCode: z
+    .number()
+    .int()
+    .nullish()
+    .transform((value) => (value == null ? null : String(value))),
+  errorMessage: z
+    .string()
+    .nullish()
+    .transform((value) => value?.trim() || null),
+  numMedia: z.string().nullish(),
+  from: z.string().nullish(),
+  to: z.string().nullish(),
+  dateUpdated: z.date().nullish(),
+});
+
 /** Only a finished incoming text is the webhook's to have stored. */
 const ReceivedInboundSchema = z.object({
   direction: z.literal('inbound'),
@@ -266,6 +289,7 @@ export function toListedInboundEvent(
 
 export function normalizeTwilioStatusEvent(
   payload: unknown,
+  receivedAt: Date = new Date(),
 ): MessagingTransportStatusEvent {
   const rawPayload = RawPayloadSchema.parse(payload);
   const parsed = TwilioStatusPayloadSchema.parse(rawPayload);
@@ -288,6 +312,7 @@ export function normalizeTwilioStatusEvent(
     providerMessageId: requireMessageSid(parsed),
     providerTimestamp: toIsoString(
       parsed.DateUpdated ?? parsed.DateSent ?? parsed.DateCreated,
+      receivedAt,
     ),
     from: parsed.From,
     to: parsed.To,
@@ -297,6 +322,43 @@ export function normalizeTwilioStatusEvent(
     errorText: parsed.ErrorMessage ?? null,
     errorType: parsed.ChannelStatusMessage ?? null,
     rawPayload,
+  };
+}
+
+/**
+ * A message resource read back from Twilio, as the status callback would
+ * have reported it, so that it goes through the same transition rule. The
+ * stored payload keeps the status and the error, and no number or body.
+ * Throws a `ZodError` when the resource does not parse.
+ */
+export function toFetchedStatusEvent(
+  resource: unknown,
+): MessagingTransportStatusEvent {
+  const message = FetchedMessageStatusSchema.parse(resource);
+  const providerTimestamp = (message.dateUpdated ?? new Date()).toISOString();
+
+  return {
+    provider: 'TWILIO',
+    channel: parseCount(message.numMedia ?? undefined) > 0 ? 'MMS' : 'SMS',
+    providerMessageId: message.sid,
+    providerTimestamp,
+    from: message.from
+      ? (normalizePhoneNumber(message.from) ?? message.from)
+      : '',
+    to: message.to ? (normalizePhoneNumber(message.to) ?? message.to) : '',
+    providerStatus: mapTwilioStatus(message.status.toLowerCase()),
+    clientReference: null,
+    errorCode: message.errorCode,
+    errorText: message.errorMessage,
+    errorType: null,
+    rawPayload: {
+      source: 'status-sweep',
+      sid: message.sid,
+      status: message.status,
+      errorCode: message.errorCode,
+      errorMessage: message.errorMessage,
+      dateUpdated: providerTimestamp,
+    },
   };
 }
 
@@ -350,12 +412,16 @@ function readFormValue(value: unknown): string | undefined {
 
 function mapTwilioStatus(rawStatus: string) {
   switch (rawStatus) {
+    case 'sent':
+      return 'sent' as const;
     case 'delivered':
     case 'read':
       return 'delivered' as const;
+    // The carrier took it and did not deliver it.
     case 'undelivered':
-    case 'failed':
       return 'undeliverable' as const;
+    // Twilio did not send it: it could not, or the send was canceled.
+    case 'failed':
     case 'canceled':
     case 'cancelled':
       return 'rejected' as const;
@@ -369,15 +435,18 @@ function parseCount(value: string | undefined) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/** Twilio omits or malforms timestamps on some callbacks; receipt time is the fallback. */
-function toIsoString(value: string | undefined) {
+/**
+ * `value` as an ISO time, or `fallback` when it is missing or unreadable:
+ * Twilio omits or malforms timestamps on some callbacks.
+ */
+function toIsoString(value: string | undefined, fallback: Date = new Date()) {
   if (!value) {
-    return new Date().toISOString();
+    return fallback.toISOString();
   }
 
   const parsed = new Date(value);
   if (Number.isNaN(parsed.getTime())) {
-    return new Date().toISOString();
+    return fallback.toISOString();
   }
 
   return parsed.toISOString();

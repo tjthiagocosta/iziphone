@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@repo/db';
+import { type MessageStatus, MessageStatusSchema } from '@repo/dto';
 import type { PublishConnection } from '@repo/events';
 import type { ApiConfig } from '../config.js';
 import type { MediaStore } from '../media-store/index.js';
@@ -534,41 +535,7 @@ export class MessageWebhookService {
             return { outcome: 'orphaned' } as const;
           }
 
-          const nextStatus = mapProviderStatusToMessageStatus(event);
-          const applyTransition = shouldApplyStatusTransition(
-            message.status,
-            nextStatus,
-          );
-
-          if (applyTransition) {
-            const isFailure =
-              nextStatus === 'FAILED' || nextStatus === 'REJECTED';
-
-            await tx.message.update({
-              where: { id: message.id },
-              data: {
-                status: nextStatus,
-                deliveredAt:
-                  nextStatus === 'DELIVERED'
-                    ? new Date(event.providerTimestamp)
-                    : undefined,
-                failedAt: isFailure
-                  ? new Date(event.providerTimestamp)
-                  : undefined,
-                failureCode: isFailure ? event.errorCode : null,
-                failureReason: isFailure ? event.errorText : null,
-                statusPayload: toInputJsonValue({
-                  providerStatus: event.providerStatus,
-                  error: {
-                    code: event.errorCode,
-                    detail: event.errorText,
-                    type: event.errorType,
-                  },
-                  payload: event.rawPayload,
-                }),
-              },
-            });
-          }
+          const transition = await applyStatusEvent(tx, message.id, event);
 
           await tx.messageProviderEvent.update({
             where: { id: providerEvent.id },
@@ -586,7 +553,11 @@ export class MessageWebhookService {
               messageId: message.id,
               conversationId: message.conversationId,
               providerStatus: event.providerStatus,
-              finalStatus: applyTransition ? nextStatus : message.status,
+              // The status read before the write when nothing was applied:
+              // another callback may have changed it in between.
+              finalStatus: transition.applied
+                ? transition.status
+                : message.status,
             },
             'Processed message status webhook',
           );
@@ -595,10 +566,11 @@ export class MessageWebhookService {
             outcome: 'processed',
             /*
              * Only a transition that was applied is worth a notification: a
-             * callback the provider repeated, or one reporting a status the
-             * message has already moved past, changed nothing to fetch.
+             * callback the provider repeated, one reporting a status the
+             * message has already moved past, or one that another callback
+             * superseded while it was handled, changed nothing to fetch.
              */
-            changedConversationId: applyTransition
+            changedConversationId: transition.applied
               ? message.conversationId
               : null,
           } as const;
@@ -767,6 +739,7 @@ function mapProviderStatusToMessageStatus(
 ) {
   switch (event.providerStatus) {
     case 'submitted':
+    case 'sent':
       return 'ACCEPTED' as const;
     case 'delivered':
       return 'DELIVERED' as const;
@@ -777,10 +750,193 @@ function mapProviderStatusToMessageStatus(
   }
 }
 
+type ReportedStatus = ReturnType<typeof mapProviderStatusToMessageStatus>;
+
+/**
+ * The statuses a report that the carrier took the text may land on: the
+ * text is still on its way. It keeps or moves the text to ACCEPTED and dates
+ * `sentAt`; a final status is never among them.
+ */
+const SENT_REPORT_APPLIES_TO: MessageStatus[] = [
+  'PENDING',
+  'ACCEPTED',
+  'BUFFERED',
+  'UNKNOWN',
+];
+
+/** What applying one reported status to a stored message came to. */
+export interface StatusTransition {
+  /** The status the report maps to. */
+  status: ReportedStatus;
+  /**
+   * False when the message was in a status this one may not replace, either
+   * as first read or because another report changed it in between.
+   */
+  applied: boolean;
+}
+
+/**
+ * Applies one status report to a stored message, the one way every report
+ * is applied: a status callback, an orphaned callback replayed once the send
+ * has stored the provider id, and the sweep's reading of a text whose
+ * callback never came. The write names the statuses the message may be in
+ * for this one to replace it, so two reports handled at once cannot both
+ * decide against the same stale status: the second finds nothing to change.
+ *
+ * `sentAt` is when the provider reported the text handed to the carrier. A
+ * "sent" report sets it once, on a text still on its way; a delivery sets it
+ * too when no "sent" report came first, since a delivered text was sent.
+ */
+export async function applyStatusEvent(
+  tx: Pick<Prisma.TransactionClient, 'message'>,
+  messageId: string,
+  event: MessagingTransportStatusEvent,
+): Promise<StatusTransition> {
+  const nextStatus = mapProviderStatusToMessageStatus(event);
+  const reportedAt = new Date(event.providerTimestamp);
+  const statusPayload = toInputJsonValue({
+    providerStatus: event.providerStatus,
+    error: {
+      code: event.errorCode,
+      detail: event.errorText,
+      type: event.errorType,
+    },
+    payload: event.rawPayload,
+  });
+
+  if (event.providerStatus === 'sent') {
+    const { count } = await tx.message.updateMany({
+      where: {
+        id: messageId,
+        sentAt: null,
+        status: { in: SENT_REPORT_APPLIES_TO },
+      },
+      data: { status: nextStatus, sentAt: reportedAt, statusPayload },
+    });
+
+    return { status: nextStatus, applied: count > 0 };
+  }
+
+  const isFailure = nextStatus === 'FAILED' || nextStatus === 'REJECTED';
+  const guard = {
+    id: messageId,
+    status: { in: statusesReplaceableBy(nextStatus) },
+  };
+  const data = {
+    status: nextStatus,
+    deliveredAt: nextStatus === 'DELIVERED' ? reportedAt : undefined,
+    failedAt: isFailure ? reportedAt : undefined,
+    failureCode: isFailure ? event.errorCode : null,
+    failureReason: isFailure ? event.errorText : null,
+    statusPayload,
+  };
+
+  if (nextStatus === 'DELIVERED') {
+    const undated = await tx.message.updateMany({
+      where: { ...guard, sentAt: null },
+      data: { ...data, sentAt: reportedAt },
+    });
+
+    if (undated.count > 0) {
+      return { status: nextStatus, applied: true };
+    }
+  }
+
+  const { count } = await tx.message.updateMany({ where: guard, data });
+
+  return { status: nextStatus, applied: count > 0 };
+}
+
+/**
+ * Applies the status callbacks that arrived for a provider id before any
+ * message carried it, once a send has stored that id on its message.
+ *
+ * Every readable callback is applied, in the order they arrived, through
+ * `applyStatusEvent`, whose guarded transition decides which may replace
+ * which: a delivery that arrived before a "sent" stays delivered. Each is
+ * then filed against the message as processed, as a callback handled on
+ * arrival is, applied or not. A callback that carries no time of its own is
+ * dated by when it arrived, not by this replay.
+ */
+export async function applyOrphanedStatusEvents(
+  tx: Pick<Prisma.TransactionClient, 'message' | 'messageProviderEvent'>,
+  message: { id: string; conversationId: string; providerMessageId: string },
+  normalizeStatusEvent: MessagingTransport['normalizeStatusEvent'],
+  log: Pick<MessagingLogger, 'warn'>,
+): Promise<{ orphans: number; applied: number }> {
+  const orphans = await tx.messageProviderEvent.findMany({
+    where: {
+      eventType: 'STATUS',
+      processingState: 'ORPHANED',
+      providerMessageId: message.providerMessageId,
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, payload: true, createdAt: true },
+  });
+  let applied = 0;
+
+  for (const orphan of orphans) {
+    const event = readOrphan(orphan, normalizeStatusEvent, log, message.id);
+    const transition = event
+      ? await applyStatusEvent(tx, message.id, event)
+      : null;
+
+    if (transition?.applied) {
+      applied += 1;
+    }
+
+    await tx.messageProviderEvent.update({
+      where: { id: orphan.id },
+      data: {
+        messageId: message.id,
+        conversationId: message.conversationId,
+        processingState: 'PROCESSED',
+        processingError: event
+          ? null
+          : 'The stored callback could not be read back',
+        processedAt: new Date(),
+      },
+    });
+  }
+
+  return { orphans: orphans.length, applied };
+}
+
+function readOrphan(
+  orphan: { id: string; payload: unknown; createdAt: Date },
+  normalizeStatusEvent: MessagingTransport['normalizeStatusEvent'],
+  log: Pick<MessagingLogger, 'warn'>,
+  messageId: string,
+): MessagingTransportStatusEvent | null {
+  try {
+    return normalizeStatusEvent(orphan.payload, orphan.createdAt);
+  } catch (error) {
+    // It parsed when the callback stored it, so this is not expected. The
+    // replay goes on without it: the provider has the message, and the
+    // status sweep reads its status from Twilio instead.
+    log.warn(
+      {
+        providerEventId: orphan.id,
+        messageId,
+        error: error instanceof Error ? error.message : String(error),
+      },
+      'Could not read an orphaned status callback back',
+    );
+    return null;
+  }
+}
+
+/** Every status a message may be in for `next` to replace it. */
+function statusesReplaceableBy(next: ReportedStatus): MessageStatus[] {
+  return MessageStatusSchema.options.filter((current) =>
+    shouldApplyStatusTransition(current, next),
+  );
+}
+
 /** Delivery is terminal; failures are terminal unless delivery arrives late. */
 function shouldApplyStatusTransition(
   currentStatus: string,
-  nextStatus: 'ACCEPTED' | 'DELIVERED' | 'FAILED' | 'REJECTED',
+  nextStatus: ReportedStatus,
 ) {
   if (currentStatus === 'DELIVERED') {
     return false;

@@ -36,6 +36,7 @@ import {
   TwilioMessagesApiError,
   TwilioMessagesTransportError,
 } from './twilio/messages.service.js';
+import { applyOrphanedStatusEvents } from './webhook.service.js';
 
 /*
  * A replayed idempotency key may race an in-flight send whose message is
@@ -58,7 +59,10 @@ const DRAFT_ALREADY_SENT =
 
 export interface MessageSendServiceOptions {
   db: PrismaClient;
-  transport: Pick<MessagingTransport, 'sendSms' | 'sendMms'>;
+  transport: Pick<
+    MessagingTransport,
+    'sendSms' | 'sendMms' | 'normalizeStatusEvent'
+  >;
   senderService: Pick<
     MessageSenderService,
     'getAllowedSmsSender' | 'getAllowedMmsSender'
@@ -348,7 +352,7 @@ export class MessageSendService {
      * From here on the provider owns the message. Anything that fails below
      * is a local problem and must not be recorded as a delivery failure.
      */
-    let acceptedMessage = await this.db.message.update({
+    let acceptedMessage: MessageRecord = await this.db.message.update({
       where: { id: message.id },
       data: {
         status: 'ACCEPTED',
@@ -362,7 +366,6 @@ export class MessageSendService {
           provider: accepted.provider,
           clientReference: accepted.clientReference,
         }),
-        sentAt: new Date(),
         failedAt: null,
         failureCode: null,
         failureReason: null,
@@ -370,12 +373,26 @@ export class MessageSendService {
       include: messageRecordInclude,
     });
 
+    const replayed = await this.replayOrphanedStatuses(
+      {
+        id: message.id,
+        conversationId,
+        providerMessageId: accepted.providerMessageId,
+      },
+      logContext,
+    );
+
     if (outbound.attach) {
-      await outbound.attach(acceptedMessage.id);
+      await outbound.attach(message.id);
       acceptedMessage = await this.db.message.findUniqueOrThrow({
-        where: { id: acceptedMessage.id },
+        where: { id: message.id },
         include: messageRecordInclude,
       });
+    } else if (replayed) {
+      acceptedMessage = await this.readAgainAfterReplay(
+        acceptedMessage,
+        logContext,
+      );
     }
 
     this.log.info(
@@ -764,6 +781,89 @@ export class MessageSendService {
     });
 
     return message;
+  }
+
+  /**
+   * A status callback can beat the write that stores the provider id: Twilio
+   * may report the message before its answer to the send is processed here,
+   * and the callback, finding no message with the id, is stored as an orphan.
+   * Once the id is stored, this applies those orphans.
+   *
+   * It runs after the id is committed, not with it: a replay that fails must
+   * not take the id with it, or a text Twilio has would be left pending with
+   * nothing to ask Twilio about. A failure is only logged; the send has
+   * succeeded, and the status sweep reads the text's status from Twilio once
+   * it is old enough.
+   *
+   * Answers whether a callback changed the message.
+   */
+  private async replayOrphanedStatuses(
+    message: { id: string; conversationId: string; providerMessageId: string },
+    logContext: Record<string, unknown>,
+  ): Promise<boolean> {
+    try {
+      const replayed = await this.db.$transaction(
+        (tx: Prisma.TransactionClient) =>
+          applyOrphanedStatusEvents(
+            tx,
+            message,
+            (payload, receivedAt) =>
+              this.transport.normalizeStatusEvent(payload, receivedAt),
+            this.log,
+          ),
+      );
+
+      if (replayed.orphans > 0) {
+        this.log.info(
+          {
+            ...logContext,
+            providerMessageId: message.providerMessageId,
+            orphans: replayed.orphans,
+            applied: replayed.applied,
+          },
+          'Applied status callbacks that arrived before the send was stored',
+        );
+      }
+
+      return replayed.applied > 0;
+    } catch (error) {
+      this.log.warn(
+        {
+          ...logContext,
+          providerMessageId: message.providerMessageId,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'Could not apply status callbacks that arrived before the send was stored',
+      );
+      return false;
+    }
+  }
+
+  /**
+   * The message as the replay left it. The text is already with Twilio, so a
+   * read that fails here must not fail the send: answering an error would
+   * invite the agent to send it a second time. The answer then carries the
+   * message as it was stored, and the thread catches up on its next read.
+   */
+  private async readAgainAfterReplay(
+    stored: MessageRecord,
+    logContext: Record<string, unknown>,
+  ): Promise<MessageRecord> {
+    try {
+      return await this.db.message.findUniqueOrThrow({
+        where: { id: stored.id },
+        include: messageRecordInclude,
+      });
+    } catch (error) {
+      this.log.warn(
+        {
+          ...logContext,
+          error: error instanceof Error ? error.message : String(error),
+        },
+        'Could not read a sent message again after applying its status callbacks',
+      );
+      return stored;
+    }
   }
 
   private async recordProviderFailure(

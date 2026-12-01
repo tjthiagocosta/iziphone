@@ -4,6 +4,10 @@ import type { MessageConversation } from '@repo/dto';
 import { callCounterparty } from '@repo/dto';
 import {
   AlertCircle,
+  Check,
+  CircleCheck,
+  CircleHelp,
+  Clock,
   PhoneIncoming,
   PhoneMissed,
   PhoneOutgoing,
@@ -11,6 +15,10 @@ import {
 } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { avatarColorFor } from '@/lib/avatar-color';
+import {
+  type MessageStatusReading,
+  messageStatusReading,
+} from '@/lib/conversation/message-status';
 import type { TimelineEntry } from '@/lib/conversation/timeline';
 import { formatDuration } from '@/lib/duration';
 import { isMissedCall } from '@/lib/inbox/inbox-item';
@@ -25,6 +33,8 @@ import { RecordingPlayer } from './RecordingPlayer';
 interface InteractionCardProps {
   entry: TimelineEntry;
   conversation: MessageConversation;
+  /** The time the card reads a text's status at. */
+  now: number;
 }
 
 function timeOf(at: number): string {
@@ -35,7 +45,11 @@ function timeOf(at: number): string {
   });
 }
 
-export function InteractionCard({ entry, conversation }: InteractionCardProps) {
+export function InteractionCard({
+  entry,
+  conversation,
+  now,
+}: InteractionCardProps) {
   const { contact, sourcePhoneNumber } = conversation;
   const contactName = contact.name ?? formatPhoneNumber(contact.phoneNumber);
 
@@ -52,6 +66,8 @@ export function InteractionCard({ entry, conversation }: InteractionCardProps) {
   if (entry.kind === 'message') {
     const { message } = entry;
     const outbound = message.direction === 'OUTBOUND';
+    const reading = messageStatusReading(message, now);
+    const failed = reading !== null && 'reason' in reading;
 
     return (
       <Party
@@ -67,7 +83,7 @@ export function InteractionCard({ entry, conversation }: InteractionCardProps) {
         <div
           className={cn(
             'mt-1 rounded-lg p-3 max-w-md',
-            message.status === 'FAILED'
+            failed
               ? 'bg-destructive/10 border border-destructive/30'
               : 'bg-card',
           )}
@@ -78,12 +94,7 @@ export function InteractionCard({ entry, conversation }: InteractionCardProps) {
             <MessageAttachment key={attachment.id} attachment={attachment} />
           ))}
 
-          {message.status === 'FAILED' && (
-            <p className="mt-2 flex items-center gap-1.5 text-xs text-destructive">
-              <AlertCircle className="h-3.5 w-3.5 shrink-0" />
-              {message.failureReason ?? 'This message was not delivered'}
-            </p>
-          )}
+          {reading && <MessageStatusLine reading={reading} />}
         </div>
       </Party>
     );
@@ -185,6 +196,48 @@ export function InteractionCard({ entry, conversation }: InteractionCardProps) {
         )}
       </div>
     </Party>
+  );
+}
+
+const PROGRESS_ICONS = {
+  sending: Clock,
+  sent: Check,
+  // A single mark, not a pair: delivered is the carrier's word, not a read.
+  delivered: CircleCheck,
+  unknown: CircleHelp,
+} as const;
+
+/** Where an outgoing text is, under its body. */
+function MessageStatusLine({ reading }: { reading: MessageStatusReading }) {
+  if ('reason' in reading) {
+    return (
+      <p className="mt-2 flex items-start gap-1.5 text-xs text-destructive">
+        <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-px" />
+        <span>
+          <span className="font-medium">{reading.label}</span>
+          {reading.reason && (
+            <>
+              {' · '}
+              <span>
+                {reading.reason.type}. {reading.reason.sentence}
+              </span>
+            </>
+          )}
+        </span>
+      </p>
+    );
+  }
+
+  const Icon = PROGRESS_ICONS[reading.kind];
+
+  return (
+    <p
+      className="mt-2 flex items-center gap-1 text-xs text-muted-foreground"
+      title={reading.hint ?? undefined}
+    >
+      <Icon className="h-3.5 w-3.5 shrink-0" />
+      {reading.label}
+    </p>
   );
 }
 

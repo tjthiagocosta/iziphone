@@ -24,19 +24,21 @@ import {
   type TwilioListedMessage,
   type TwilioMessagesCreateResponse,
   type TwilioMessagesErrorResponse,
+  toFetchedStatusEvent,
   toListedInboundEvent,
 } from './messages.schemas.js';
 
 /**
- * The slice of the Twilio SDK the catch-up reads messages through; tests
- * substitute a fake. What it returns is checked at this boundary, so it is
- * typed as unknown here.
+ * The slice of the Twilio SDK the catch-up and the status sweep read messages
+ * through; tests substitute a fake. What it returns is checked at this
+ * boundary, so it is typed as unknown here.
  */
 export type TwilioMessagesClientLike = {
   messages: {
     (
       sid: string,
     ): {
+      fetch(): Promise<unknown>;
       media: { list(params: { pageSize: number }): Promise<unknown[]> };
     };
     list(params: {
@@ -185,8 +187,11 @@ export class TwilioMessagesService implements MessagingTransport {
     return normalizeTwilioInboundEvent(payload);
   }
 
-  normalizeStatusEvent(payload: unknown): MessagingTransportStatusEvent {
-    return normalizeTwilioStatusEvent(payload);
+  normalizeStatusEvent(
+    payload: unknown,
+    receivedAt?: Date,
+  ): MessagingTransportStatusEvent {
+    return normalizeTwilioStatusEvent(payload, receivedAt);
   }
 
   /**
@@ -258,6 +263,36 @@ export class TwilioMessagesService implements MessagingTransport {
       ),
       unreadable,
     };
+  }
+
+  /**
+   * Reads one outgoing text back from Twilio. Neither the SDK's error nor an
+   * unparseable resource is passed on: both are rethrown with only what is
+   * safe to log.
+   */
+  async readMessageStatus(
+    providerMessageId: string,
+  ): Promise<MessagingTransportStatusEvent> {
+    const client = this.getClient();
+    let resource: unknown;
+
+    try {
+      resource = await client.messages(providerMessageId).fetch();
+    } catch (error) {
+      throw new TwilioMessagesTransportError(
+        `Twilio could not read the message: ${describeProviderFailure(error)}`,
+        { request: {} },
+      );
+    }
+
+    try {
+      return toFetchedStatusEvent(resource);
+    } catch (error) {
+      throw new TwilioMessagesTransportError(
+        describeUnreadable('The message resource does not parse', error),
+        { request: {} },
+      );
+    }
   }
 
   private async readListedInbound(
