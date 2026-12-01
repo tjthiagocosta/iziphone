@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { avatarColorFor } from '@/lib/avatar-color';
+import { callAgentsSentence } from '@/lib/call/call-agents';
 import {
   type MessageStatusReading,
   messageStatusReading,
@@ -107,6 +108,7 @@ export function InteractionCard({
     call.hasVoicemail,
     call.recordings,
   );
+  const agents = callAgentsSentence(call.participants);
   const CallIcon = call.hasVoicemail
     ? Voicemail
     : missed
@@ -159,6 +161,9 @@ export function InteractionCard({
               <p className="text-xs text-muted-foreground mt-1">
                 Lasted {formatDuration(call.duration)}
               </p>
+            )}
+            {agents && (
+              <p className="text-xs text-muted-foreground mt-1">{agents}</p>
             )}
           </div>
         </div>

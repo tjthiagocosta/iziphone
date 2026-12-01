@@ -124,6 +124,12 @@ function createHarness() {
   const cursor = { lastEntryId: null as string | null };
   let inTransaction = false;
 
+  /**
+   * `call_participants` as Postgres keeps it: a row whose (call, leg) is
+   * already there is skipped, and one with no leg never matches another.
+   */
+  const participants: Array<Prisma.CallParticipantCreateManyInput> = [];
+
   const db = {
     // One transaction per entry. Only the cursor is rolled back on a throw:
     // the tests that throw do so before any other write.
@@ -184,6 +190,33 @@ function createHarness() {
     },
     callEvent: {
       create: vi.fn(async () => ({ id: 'event-1' })),
+    },
+    callParticipant: {
+      createMany: vi.fn(
+        async (args: {
+          data: Prisma.CallParticipantCreateManyInput[];
+          skipDuplicates: boolean;
+        }) => {
+          let count = 0;
+          for (const row of args.data) {
+            const taken = participants.some(
+              (other) =>
+                row.legUuid != null &&
+                other.callId === row.callId &&
+                other.legUuid === row.legUuid,
+            );
+            if (taken && !args.skipDuplicates) {
+              throw new Error(
+                'Unique constraint failed on (call_id, leg_uuid)',
+              );
+            }
+            if (taken) continue;
+            participants.push(row);
+            count += 1;
+          }
+          return { count };
+        },
+      ),
     },
     callRecording: {
       // The row as Twilio announced it: no copy yet, still at Twilio.
@@ -272,6 +305,16 @@ function createHarness() {
     readers,
     duplicate,
     cursor,
+    /** Who was on the call, as stored: how they joined, who, on which leg, when. */
+    participants: () =>
+      participants.map(
+        (row) =>
+          `${row.joinedAs} ${row.userId} ${row.legUuid ?? '-'} ${
+            row.joinedAt instanceof Date
+              ? row.joinedAt.toISOString()
+              : row.joinedAt
+          }`,
+      ),
     inTransaction: () => inTransaction,
     settled,
     emit,
@@ -740,28 +783,7 @@ describe('CallEventSubscriberService', () => {
     });
   });
 
-  test('reassigns a transferred call', async () => {
-    await harness.emit(CHANNELS.CALL_TRANSFERRED, {
-      conversationUuid: 'conv-1',
-      fromUserId: 'user-1',
-      toUserId: 'user-2',
-      timestamp,
-    } satisfies ChannelInput<'call:transferred'>);
-
-    expect(harness.db.call.update).toHaveBeenCalledWith({
-      where: { id: 'call-1' },
-      data: { userId: 'user-2', agentLegUuid: 'agent-leg' },
-    });
-    expect(harness.db.callEvent.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        eventType: 'CALL_TRANSFERRED',
-        actorId: 'user-1',
-        metadata: expect.objectContaining({ toUserId: 'user-2' }),
-      }),
-    });
-  });
-
-  test('a transferred call belongs to the teammate and their leg, with the handover on the timeline', async () => {
+  test('a transfer moves the call to the teammate’s leg and keeps the agent it was stored under', async () => {
     await harness.emit(CHANNELS.CALL_TRANSFERRED, {
       conversationUuid: 'conv-1',
       fromUserId: 'user-1',
@@ -772,7 +794,7 @@ describe('CallEventSubscriberService', () => {
 
     expect(harness.db.call.update).toHaveBeenCalledWith({
       where: { id: 'call-1' },
-      data: { userId: 'user-2', agentLegUuid: 'teammate-leg' },
+      data: { agentLegUuid: 'teammate-leg' },
     });
     expect(harness.db.callEvent.create).toHaveBeenCalledWith({
       data: {
@@ -788,6 +810,295 @@ describe('CallEventSubscriberService', () => {
           agentLegUuid: 'teammate-leg',
         },
       },
+    });
+  });
+
+  test('a transfer that names no leg keeps the one the call had', async () => {
+    await harness.emit(CHANNELS.CALL_TRANSFERRED, {
+      conversationUuid: 'conv-1',
+      fromUserId: 'user-1',
+      toUserId: 'user-2',
+      timestamp,
+    } satisfies ChannelInput<'call:transferred'>);
+
+    expect(harness.db.call.update).toHaveBeenCalledWith({
+      where: { id: 'call-1' },
+      data: { agentLegUuid: 'agent-leg' },
+    });
+    expect(harness.participants()).toEqual([
+      `TRANSFERRED user-2 - ${timestamp}`,
+    ]);
+  });
+
+  test('drops a transfer for a call it has no record of', async () => {
+    harness.db.call.findUnique.mockResolvedValue(null);
+
+    await harness.emit(CHANNELS.CALL_TRANSFERRED, {
+      conversationUuid: 'conv-9',
+      fromUserId: 'user-1',
+      toUserId: 'user-2',
+      agentLegUuid: 'teammate-leg',
+      timestamp,
+    } satisfies ChannelInput<'call:transferred'>);
+
+    expect(harness.participants()).toEqual([]);
+    expect(harness.db.call.update).not.toHaveBeenCalled();
+  });
+
+  describe('the agents on a call', () => {
+    const ringing = '2026-03-20T10:00:00.000Z';
+    const answered = '2026-03-20T10:00:07.000Z';
+    const toJordan = '2026-03-20T10:02:31.000Z';
+    const toSam = '2026-03-20T10:04:12.000Z';
+    const backToAlex = '2026-03-20T10:05:55.000Z';
+    const hungUp = '2026-03-20T10:06:40.000Z';
+
+    /** A call on a line Alex owns, answered by Alex. */
+    const incoming = {
+      conversationUuid: 'conv-1',
+      from,
+      to,
+      callerLegUuid: 'caller-leg',
+      userId: 'user-alex',
+      timestamp: ringing,
+    } satisfies ChannelInput<'call:incoming'>;
+    const alexAnswers = {
+      conversationUuid: 'conv-1',
+      from,
+      to,
+      userId: 'user-alex',
+      direction: 'inbound',
+      agentLegUuid: 'alex-leg',
+      timestamp: answered,
+    } satisfies ChannelInput<'call:started'>;
+    const transfer = (
+      fromUserId: string,
+      toUserId: string,
+      agentLegUuid: string,
+      when: string,
+    ) =>
+      ({
+        conversationUuid: 'conv-1',
+        fromUserId,
+        toUserId,
+        agentLegUuid,
+        timestamp: when,
+      }) satisfies ChannelInput<'call:transferred'>;
+    const ended = {
+      conversationUuid: 'conv-1',
+      duration: 393,
+      status: 'completed',
+      timestamp: hungUp,
+    } satisfies ChannelInput<'call:ended'>;
+
+    async function stored(events: Array<[string, unknown]>) {
+      const row = storeOneCall(harness.db);
+      for (const [channel, payload] of events) {
+        await harness.emit(channel, payload);
+      }
+      return row();
+    }
+
+    test('a call transferred from Alex to Jordan keeps Alex as its agent and names both, in order', async () => {
+      const call = await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+        [CHANNELS.CALL_ENDED, ended],
+      ]);
+
+      expect(call).toMatchObject({
+        userId: 'user-alex',
+        agentLegUuid: 'jordan-leg',
+        status: 'completed',
+      });
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
+      ]);
+    });
+
+    test('a call transferred twice names all three agents', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-jordan', 'user-sam', 'sam-leg', toSam),
+        ],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
+        `TRANSFERRED user-sam sam-leg ${toSam}`,
+      ]);
+    });
+
+    test('a call handed back to the agent who answered it is three rows', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-jordan', 'user-alex', 'alex-leg-2', backToAlex),
+        ],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
+        `TRANSFERRED user-alex alex-leg-2 ${backToAlex}`,
+      ]);
+    });
+
+    test('a transfer appended after the end of the call still names the teammate', async () => {
+      const call = await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_ENDED, ended],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+      ]);
+
+      expect(call).toMatchObject({ userId: 'user-alex', status: 'completed' });
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
+      ]);
+    });
+
+    test('an outbound call names the agent who placed it when it is dialled, and nobody more when the number answers', async () => {
+      const line = '+15555550102';
+      const customer = '+15555550199';
+
+      await stored([
+        [
+          CHANNELS.CALL_INCOMING,
+          {
+            conversationUuid: 'conv-1',
+            from: line,
+            to: customer,
+            direction: 'outbound',
+            agentLegUuid: 'alex-leg',
+            userId: 'user-alex',
+            timestamp: ringing,
+          } satisfies ChannelInput<'call:incoming'>,
+        ],
+      ]);
+      // Placed and never picked up: it still says who placed it.
+      expect(harness.participants()).toEqual([
+        `PLACED user-alex alex-leg ${ringing}`,
+      ]);
+
+      await harness.emit(CHANNELS.CALL_STARTED, {
+        conversationUuid: 'conv-1',
+        from: line,
+        to: customer,
+        userId: 'user-alex',
+        direction: 'outbound',
+        agentLegUuid: 'alex-leg',
+        externalLegUuid: 'customer-leg',
+        timestamp: answered,
+      } satisfies ChannelInput<'call:started'>);
+      expect(harness.participants()).toEqual([
+        `PLACED user-alex alex-leg ${ringing}`,
+      ]);
+
+      await harness.emit(
+        CHANNELS.CALL_TRANSFERRED,
+        transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+      );
+      expect(harness.participants()).toEqual([
+        `PLACED user-alex alex-leg ${ringing}`,
+        `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
+      ]);
+    });
+
+    test('an inbound call nobody answered names nobody, not even the owner of its line', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [
+          CHANNELS.CALL_MISSED,
+          {
+            conversationUuid: 'conv-1',
+            from,
+            to,
+            userId: 'user-alex',
+            timestamp: hungUp,
+          } satisfies ChannelInput<'call:missed'>,
+        ],
+      ]);
+
+      expect(harness.participants()).toEqual([]);
+    });
+
+    test('an event appended twice names its agent once', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
+      ]);
+    });
+
+    test('writes each agent in the entry’s own transaction, stamped with the event’s time', async () => {
+      const writtenInTransaction: boolean[] = [];
+      const write =
+        harness.db.callParticipant.createMany.getMockImplementation();
+      if (!write) throw new Error('The harness stores participants');
+      harness.db.callParticipant.createMany.mockImplementation(async (args) => {
+        writtenInTransaction.push(harness.inTransaction());
+        return write(args);
+      });
+
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-jordan', 'jordan-leg', toJordan),
+        ],
+      ]);
+
+      expect(writtenInTransaction).toEqual([true, true]);
+      expect(harness.db.callParticipant.createMany).toHaveBeenLastCalledWith({
+        data: [
+          {
+            callId: 'call-1',
+            userId: 'user-jordan',
+            legUuid: 'jordan-leg',
+            joinedAs: 'TRANSFERRED',
+            joinedAt: new Date(toJordan),
+          },
+        ],
+        skipDuplicates: true,
+      });
     });
   });
 

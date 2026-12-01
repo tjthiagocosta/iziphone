@@ -1,4 +1,9 @@
-import { callCounterparty, callLine } from '@repo/dto';
+import {
+  type CallParticipantSummary,
+  callCounterparty,
+  callLine,
+} from '@repo/dto';
+import { callAgentsChain } from '../call/call-agents';
 import {
   type MessageFailure,
   messageFailure,
@@ -138,6 +143,7 @@ function callPreview(call: {
   status: string;
   duration: number | null;
   hasVoicemail: boolean;
+  participants: readonly CallParticipantSummary[];
 }): string {
   if (call.hasVoicemail) {
     return call.duration
@@ -150,7 +156,10 @@ function callPreview(call: {
   }
 
   const heading = call.direction === 'inbound' ? 'Inbound' : 'Outbound';
-  return call.duration
-    ? `${heading} · ${formatDuration(call.duration)}`
-    : heading;
+  // Only a transferred call names its agents: on any other, the one agent
+  // is who the reader expects, and the row reads as it always did.
+  const agents = callAgentsChain(call.participants);
+  return [heading, call.duration ? formatDuration(call.duration) : null, agents]
+    .filter((part) => part !== null)
+    .join(' · ');
 }

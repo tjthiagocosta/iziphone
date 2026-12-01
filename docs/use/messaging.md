@@ -14,6 +14,11 @@ Voicemails, Messages**. "Show older" pages further back.
 A message row opens the thread. A call row offers **Call back** instead, from
 the line the call was on.
 
+A call that was transferred names everyone who handled it in its preview, in
+order: "Inbound · 2:31 · Alex → Jordan". It stays in the inbox of each of
+them, so the agent who answered and handed it over still finds it. A call
+that was not transferred names nobody in its preview.
+
 An incoming call nobody answered is listed under **Missed**: the caller was
 sent to voicemail, or hung up while it was still ringing, however short the
 ring. One that left a voicemail is under **Voicemails** too. A call somebody

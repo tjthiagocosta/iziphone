@@ -1,6 +1,7 @@
 import {
   type CallActorType,
   CallEventType,
+  type CallJoinedAs,
   type Prisma,
   type PrismaClient,
 } from '@repo/db';
@@ -41,7 +42,7 @@ const STREAM_READ = { count: 100, blockMs: 5_000 } as const;
  */
 type CallStore = Pick<
   Prisma.TransactionClient,
-  'call' | 'callEvent' | 'callRecording'
+  'call' | 'callEvent' | 'callParticipant' | 'callRecording'
 >;
 
 const CALL_EVENT_TYPES = new Set<string>(Object.values(CallEventType));
@@ -81,6 +82,17 @@ interface TimelineEntry {
   metadata?: Record<string, unknown>;
 }
 
+/** An agent joining a call, as `call_participants` keeps it. */
+interface Participation {
+  callId: string;
+  userId: string;
+  /** The agent's leg; null where the event names none. */
+  legUuid: string | undefined;
+  joinedAs: CallJoinedAs;
+  /** The event's time, not the time it was applied. */
+  at: Date;
+}
+
 /** How the timeline tells why nobody answered the call. */
 function missedEntry(
   event: CallMissedEvent,
@@ -102,12 +114,14 @@ function missedEntry(
 
 /**
  * Persists the call history the call controller appends to the call event
- * stream: one `Call` row per conversation plus a `CallEvent` timeline, and
- * the recordings Twilio announces, which `recordings` copies into the media
- * store once the entry has committed. Each entry is applied once, in its own
- * transaction, by the consumer in `call-event-consumer.ts`; a handler that
- * throws rolls the entry back and has it tried again. Phone numbers and
- * transcripts are stored, never logged.
+ * stream: one `Call` row per conversation, the agents who were on it (who
+ * placed or answered it, and each teammate it was transferred to), a
+ * `CallEvent` timeline, and the recordings Twilio announces, which
+ * `recordings` copies into the media store once the entry has committed.
+ * Each entry is applied once, in its own transaction, by the consumer in
+ * `call-event-consumer.ts`; a handler that throws rolls the entry back and
+ * has it tried again. Phone numbers and transcripts are stored, never
+ * logged.
  */
 export class CallEventSubscriberService {
   private consumer: CallEventConsumer | null = null;
@@ -265,6 +279,19 @@ export class CallEventSubscriberService {
         agentLegUuid: event.agentLegUuid,
       },
     });
+
+    // The agent who dialled is on an outbound call from the start, so one
+    // nobody picked up still says who placed it. An inbound call's `userId`
+    // is the line's owner, who is on it only once they answer.
+    if (outbound && event.userId) {
+      await this.addParticipant(store, {
+        callId: call.id,
+        userId: event.userId,
+        legUuid: event.agentLegUuid,
+        joinedAs: 'PLACED',
+        at,
+      });
+    }
   }
 
   private async onCallStarted(
@@ -312,6 +339,18 @@ export class CallEventSubscriberService {
         externalLegUuid: event.externalLegUuid,
       },
     });
+
+    // An outbound call starts when the number dialled answers; the agent on
+    // it joined when they placed it.
+    if (event.direction === 'inbound') {
+      await this.addParticipant(store, {
+        callId: call.id,
+        userId: event.userId,
+        legUuid: event.agentLegUuid,
+        joinedAs: 'ANSWERED',
+        at,
+      });
+    }
   }
 
   private async onCallEnded(
@@ -394,17 +433,30 @@ export class CallEventSubscriberService {
     const existing = await this.findCall(store, event.conversationUuid);
     if (!existing) return;
 
+    // The call keeps the agent it was stored under; the teammate is added as
+    // a participant. The leg follows the transfer: hanging up and recording
+    // the call go through whoever is on it now.
     const call = await store.call.update({
       where: { id: existing.id },
       data: {
-        userId: event.toUserId,
         agentLegUuid: event.agentLegUuid ?? existing.agentLegUuid,
       },
+    });
+    const at = new Date(event.timestamp);
+
+    // Stored whenever the transfer lands, after the call's end included: the
+    // stream keeps the order of the appends, not of what happened.
+    await this.addParticipant(store, {
+      callId: call.id,
+      userId: event.toUserId,
+      legUuid: event.agentLegUuid,
+      joinedAs: 'TRANSFERRED',
+      at,
     });
 
     await this.addTimelineEntry(store, {
       callId: call.id,
-      at: new Date(event.timestamp),
+      at,
       eventType: 'CALL_TRANSFERRED',
       actorType: 'AGENT',
       actorId: event.fromUserId,
@@ -615,6 +667,29 @@ export class CallEventSubscriberService {
     }
 
     return call;
+  }
+
+  /**
+   * One row per agent leg: an event the controller appended twice names the
+   * same leg, and adds nothing the second time. An event that names no leg
+   * is not matched by anything (the controller sends one on all three).
+   */
+  private async addParticipant(
+    store: CallStore,
+    participation: Participation,
+  ): Promise<void> {
+    await store.callParticipant.createMany({
+      data: [
+        {
+          callId: participation.callId,
+          userId: participation.userId,
+          legUuid: participation.legUuid ?? null,
+          joinedAs: participation.joinedAs,
+          joinedAt: participation.at,
+        },
+      ],
+      skipDuplicates: true,
+    });
   }
 
   private async addTimelineEntry(

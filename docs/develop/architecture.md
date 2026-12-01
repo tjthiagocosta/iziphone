@@ -94,7 +94,7 @@ Channel names live in `packages/events`:
 | `call:started` | call-controller | Call answered / conference joined |
 | `call:ended` | call-controller | Call finished. Its duration is talk time from the first answer, on the controller's clock; 0 when nobody answered |
 | `call:missed` | call-controller | Nobody answered: the caller was sent to voicemail, or hung up while it rang. Stays missed whatever `call:ended` says |
-| `call:transferred` | call-controller | Transfer completed |
+| `call:transferred` | call-controller | Transfer completed. The teammate is added to the call's participants; the call's `userId` stays as it was ([0026](../decisions/0026-a-call-names-every-agent-who-handled-it.md)) |
 | `call:held`, `call:resumed` | call-controller | The other party was put on hold, or taken off it |
 | `call:participant-status` | call-controller | Participant joined, left, muted, held |
 | `call:recording-ready` | call-controller | Recording available |

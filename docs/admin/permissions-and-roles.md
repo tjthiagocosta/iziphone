@@ -24,7 +24,7 @@ everything.
 
 In short:
 
-- **Agents** make and take calls, transfer them, and work the threads on their own lines. They cannot hear call recordings, and their call history does not mention them.
+- **Agents** make and take calls, transfer them, and work the threads on their own lines. They see the calls on their own lines and their departments' lines, and every call they answered, placed or were transferred, including one they handed to a teammate. They cannot hear call recordings, and their call history does not mention them.
 - **Supervisors** additionally see every call and can play call recordings.
 - **Admins** additionally run the console: users, departments, phone numbers and the deployment's settings.
 
@@ -34,4 +34,5 @@ the call controller.
 ## Related
 
 - [Users and invites](users-and-invites.md)
+- [0026. A call names every agent who handled it](../decisions/0026-a-call-names-every-agent-who-handled-it.md) — why an agent sees a call they transferred
 - [Recording retention](recording-retention.md) — what `recordings:listen` gates

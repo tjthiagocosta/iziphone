@@ -58,10 +58,22 @@ const include = {
       createdAt: true,
     },
   },
+  participants: {
+    orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
+    select: {
+      joinedAs: true,
+      joinedAt: true,
+      user: { select: { id: true, name: true, email: true } },
+    },
+  },
 };
 
 const agentScope = {
-  OR: [{ userId: 'user-7' }, { departmentId: { in: ['dept-1'] } }],
+  OR: [
+    { userId: 'user-7' },
+    { participants: { some: { userId: 'user-7' } } },
+    { departmentId: { in: ['dept-1'] } },
+  ],
 };
 
 /** The columns of a call, as stored and as published. */
@@ -92,6 +104,7 @@ const storedCall = {
     'https://api.twilio.com/2010-04-01/Accounts/ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/Recordings/REaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   events: [],
   recordings: [],
+  participants: [],
   createdAt: new Date('2026-03-20T00:00:00.000Z'),
   updatedAt: new Date('2026-03-20T00:04:12.000Z'),
 };
@@ -103,6 +116,7 @@ const callDto = {
   line: null,
   hasVoicemail: false,
   recordings: [],
+  participants: [],
   createdAt: '2026-03-20T00:00:00.000Z',
   updatedAt: '2026-03-20T00:04:12.000Z',
 };
@@ -225,6 +239,51 @@ describe('callRoutes', () => {
       limit: 50,
       offset: 0,
     });
+  });
+
+  test('names every agent who was on a call, in the order they joined', async () => {
+    // A transfer leaves the call's own agent as the one who answered; the
+    // teammate who took it over is a participant.
+    findMany.mockResolvedValue([
+      {
+        ...storedCall,
+        participants: [
+          {
+            joinedAs: 'ANSWERED',
+            joinedAt: new Date('2026-03-20T00:00:05.000Z'),
+            user: {
+              id: 'user-7',
+              name: 'Agent Seven',
+              email: 'agent@example.com',
+            },
+          },
+          {
+            joinedAs: 'TRANSFERRED',
+            joinedAt: new Date('2026-03-20T00:01:40.000Z'),
+            user: { id: 'user-2', name: null, email: 'jordan@example.com' },
+          },
+        ],
+      },
+    ]);
+    count.mockResolvedValue(1);
+
+    const response = await app.inject({ method: 'GET', url: '/api/calls' });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().calls[0].participants).toEqual([
+      {
+        userId: 'user-7',
+        name: 'Agent Seven',
+        joinedAs: 'ANSWERED',
+        joinedAt: '2026-03-20T00:00:05.000Z',
+      },
+      {
+        userId: 'user-2',
+        name: 'jordan@example.com',
+        joinedAs: 'TRANSFERRED',
+        joinedAt: '2026-03-20T00:01:40.000Z',
+      },
+    ]);
   });
 
   test('rejects a page size above the maximum', async () => {

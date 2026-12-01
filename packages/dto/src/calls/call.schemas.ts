@@ -147,6 +147,21 @@ export const CallRecordingSummarySchema = z.object({
   createdAt: IsoDateTimeSchema,
 });
 
+/** How an agent came to be on a call. */
+export const CallJoinedAsSchema = z.enum(['ANSWERED', 'TRANSFERRED', 'PLACED']);
+
+/**
+ * An agent who was on a call: who answered it, who placed it, and each
+ * teammate it was transferred to. `name` is what colleagues know them by,
+ * their email when they have no name, and stays after they are deleted.
+ */
+export const CallParticipantSummarySchema = z.object({
+  userId: z.string(),
+  name: z.string(),
+  joinedAs: CallJoinedAsSchema,
+  joinedAt: IsoDateTimeSchema,
+});
+
 /**
  * What the delete route answers: the deletion as it is stored, so a manual
  * delete that raced the retention sweep reports the sweep's reason rather
@@ -190,6 +205,12 @@ export const CallRecordSchema = z.object({
    * still carries.
    */
   recordings: z.array(CallRecordingSummarySchema),
+  /**
+   * Every agent who was on the call, in the order they joined it: who
+   * answered or placed it, then each teammate it was transferred to. Empty
+   * when no agent was on it.
+   */
+  participants: z.array(CallParticipantSummarySchema),
   createdAt: IsoDateTimeSchema,
   updatedAt: IsoDateTimeSchema,
 });
@@ -210,6 +231,10 @@ export type CallCommandResponse = z.infer<typeof CallCommandResponseSchema>;
 export type CallContact = z.infer<typeof CallContactSchema>;
 export type CallRecordingDeletion = z.infer<typeof CallRecordingDeletionSchema>;
 export type CallRecordingSummary = z.infer<typeof CallRecordingSummarySchema>;
+export type CallJoinedAs = z.infer<typeof CallJoinedAsSchema>;
+export type CallParticipantSummary = z.infer<
+  typeof CallParticipantSummarySchema
+>;
 export type RecordingDeletedResponse = z.infer<
   typeof RecordingDeletedResponseSchema
 >;

@@ -2,7 +2,9 @@ import type { Prisma } from '@repo/db';
 import type {
   CallContact,
   CallDirection,
+  CallJoinedAs,
   CallLine,
+  CallParticipantSummary,
   CallRecord,
   CallRecordingContext,
   CallRecordingDeletion,
@@ -36,6 +38,14 @@ export const callRecordInclude = {
       createdAt: true,
     },
   },
+  participants: {
+    orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
+    select: {
+      joinedAs: true,
+      joinedAt: true,
+      user: { select: { id: true, name: true, email: true } },
+    },
+  },
 } satisfies Prisma.CallInclude;
 
 export interface PersistedCall {
@@ -57,8 +67,16 @@ export interface PersistedCall {
   department: { id: string; name: string } | null;
   events: ReadonlyArray<{ id: string }>;
   recordings: readonly PersistedRecording[];
+  participants: readonly PersistedParticipant[];
   createdAt: Date;
   updatedAt: Date;
+}
+
+/** An agent who was on the call, read in the order they joined it. */
+export interface PersistedParticipant {
+  joinedAs: CallJoinedAs;
+  joinedAt: Date;
+  user: { id: string; name: string | null; email: string };
 }
 
 export interface PersistedRecording {
@@ -102,6 +120,22 @@ function toRecordingSummary(
       recording.deletionReason,
     ),
     createdAt: recording.createdAt.toISOString(),
+  };
+}
+
+/**
+ * An agent as their colleagues know them: by name, or by email when they have
+ * none. A deleted user keeps their row, so the calls they took still say who
+ * took them.
+ */
+function toParticipantSummary(
+  participant: PersistedParticipant,
+): CallParticipantSummary {
+  return {
+    userId: participant.user.id,
+    name: participant.user.name?.trim() || participant.user.email,
+    joinedAs: participant.joinedAs,
+    joinedAt: participant.joinedAt.toISOString(),
   };
 }
 
@@ -156,6 +190,7 @@ export function toCallRecordDto(
     recordings: call.recordings
       .filter((recording) => canListenToRecording(role, recording.context))
       .map(toRecordingSummary),
+    participants: call.participants.map(toParticipantSummary),
     createdAt: call.createdAt.toISOString(),
     updatedAt: call.updatedAt.toISOString(),
   };

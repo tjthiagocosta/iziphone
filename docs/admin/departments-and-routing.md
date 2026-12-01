@@ -56,7 +56,8 @@ not move its conversations with it:
   holds it.
 
 Call history works the same way: each call is kept against the user or
-department it reached at the time, and stays visible to them. A thread lists
+department it reached at the time, and stays visible to them, and to every
+agent who answered, placed or was transferred the call. A thread lists
 the calls with its contact on its number that the reader can see, though, not
 only its owner's. Supervisors and administrators see every call, so they find
 the previous owner's calls with that contact in the new owner's thread, though

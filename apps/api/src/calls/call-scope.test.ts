@@ -14,15 +14,34 @@ describe('buildCallScope', () => {
     },
   );
 
-  test('limits an agent to their own calls and their departments', () => {
+  test('limits an agent to their own calls, the calls they were on, and their departments', () => {
     expect(
       buildCallScope({ id: 'user-1', role: 'AGENT' }, ['dept-1', 'dept-2']),
     ).toEqual({
       OR: [
         { userId: 'user-1' },
+        { participants: { some: { userId: 'user-1' } } },
         { departmentId: { in: ['dept-1', 'dept-2'] } },
       ],
     });
+  });
+
+  test('lets an agent with no department see the calls they were on', () => {
+    // On a line a person owns, the call row names one agent; a transfer
+    // leaves it naming them, and the teammate who took it is a participant.
+    expect(buildCallScope({ id: 'user-2', role: 'AGENT' }, [])).toEqual({
+      OR: [
+        { userId: 'user-2' },
+        { participants: { some: { userId: 'user-2' } } },
+        { departmentId: { in: [] } },
+      ],
+    });
+  });
+
+  test('is one condition, so a lookup can spread it beside another', () => {
+    const scope = buildCallScope({ id: 'user-1', role: 'AGENT' }, ['dept-1']);
+
+    expect(Object.keys(scope)).toEqual(['OR']);
   });
 });
 
@@ -39,7 +58,11 @@ describe('loadCallScope', () => {
     await expect(
       loadCallScope(db, { id: 'user-2', role: 'AGENT' }),
     ).resolves.toEqual({
-      OR: [{ userId: 'user-2' }, { departmentId: { in: ['dept-9'] } }],
+      OR: [
+        { userId: 'user-2' },
+        { participants: { some: { userId: 'user-2' } } },
+        { departmentId: { in: ['dept-9'] } },
+      ],
     });
     expect(findMany).toHaveBeenCalledWith({
       where: { userId: 'user-2' },

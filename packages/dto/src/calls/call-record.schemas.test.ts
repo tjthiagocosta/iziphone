@@ -33,6 +33,20 @@ const record = {
       createdAt: '2026-03-20T00:04:12.000Z',
     },
   ],
+  participants: [
+    {
+      userId: 'user-1',
+      name: 'Alex Rivera',
+      joinedAs: 'ANSWERED',
+      joinedAt: '2026-03-20T00:00:05.000Z',
+    },
+    {
+      userId: 'user-2',
+      name: 'jordan@example.com',
+      joinedAs: 'TRANSFERRED',
+      joinedAt: '2026-03-20T00:01:40.000Z',
+    },
+  ],
   createdAt: '2026-03-20T00:00:00.000Z',
   updatedAt: '2026-03-20T00:04:12.000Z',
 };
@@ -72,6 +86,39 @@ describe('CallRecordSchema', () => {
             deletion: { reason: 'EXPIRED', at: '2026-06-20T00:00:00.000Z' },
           },
         ],
+      }).success,
+    ).toBe(false);
+  });
+
+  test('names every agent who was on the call, in order', () => {
+    expect(
+      CallRecordSchema.parse(record).participants.map(
+        (participant) => `${participant.joinedAs} ${participant.name}`,
+      ),
+    ).toEqual(['ANSWERED Alex Rivera', 'TRANSFERRED jordan@example.com']);
+  });
+
+  test('accepts a call no agent was on', () => {
+    expect(
+      CallRecordSchema.parse({ ...record, participants: [] }).participants,
+    ).toEqual([]);
+  });
+
+  test('refuses a call that does not say who was on it', () => {
+    const { participants: _participants, ...withoutParticipants } = record;
+
+    expect(CallRecordSchema.safeParse(withoutParticipants).success).toBe(false);
+  });
+
+  test.each([
+    { field: 'joinedAs', value: 'RANG' },
+    { field: 'joinedAt', value: 'yesterday' },
+    { field: 'name', value: undefined },
+  ])('refuses a participant whose $field is $value', ({ field, value }) => {
+    expect(
+      CallRecordSchema.safeParse({
+        ...record,
+        participants: [{ ...record.participants[0], [field]: value }],
       }).success,
     ).toBe(false);
   });

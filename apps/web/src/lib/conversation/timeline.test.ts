@@ -45,6 +45,7 @@ function call(id: string, createdAt: string): CallRecord {
     contact: null,
     line: null,
     hasVoicemail: false,
+    participants: [],
     createdAt,
     updatedAt: createdAt,
   };

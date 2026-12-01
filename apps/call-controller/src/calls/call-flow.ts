@@ -1758,7 +1758,19 @@ export class CallFlow {
           return { result: firstAnswer };
         });
         const state = update?.after;
+        // An outbound call's state names the agent who placed it from the
+        // moment it is created, and a transfer, which needs the call answered
+        // first, only ever names another; a start naming nobody could not be
+        // stored against a user.
+        const agentUserId = state?.activeAgentUserId ?? state?.targetUserId;
         if (!update?.result || !state) {
+          return;
+        }
+        if (!agentUserId) {
+          this.deps.log.warn(
+            { conversationUuid },
+            'An outbound call was answered with no agent on it; the start is not reported',
+          );
           return;
         }
 
@@ -1766,7 +1778,7 @@ export class CallFlow {
           conversationUuid,
           from: state.from,
           to: state.to,
-          userId: state.activeAgentUserId ?? state.targetUserId ?? 'unknown',
+          userId: agentUserId,
           departmentId: state.departmentId,
           direction: 'outbound',
           agentLegUuid: state.agentLegUuid,

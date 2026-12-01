@@ -65,7 +65,8 @@ mapping and response validation with the `@repo/dto` schemas; `auth.ts`,
 `user.ts`, `admin.ts` and `call-controller.ts` are the endpoint functions),
 `lib/telephony` holds the pure `TelephonySession` state machine the Twilio
 Device hook drives, `lib/inbox` and `lib/conversation` the merging, paging
-and grouping rules the inbox and the thread are built from, `lib/messaging`
+and grouping rules the inbox and the thread are built from, `lib/call` the
+words for who handled a call, `lib/messaging`
 whether a message can be sent here, what a failure means and how an
 attachment is shown, and
 `lib/session-guard.ts` the cookie and redirect rules that `proxy.ts`

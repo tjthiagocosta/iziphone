@@ -1,5 +1,9 @@
 import { describe, expect, test } from 'vitest';
-import { type PersistedCall, toCallRecordDto } from './call-record.js';
+import {
+  callRecordInclude,
+  type PersistedCall,
+  toCallRecordDto,
+} from './call-record.js';
 
 const persisted: PersistedCall = {
   id: 'call-1',
@@ -20,6 +24,7 @@ const persisted: PersistedCall = {
   department: null,
   events: [],
   recordings: [],
+  participants: [],
   createdAt: new Date('2026-03-20T00:00:00.000Z'),
   updatedAt: new Date('2026-03-20T00:04:12.000Z'),
 };
@@ -177,5 +182,104 @@ describe('the recordings a call publishes', () => {
         'AGENT',
       ).recordings[0]?.deletion?.reason,
     ).toBe('MANUAL');
+  });
+});
+
+describe('the agents a call names', () => {
+  const alex = {
+    joinedAs: 'ANSWERED' as const,
+    joinedAt: new Date('2026-03-20T00:00:05.000Z'),
+    user: { id: 'user-1', name: 'Alex Rivera', email: 'alex@example.com' },
+  };
+  const jordan = {
+    joinedAs: 'TRANSFERRED' as const,
+    joinedAt: new Date('2026-03-20T00:01:40.000Z'),
+    user: { id: 'user-2', name: 'Jordan Hale', email: 'jordan@example.com' },
+  };
+  const sam = {
+    joinedAs: 'TRANSFERRED' as const,
+    joinedAt: new Date('2026-03-20T00:03:10.000Z'),
+    user: { id: 'user-3', name: 'Sam Okafor', email: 'sam@example.com' },
+  };
+
+  test('reads them in the order they joined, earliest first', () => {
+    expect(callRecordInclude.participants.orderBy).toEqual([
+      { joinedAt: 'asc' },
+      { id: 'asc' },
+    ]);
+  });
+
+  test('publishes each one in the order read, with how and when they joined', () => {
+    const record = toCallRecordDto(
+      { ...persisted, participants: [alex, jordan, sam] },
+      null,
+      line,
+      'AGENT',
+    );
+
+    expect(record.participants).toEqual([
+      {
+        userId: 'user-1',
+        name: 'Alex Rivera',
+        joinedAs: 'ANSWERED',
+        joinedAt: '2026-03-20T00:00:05.000Z',
+      },
+      {
+        userId: 'user-2',
+        name: 'Jordan Hale',
+        joinedAs: 'TRANSFERRED',
+        joinedAt: '2026-03-20T00:01:40.000Z',
+      },
+      {
+        userId: 'user-3',
+        name: 'Sam Okafor',
+        joinedAs: 'TRANSFERRED',
+        joinedAt: '2026-03-20T00:03:10.000Z',
+      },
+    ]);
+  });
+
+  test.each([
+    { name: null, as: 'no name' },
+    { name: '   ', as: 'a blank name' },
+  ])('names a user with $as by their email', ({ name }) => {
+    const record = toCallRecordDto(
+      {
+        ...persisted,
+        participants: [{ ...alex, user: { ...alex.user, name } }],
+      },
+      null,
+      line,
+      'AGENT',
+    );
+
+    expect(record.participants[0]?.name).toBe('alex@example.com');
+  });
+
+  test('still names a user who has since been deleted', () => {
+    // A deleted user keeps their row; nothing filters participants on it.
+    expect(callRecordInclude.participants.select.user).toEqual({
+      select: { id: true, name: true, email: true },
+    });
+    expect(callRecordInclude.participants).not.toHaveProperty('where');
+
+    const deleted = {
+      ...jordan,
+      user: { ...jordan.user, deletedAt: new Date() },
+    };
+    expect(
+      toCallRecordDto(
+        { ...persisted, participants: [alex, deleted] },
+        null,
+        line,
+        'AGENT',
+      ).participants.map((participant) => participant.name),
+    ).toEqual(['Alex Rivera', 'Jordan Hale']);
+  });
+
+  test('names nobody on a call no agent was on', () => {
+    expect(
+      toCallRecordDto(persisted, null, line, 'AGENT').participants,
+    ).toEqual([]);
   });
 });

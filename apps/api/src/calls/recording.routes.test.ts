@@ -21,7 +21,11 @@ const supervisor: AuthUser = { ...agent, id: 'user-8', role: 'SUPERVISOR' };
 const admin: AuthUser = { ...agent, id: 'user-9', role: 'ADMIN' };
 
 const agentScope = {
-  OR: [{ userId: 'user-7' }, { departmentId: { in: ['dept-1'] } }],
+  OR: [
+    { userId: 'user-7' },
+    { participants: { some: { userId: 'user-7' } } },
+    { departmentId: { in: ['dept-1'] } },
+  ],
 };
 
 const accountSid = 'ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';

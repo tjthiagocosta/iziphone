@@ -23,6 +23,7 @@ const call: CallRecord = {
   contact: null,
   line: null,
   hasVoicemail: false,
+  participants: [],
   createdAt: '2026-03-20T10:00:00.000Z',
   updatedAt: '2026-03-20T10:00:00.000Z',
 };
@@ -142,6 +143,55 @@ describe('inboxRow for a call', () => {
       'Outbound',
     );
     expect(rowForCall({ status: 'no-answer' }).preview).toBe('Missed call');
+  });
+
+  describe('the agents of the call', () => {
+    const alex = {
+      userId: 'user-alex',
+      name: 'Alex',
+      joinedAs: 'ANSWERED' as const,
+      joinedAt: '2026-03-20T10:00:05.000Z',
+    };
+    const jordan = {
+      userId: 'user-jordan',
+      name: 'Jordan',
+      joinedAs: 'TRANSFERRED' as const,
+      joinedAt: '2026-03-20T10:01:00.000Z',
+    };
+    const sam = {
+      userId: 'user-sam',
+      name: 'Sam',
+      joinedAs: 'TRANSFERRED' as const,
+      joinedAt: '2026-03-20T10:01:40.000Z',
+    };
+
+    test('a transferred call names everyone who handled it, in order', () => {
+      expect(rowForCall({ participants: [alex, jordan] }).preview).toBe(
+        'Inbound · 2:05 · Alex → Jordan',
+      );
+      expect(
+        rowForCall({
+          direction: 'outbound',
+          participants: [{ ...alex, joinedAs: 'PLACED' }, jordan, sam],
+        }).preview,
+      ).toBe('Outbound · 2:05 · Alex → Jordan → Sam');
+      expect(
+        rowForCall({ duration: null, participants: [alex, jordan] }).preview,
+      ).toBe('Inbound · Alex → Jordan');
+    });
+
+    test('a call that was not transferred reads as it always did', () => {
+      expect(rowForCall({ participants: [alex] }).preview).toBe(
+        'Inbound · 2:05',
+      );
+      expect(
+        rowForCall({
+          direction: 'outbound',
+          duration: null,
+          participants: [{ ...alex, joinedAs: 'PLACED' }],
+        }).preview,
+      ).toBe('Outbound');
+    });
   });
 });
 

@@ -6,7 +6,10 @@ it, and what the messages mean when it is gone.
 ## Where they are
 
 A call appears as a card in the conversation with the other party, saying what
-kind of call it was and how long it lasted. Any audio kept for it — a voicemail
+kind of call it was, how long it lasted, and who handled it: "Answered by
+Alex", "Placed by Alex", or, for a call that was transferred, "Answered by
+Alex, transferred to Jordan, then to Sam". A call no agent was on, such as
+an incoming call nobody answered, names nobody. Any audio kept for it — a voicemail
 the caller left, or the recording of the conversation — shows as a player on
 that card. The inbox also has a **Voicemails** tab that lists just the
 voicemails.
@@ -19,7 +22,9 @@ on the same card.
 ## Who can play what
 
 A voicemail is a message left on a line, so anyone who can see the call can play
-it.
+it. Everyone who handled a call can see it, a teammate it was transferred to
+included. Having been on a call does not let an agent hear its recording:
+that follows the rule below, as for any other call.
 
 The recording of a conversation is for the roles holding `recordings:listen`,
 which is supervisors and admins. An agent's call history does not mention it at

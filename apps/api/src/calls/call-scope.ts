@@ -12,10 +12,14 @@ const VOICEMAIL_EVENT = 'VOICEMAIL_COMPLETED';
 
 /**
  * Which call records a user may see and command. Supervisors and admins
- * cover the whole history; an agent is limited to their own calls and the
- * calls of the departments they belong to. Expressed as a Prisma filter so
- * lists filter in the database and lookups miss (404) rather than forbid,
- * which would reveal that a call exists.
+ * cover the whole history; an agent is limited to their own calls, the calls
+ * they were on (answered, placed, or were transferred), and the calls of the
+ * departments they belong to. Expressed as a Prisma filter so lists filter in
+ * the database and lookups miss (404) rather than forbid, which would reveal
+ * that a call exists.
+ *
+ * An agent's scope is one object with a single top-level `OR`: callers spread
+ * it beside another condition, and a second key would change what that means.
  */
 export function buildCallScope(
   user: Pick<AuthUser, 'id' | 'role'>,
@@ -26,7 +30,11 @@ export function buildCallScope(
   }
 
   return {
-    OR: [{ userId: user.id }, { departmentId: { in: [...departmentIds] } }],
+    OR: [
+      { userId: user.id },
+      { participants: { some: { userId: user.id } } },
+      { departmentId: { in: [...departmentIds] } },
+    ],
   };
 }
 
