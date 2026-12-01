@@ -178,8 +178,8 @@ failed says so instead of showing its empty state; the sidebar never says "No
 departments assigned" for a list it could not load. When a failure carries a
 `Retry-After`, the wait is at least that long, up to two minutes. A browser
 reads that header on a response from another origin only when the server
-lists it in `Access-Control-Expose-Headers`; the API does not yet, so until it
-does, the header counts only where the web app and the API share an origin.
+lists it in `Access-Control-Expose-Headers`, so the API does
+(`apps/api/src/infra/cors.ts`), and the rate limiter's own 429 carries it.
 
 **Browser softphone behavior.** The web app registers a Twilio Voice device on
 sign-in and refreshes its token before it expires. Microphone access is

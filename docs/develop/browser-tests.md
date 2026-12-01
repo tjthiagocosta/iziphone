@@ -103,8 +103,10 @@ test('an incoming call can be answered while the dialer is open', async ({
   every page needs it, or to the test if only it does.
 - **The fake API sends the headers the real one sends, and no more.** A
   browser hides a response header from a page on another origin unless the
-  server exposes it, so a test must not pass on a header the real API does
-  not expose. If the API's CORS setup changes, change `fakes/api.ts` with it.
+  server exposes it, so a test must not pass on a header the real server
+  does not expose. The API exposes `Retry-After`; the call controller exposes
+  nothing. If `apps/api/src/infra/cors.ts` changes, change `fakes/api.ts`
+  with it.
 - **Do not wait for real time when the wait is long.** `page.clock` moves the
   page's clock; the 45-second registration bound is tested in two seconds
   that way. A short wait that proves something did *not* happen says in a

@@ -39,7 +39,7 @@ cache the call controller reads and the `/internal` routing lookups), `admin/`
 behind `fastify.mailer`; SMTP when it is configured, a null mailer that reports
 "not configured" when it is not), `media-store/` (the
 S3-compatible bucket behind the `MediaStore` interface; features own their
-keys, the store owns every S3 detail), and `infra/` (Prisma, Redis, rate
+keys, the store owns every S3 detail), and `infra/` (Prisma, Redis, CORS, rate
 limiting, the error handler). Each module has an `index.ts` that
 is its only public surface; import another module through it, never from its
 files. Route files end in `.routes.ts`, and `routes.ts` at the root composes

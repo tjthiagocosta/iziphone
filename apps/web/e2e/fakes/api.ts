@@ -5,9 +5,10 @@
  * remembered, and the test that caused it fails, so a view that starts asking
  * for something new is noticed instead of silently getting nothing.
  *
- * The answers carry the cross-origin headers the real API sends and no more.
- * In particular `Retry-After` is not exposed, because the API does not expose
- * it either; a test must not pass on something a real browser cannot read.
+ * The answers carry the cross-origin headers the real servers send and no
+ * more: a test must not pass on something a real browser cannot read. The API
+ * exposes `Retry-After` (`apps/api/src/infra/cors.ts`); the call controller
+ * exposes nothing, so an answer for one of its routes does not either.
  */
 
 import type { Page, Route } from '@playwright/test';
@@ -46,6 +47,13 @@ const CORS_HEADERS = {
   'access-control-allow-credentials': 'true',
   vary: 'Origin',
 };
+
+/** The response headers a page may read, by the server that answers. */
+function exposedHeaders(origin: string): Record<string, string> {
+  return origin === API_URL
+    ? { 'access-control-expose-headers': 'Retry-After' }
+    : {};
+}
 
 export class FakeApi {
   /** Requests nothing was queued for, as "GET /api/user/teammates". */
@@ -91,7 +99,8 @@ export class FakeApi {
       return;
     }
 
-    const key = `${request.method()} ${new URL(request.url()).pathname}`;
+    const url = new URL(request.url());
+    const key = `${request.method()} ${url.pathname}`;
     this.asked.set(key, this.timesAsked(key) + 1);
 
     const queue = this.answers.get(key);
@@ -106,6 +115,7 @@ export class FakeApi {
       status,
       headers: {
         ...CORS_HEADERS,
+        ...exposedHeaders(url.origin),
         'content-type': 'application/json',
         ...headers,
       },

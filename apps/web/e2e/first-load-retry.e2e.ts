@@ -84,6 +84,33 @@ test('the department list loads by itself after its first load fails', async ({
   });
 });
 
+test('a refused department list is asked for again when the API says to', async ({
+  page,
+  api,
+}) => {
+  await page.clock.install();
+  api.answer(
+    'GET /api/user/departments',
+    failure(429, 'Too many requests', { 'retry-after': '20' }),
+  );
+  await page.goto('/app/inbox');
+  const tryingAgain = page.getByText(
+    'Departments could not be loaded. Trying again…',
+  );
+  await expect(tryingAgain).toBeVisible();
+  api.answer('GET /api/user/departments', departmentsLoaded);
+
+  // Left to itself the list is asked for again after one second. The API
+  // asked for twenty.
+  await page.clock.runFor(12_000);
+  await page.waitForTimeout(1_000);
+  await expect(tryingAgain).toBeVisible();
+
+  await page.clock.runFor(10_000);
+
+  await expect(page.getByRole('link', { name: department.name })).toBeVisible();
+});
+
 test('an open thread loads by itself after its first load is refused', async ({
   page,
   api,

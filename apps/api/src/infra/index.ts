@@ -1,3 +1,4 @@
+export { corsOptions } from './cors.js';
 export { apiErrorHandler } from './error-handler.js';
 export { HttpError } from './http-error.js';
 export { internalAuthHook } from './internal-auth.js';

@@ -12,6 +12,7 @@ import {
 import type { ApiConfig } from './config.js';
 import {
   apiErrorHandler,
+  corsOptions,
   prismaPlugin,
   rateLimitPlugin,
   redisPlugin,
@@ -55,12 +56,7 @@ export async function buildApp(config: ApiConfig) {
   fastify.decorate('config', config);
   fastify.setErrorHandler(apiErrorHandler);
 
-  await fastify.register(cors, {
-    origin: config.corsOrigins,
-    credentials: true,
-    // @fastify/cors v11 defaults to CORS-safelisted methods only; keep the v10 set.
-    methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE'],
-  });
+  await fastify.register(cors, corsOptions(config.corsOrigins));
   await fastify.register(formbody);
 
   await fastify.register(prismaPlugin);
