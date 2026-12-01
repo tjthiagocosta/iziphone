@@ -1,6 +1,7 @@
 import { type IncomingCall, RING_DURATION_MAX_SECONDS } from '@repo/dto';
 import { describe, expect, test } from 'vitest';
 import {
+  dialerStaysOpen,
   earlyAnswerOf,
   NO_OFFER_MEMORY,
   OFFER_EXPIRY_MS,
@@ -506,6 +507,26 @@ describe('earlyAnswerOf', () => {
       expect(earlyAnswerOf(offer, offer, deviceStatus)).toBe('phone-not-ready');
     },
   );
+});
+
+describe('dialerStaysOpen', () => {
+  const offer = offerOf('CA_caller_1', '+15550100123');
+
+  test('an open dialer stays open while nothing rings', () => {
+    expect(dialerStaysOpen(true, null)).toBe(true);
+  });
+
+  test('an offer on screen closes the dialer', () => {
+    expect(dialerStaysOpen(true, offer)).toBe(false);
+  });
+
+  test('the dialer cannot be opened over an offer', () => {
+    expect(dialerStaysOpen(false, offer)).toBe(false);
+  });
+
+  test('a closed dialer stays closed once the offer is gone', () => {
+    expect(dialerStaysOpen(false, null)).toBe(false);
+  });
 });
 
 describe('OFFER_EXPIRY_MS', () => {

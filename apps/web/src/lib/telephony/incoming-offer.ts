@@ -189,3 +189,17 @@ export function earlyAnswerOf(
   }
   return deviceStatus === 'ready' ? 'connecting' : 'phone-not-ready';
 }
+
+/**
+ * Whether the dialer stays open while `offerOnScreen` is shown. An offer
+ * closes it: the offer carries the only Answer button, and the dialer, a
+ * modal dialog, would keep the pointer and the keyboard from reaching it. The
+ * dialer keeps what was typed in it for the next time it is opened, and it
+ * cannot be opened over an offer.
+ */
+export function dialerStaysOpen(
+  isDialerOpen: boolean,
+  offerOnScreen: IncomingCall | null,
+): boolean {
+  return isDialerOpen && offerOnScreen === null;
+}

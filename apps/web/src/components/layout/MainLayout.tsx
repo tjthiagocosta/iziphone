@@ -6,6 +6,7 @@ import { DialerModal } from '@/components/dialer/DialerModal';
 import { ArrivalAlerts } from '@/components/messaging/ArrivalAlerts';
 import { useCall } from '@/components/providers/CallProvider';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { dialerStaysOpen } from '@/lib/telephony/incoming-offer';
 import { Navbar } from './Navbar';
 import { Sidebar } from './Sidebar';
 
@@ -16,6 +17,13 @@ interface MainLayoutProps {
 export function MainLayout({ children }: MainLayoutProps) {
   const [isDialerOpen, setIsDialerOpen] = useState(false);
   const { callStatus, incomingCall } = useCall();
+
+  // Closed in the render the offer first shows in, not in an effect after it,
+  // so the dialer never covers the offer's buttons, not even for one frame.
+  const dialerOpen = dialerStaysOpen(isDialerOpen, incomingCall);
+  if (dialerOpen !== isDialerOpen) {
+    setIsDialerOpen(dialerOpen);
+  }
 
   const isInCall = callStatus !== 'idle';
 
@@ -43,7 +51,7 @@ export function MainLayout({ children }: MainLayoutProps) {
         {incomingCall && <IncomingCallModal />}
 
         {/* Dialer Modal */}
-        <DialerModal open={isDialerOpen} onOpenChange={setIsDialerOpen} />
+        <DialerModal open={dialerOpen} onOpenChange={setIsDialerOpen} />
       </div>
     </TooltipProvider>
   );

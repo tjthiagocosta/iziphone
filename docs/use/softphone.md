@@ -56,6 +56,14 @@ An incoming call fills the screen: who is calling, and two buttons, decline and
 answer. When the call is being handed to you by a teammate, the card says
 "Transferred by {name}" instead of "Incoming Call".
 
+The incoming call always comes in front. If the dialer is open when it starts
+ringing, the dialer closes and keeps the number you were typing for the next
+time you open it; it cannot be opened again while the call rings. The keyboard
+focus moves to the incoming call itself, not to either button, so a key you
+were typing elsewhere does nothing to the call: what you type when a call
+arrives never answers it by accident. From the keyboard, Tab reaches decline
+and a second Tab reaches answer; Enter or Space then presses the button.
+
 The call rings every tab and device you have signed in, and the offer clears
 everywhere once it is answered or the caller gives up. An unanswered offer
 disappears on its own.
