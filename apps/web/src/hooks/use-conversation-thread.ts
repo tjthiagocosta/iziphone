@@ -4,6 +4,7 @@ import type { CallRecord, MessageConversation } from '@repo/dto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useCall } from '@/components/providers/CallProvider';
 import { listCalls } from '@/lib/api/calls';
+import { keepAsking } from '@/lib/api/retry';
 import {
   buildTimeline,
   type TimelineDay,
@@ -69,13 +70,22 @@ export function useConversationThread(
       const request = ++requestRef.current;
       const offset = from === 'start' ? 0 : historyRef.current.offset;
 
-      try {
-        const page = await listCalls({
+      const fetchPage = () =>
+        listCalls({
           linePhone,
           contactPhone,
           limit: CALL_PAGE_SIZE,
           offset,
         });
+
+      try {
+        // The first page is what the thread opens with, so it is asked for
+        // again after a failure that can pass, as the messages are; paging
+        // back is something the reader can simply do again.
+        const page =
+          from === 'start'
+            ? await keepAsking(fetchPage, () => request === requestRef.current)
+            : await fetchPage();
 
         if (request !== requestRef.current) {
           return;
@@ -113,6 +123,10 @@ export function useConversationThread(
   useEffect(() => {
     setHistory(NO_CALLS);
     void loadCalls('start');
+    // A first page still being asked for again stops when the thread goes.
+    return () => {
+      requestRef.current += 1;
+    };
   }, [loadCalls]);
 
   useEffect(() => {

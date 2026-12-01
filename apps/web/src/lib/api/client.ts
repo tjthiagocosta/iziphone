@@ -6,6 +6,8 @@
  * before it reaches a hook or a view.
  */
 
+import { parseRetryAfter } from './retry';
+
 export const API_URL =
   process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
@@ -25,12 +27,20 @@ export class ApiError extends Error {
   readonly status: number;
   /** Machine-readable code when the backend sent one (Better Auth does). */
   readonly code: string | undefined;
+  /** How long the server asked to be left alone, from its `Retry-After`. */
+  readonly retryAfterMs: number | undefined;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(
+    status: number,
+    message: string,
+    code?: string,
+    retryAfterMs?: number,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -196,16 +206,21 @@ async function request<T>(
 
 async function errorFrom(response: Response): Promise<ApiError> {
   const fallback = `Request failed with status ${response.status}`;
+  // Readable across origins only when the server exposes the header.
+  const retryAfterMs = parseRetryAfter(
+    response.headers.get('Retry-After'),
+    Date.now(),
+  );
 
   let body: unknown;
   try {
     body = await response.json();
   } catch {
-    return new ApiError(response.status, fallback);
+    return new ApiError(response.status, fallback, undefined, retryAfterMs);
   }
 
   if (typeof body !== 'object' || body === null) {
-    return new ApiError(response.status, fallback);
+    return new ApiError(response.status, fallback, undefined, retryAfterMs);
   }
 
   const { message, error, code } = body as Record<string, unknown>;
@@ -220,5 +235,6 @@ async function errorFrom(response: Response): Promise<ApiError> {
     response.status,
     text,
     typeof code === 'string' ? code : undefined,
+    retryAfterMs,
   );
 }

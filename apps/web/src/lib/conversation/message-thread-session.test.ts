@@ -4,6 +4,7 @@ import type {
   MessageListResponse,
 } from '@repo/dto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { retryDelay } from '../api/retry';
 import {
   type MessageThreadDeps,
   MessageThreadSession,
@@ -76,6 +77,20 @@ function outbound(n: number, status: Message['status']): Message {
 /** A page the way the endpoint answers it: newest first. */
 function pageOf(messages: Message[], hasMore = false): MessageListResponse {
   return { messages: [...messages].reverse(), hasMore };
+}
+
+/** What the API client throws for a thread that is not there. */
+function notFound(): Error {
+  return Object.assign(new Error('Conversation not found'), { status: 404 });
+}
+
+/** What the API client throws for an answer other than the one asked for. */
+function httpError(
+  status: number,
+  message: string,
+  retryAfterMs?: number,
+): Error {
+  return Object.assign(new Error(message), { status, retryAfterMs });
 }
 
 /** Lets everything that is ready to run, run, without moving the clock. */
@@ -201,15 +216,13 @@ describe('MessageThreadSession', () => {
 
     test('reports a thread that cannot be loaded, and does not keep asking', async () => {
       const thread = harness();
-      thread.deps.fetchConversation.mockRejectedValue(
-        new Error('Conversation not found'),
-      );
+      thread.deps.fetchConversation.mockRejectedValue(notFound());
 
       await thread.opened();
       expect(thread.last()).toMatchObject({
         conversation: null,
         isLoading: false,
-        error: new Error('Conversation not found'),
+        error: notFound(),
       });
 
       thread.deps.fetchMessages.mockClear();
@@ -221,11 +234,9 @@ describe('MessageThreadSession', () => {
 
     test('a thread that could not be loaded is loaded again when it is told it changed', async () => {
       const thread = harness();
-      thread.deps.fetchConversation.mockRejectedValueOnce(
-        new Error('Conversation not found'),
-      );
+      thread.deps.fetchConversation.mockRejectedValueOnce(notFound());
       const session = await thread.opened();
-      expect(thread.last().error).toEqual(new Error('Conversation not found'));
+      expect(thread.last().error).toEqual(notFound());
 
       await session.refresh();
 
@@ -238,9 +249,7 @@ describe('MessageThreadSession', () => {
 
     test('and is loaded again once, however many notices arrive while it loads', async () => {
       const thread = harness();
-      thread.deps.fetchConversation.mockRejectedValueOnce(
-        new Error('Conversation not found'),
-      );
+      thread.deps.fetchConversation.mockRejectedValueOnce(notFound());
       const session = await thread.opened();
       thread.deps.fetchMessages.mockClear();
 
@@ -258,9 +267,7 @@ describe('MessageThreadSession', () => {
 
     test('and is loaded again on the way back when it was told while hidden', async () => {
       const thread = harness();
-      thread.deps.fetchConversation.mockRejectedValueOnce(
-        new Error('Conversation not found'),
-      );
+      thread.deps.fetchConversation.mockRejectedValueOnce(notFound());
       const session = await thread.opened();
 
       thread.hide();
@@ -273,6 +280,150 @@ describe('MessageThreadSession', () => {
         conversation: conversation(),
         error: null,
       });
+    });
+
+    test('a first load refused by the rate limit loads by itself once the limit allows', async () => {
+      const thread = harness();
+      thread.deps.fetchMessages.mockRejectedValueOnce(
+        httpError(429, 'Rate limit exceeded. Try again in 1 seconds.'),
+      );
+
+      await thread.opened();
+      expect(thread.last()).toMatchObject({
+        conversation: null,
+        isLoading: false,
+        error: { message: 'Rate limit exceeded. Try again in 1 seconds.' },
+      });
+
+      await vi.advanceTimersByTimeAsync(retryDelay(1));
+
+      expect(thread.last()).toMatchObject({
+        conversation: conversation(),
+        isLoading: false,
+        error: null,
+      });
+      expect(thread.ids()).toEqual(['m1', 'm2', 'm3']);
+
+      // And it is kept current from then on, like any thread.
+      thread.deps.fetchMessages.mockClear();
+      await vi.advanceTimersByTimeAsync(REFRESH_MS);
+      expect(thread.deps.fetchMessages).toHaveBeenCalledOnce();
+    });
+
+    test('a first load that keeps failing is tried again, waiting longer each time', async () => {
+      const thread = harness();
+      const askedAt: number[] = [];
+      thread.deps.fetchConversation.mockImplementation(async () => {
+        askedAt.push(Date.now());
+        throw httpError(503, 'Service Unavailable');
+      });
+
+      await thread.opened();
+      await vi.advanceTimersByTimeAsync(retryDelay(100) * 4);
+
+      const waits = askedAt
+        .slice(1)
+        .map((at, i) => at - (askedAt[i] ?? Number.NaN));
+      expect(waits.slice(0, 7)).toEqual([1, 2, 3, 4, 5, 6, 7].map(retryDelay));
+      expect(thread.last()).toMatchObject({
+        conversation: null,
+        error: { message: 'Service Unavailable' },
+      });
+    });
+
+    test('a first load waits as long as the server asked before trying again', async () => {
+      const thread = harness();
+      thread.deps.fetchMessages.mockRejectedValueOnce(
+        httpError(429, 'Rate limit exceeded. Try again in 27 seconds.', 27_000),
+      );
+
+      await thread.opened();
+      await vi.advanceTimersByTimeAsync(27_000 - 1);
+      expect(thread.deps.fetchMessages).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(thread.deps.fetchMessages).toHaveBeenCalledTimes(2);
+      expect(thread.last().conversation).toEqual(conversation());
+    });
+
+    test.each([
+      ['a thread that is not there', notFound()],
+      ['a thread that is not this agent’s', httpError(403, 'Forbidden')],
+      ['a signed-out visitor', httpError(401, 'Unauthorized')],
+    ])(
+      'a first load refused for %s is not tried again',
+      async (_case, error) => {
+        const thread = harness();
+        thread.deps.fetchConversation.mockRejectedValueOnce(error);
+
+        await thread.opened();
+        await vi.advanceTimersByTimeAsync(retryDelay(100) * 4);
+
+        expect(thread.deps.fetchConversation).toHaveBeenCalledOnce();
+        expect(thread.last()).toMatchObject({ conversation: null, error });
+      },
+    );
+
+    test('a hidden page does not try a failed first load again until it is shown', async () => {
+      const thread = harness();
+      thread.deps.fetchMessages.mockRejectedValueOnce(
+        new TypeError('Failed to fetch'),
+      );
+      await thread.opened();
+
+      thread.hide();
+      await vi.advanceTimersByTimeAsync(retryDelay(1) * 10);
+      expect(thread.deps.fetchMessages).toHaveBeenCalledOnce();
+
+      // Its time came while hidden, so it is tried as soon as it is shown.
+      thread.show();
+      await settle();
+      expect(thread.deps.fetchMessages).toHaveBeenCalledTimes(2);
+      expect(thread.last().conversation).toEqual(conversation());
+    });
+
+    test('a page shown before the wait is over waits out the rest', async () => {
+      const thread = harness();
+      thread.deps.fetchMessages.mockRejectedValueOnce(
+        httpError(429, 'Rate limit exceeded.', 20_000),
+      );
+      await thread.opened();
+
+      thread.hide();
+      await vi.advanceTimersByTimeAsync(5000);
+      thread.show();
+      await vi.advanceTimersByTimeAsync(15_000 - 1);
+      expect(thread.deps.fetchMessages).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(thread.deps.fetchMessages).toHaveBeenCalledTimes(2);
+    });
+
+    test('a notice while a failed first load waits loads it at once, and only once', async () => {
+      const thread = harness();
+      thread.deps.fetchMessages.mockRejectedValueOnce(
+        httpError(503, 'Service Unavailable'),
+      );
+      const session = await thread.opened();
+
+      await session.refresh();
+      expect(thread.last().conversation).toEqual(conversation());
+
+      await vi.advanceTimersByTimeAsync(retryDelay(1));
+      expect(thread.deps.fetchConversation).toHaveBeenCalledTimes(2);
+    });
+
+    test('a failed first load is not tried again once disposed', async () => {
+      const thread = harness();
+      thread.deps.fetchMessages.mockRejectedValueOnce(
+        new TypeError('Failed to fetch'),
+      );
+      const session = await thread.opened();
+
+      session.dispose();
+      await vi.advanceTimersByTimeAsync(retryDelay(100) * 4);
+
+      expect(thread.deps.fetchMessages).toHaveBeenCalledOnce();
     });
 
     test('reports a thread that loaded but could not be marked read', async () => {

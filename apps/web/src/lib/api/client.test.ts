@@ -180,6 +180,38 @@ describe('requestApi', () => {
     });
   });
 
+  test('keeps how long a refusal asks to be left alone', async () => {
+    stubFetch(
+      new Response(
+        JSON.stringify({
+          statusCode: 429,
+          error: 'Too Many Requests',
+          message: 'Rate limit exceeded. Try again in 27 seconds.',
+        }),
+        {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '27' },
+        },
+      ),
+    );
+
+    const failure = await requestApi('/api/user/departments', {
+      schema: UserSchema,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ status: 429, retryAfterMs: 27_000 });
+  });
+
+  test('a refusal that does not say how long to wait carries no wait', async () => {
+    stubFetch(new Response('Service Unavailable', { status: 503 }));
+
+    const failure = await requestApi('/api/user/departments', {
+      schema: UserSchema,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toMatchObject({ status: 503, retryAfterMs: undefined });
+  });
+
   test('rejects a body the schema does not accept', async () => {
     stubFetch(jsonResponse(200, { id: 42 }));
 

@@ -84,6 +84,13 @@ Browsers refuse to play a sound on a page nobody has clicked yet, so a tab you
 opened and left alone stays silent until the first time you use it. The tab
 count still tells you.
 
+A conversation that could not open because the server was busy or out of
+reach for a moment shows why, then opens by itself once the server answers
+again, without a reload. The same goes for your departments in the sidebar,
+which say they could not be loaded rather than that you are in none. A
+conversation that does not exist, or that you may not read, is not tried
+again.
+
 ## Sending
 
 Replying in a thread always sends from that thread's line — there is no sender to

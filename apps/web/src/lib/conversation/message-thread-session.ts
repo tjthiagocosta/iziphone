@@ -12,6 +12,7 @@ import type {
   MessageConversation,
   MessageListResponse,
 } from '@repo/dto';
+import { canPassByRetrying, retryDelay } from '../api/retry';
 import {
   mergeNewestPage,
   NO_MESSAGES,
@@ -136,6 +137,14 @@ export class MessageThreadSession {
    * because a notice usually arrives first.
    */
   private missedChange = false;
+  /** First loads that failed in a row, each in a way that can pass. */
+  private failedLoads = 0;
+  /**
+   * The first load failed in a way that can pass, such as a spent rate limit
+   * or a restarting API, and is tried again at `dueAt`. One that cannot pass,
+   * a thread that is not there or not this agent's, is not.
+   */
+  private loadDue = false;
 
   constructor(
     private readonly conversationId: string,
@@ -238,6 +247,10 @@ export class MessageThreadSession {
       return;
     }
 
+    // Whatever asked for this load, it is the one a waiting retry was for.
+    this.loadDue = false;
+    this.clearTimer();
+
     // Says a load is out, which the first one inherited from the initial state
     // and a retry has to declare: it is what tells a second notice that this
     // thread is already being loaded, so two answers cannot race to be the
@@ -255,6 +268,7 @@ export class MessageThreadSession {
         return;
       }
 
+      this.failedLoads = 0;
       const { thread } = mergeNewestPage(NO_MESSAGES, page);
       this.update({
         conversation,
@@ -284,6 +298,14 @@ export class MessageThreadSession {
         error:
           cause instanceof Error ? cause : new Error('Failed to fetch thread'),
       });
+      // Only a thread that is still not on screen: what fails after the
+      // answer, marking it read, is retried with the next refresh.
+      if (!this.state.conversation && canPassByRetrying(cause)) {
+        this.failedLoads += 1;
+        this.loadDue = true;
+        this.dueAt = Date.now() + retryDelay(this.failedLoads, cause);
+        this.arm();
+      }
     } finally {
       this.update({ isLoading: false });
     }
@@ -305,10 +327,14 @@ export class MessageThreadSession {
     if (!this.state.conversation) {
       // Nothing loaded. A load still on its way reads what it was told about
       // when its answer lands; one that failed is tried again here, because the
-      // notice waiting says there is something to see.
+      // notice waiting says there is something to see. Without a notice, a
+      // failed load waiting to be tried again carries on waiting, or is tried
+      // at once when its time came while the page was hidden.
       if (!this.state.isLoading && this.missedChange) {
         this.missedChange = false;
         void this.load();
+      } else if (this.loadDue) {
+        this.arm();
       }
       return;
     }
@@ -436,16 +462,28 @@ export class MessageThreadSession {
     this.arm();
   }
 
+  /**
+   * Times what is due next: a refresh of a thread on screen, or another try
+   * at a first load that failed. A hidden page has neither.
+   */
   private arm(): void {
     this.clearTimer();
-    if (this.disposed || !this.state.conversation || !this.deps.isVisible()) {
+    if (this.disposed || !this.deps.isVisible()) {
+      return;
+    }
+    const due = this.state.conversation
+      ? () => this.readNewest()
+      : this.loadDue
+        ? () => this.load()
+        : null;
+    if (!due) {
       return;
     }
 
     this.timer = setTimeout(
       () => {
         this.timer = null;
-        void this.readNewest();
+        void due();
       },
       Math.max(0, this.dueAt - Date.now()),
     );

@@ -171,6 +171,15 @@ session reads as loading meanwhile, not failed. It stops once the API answers,
 a newer load or a sign-out overtakes it, or the page goes away. The reload a
 sign-in page makes asks once, because that page reports the failure itself and
 the visitor can try again. The softphone's start follows the same rule, below.
+So do the other loads a page cannot work without: the user's department list,
+an open thread's first load (`MessageThreadSession`, which also waits while
+the page is hidden) and the first page of its call history. A view whose load
+failed says so instead of showing its empty state; the sidebar never says "No
+departments assigned" for a list it could not load. When a failure carries a
+`Retry-After`, the wait is at least that long, up to two minutes. A browser
+reads that header on a response from another origin only when the server
+lists it in `Access-Control-Expose-Headers`; the API does not yet, so until it
+does, the header counts only where the web app and the API share an origin.
 
 **Browser softphone behavior.** The web app registers a Twilio Voice device on
 sign-in and refreshes its token before it expires. Microphone access is

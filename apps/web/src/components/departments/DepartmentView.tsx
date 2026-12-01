@@ -42,7 +42,7 @@ const TABS: InboxTabOption[] = [
 ];
 
 export function DepartmentView({ departmentId }: DepartmentViewProps) {
-  const { departments, isLoading } = useUserDepartments();
+  const { departments, isLoading, error } = useUserDepartments();
   const { senders, isLoading: loadingSenders } = useMessageSenders();
 
   const department = departments.find((item) => item.id === departmentId);
@@ -51,6 +51,17 @@ export function DepartmentView({ departmentId }: DepartmentViewProps) {
     return (
       <div className="h-full flex items-center justify-center">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  // A list that did not load cannot say the department is not there.
+  if (!department && error) {
+    return (
+      <div className="h-full flex items-center justify-center">
+        <p className="text-muted-foreground">
+          Your departments could not be loaded: {error.message}
+        </p>
       </div>
     );
   }

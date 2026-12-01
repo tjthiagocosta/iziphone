@@ -97,7 +97,11 @@ function RecentItem({
 export function Sidebar() {
   const pathname = usePathname();
   const [departmentsExpanded, setDepartmentsExpanded] = useState(true);
-  const { departments, isLoading: departmentsLoading } = useUserDepartments();
+  const {
+    departments,
+    isLoading: departmentsLoading,
+    error: departmentsError,
+  } = useUserDepartments();
 
   const { conversations } = useMessageConversations({ limit: RECENTS_LIMIT });
 
@@ -135,7 +139,15 @@ export function Sidebar() {
             </button>
             {departmentsExpanded && (
               <div className="mt-1 space-y-0.5">
-                {departmentsLoading ? (
+                {departmentsError ? (
+                  // Never the empty state: a list that did not load says
+                  // nothing about which departments the user is in.
+                  <div className="px-3 py-2 text-sm text-muted-foreground">
+                    {departmentsLoading
+                      ? 'Departments could not be loaded. Trying again…'
+                      : 'Departments could not be loaded'}
+                  </div>
+                ) : departmentsLoading ? (
                   <div className="px-3 py-2 space-y-2">
                     <div className="h-4 bg-muted rounded animate-pulse" />
                     <div className="h-4 bg-muted rounded animate-pulse w-3/4" />
