@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import type { Prisma, PrismaClient } from '@repo/db';
-import { CHANNELS, type ChannelInput } from '@repo/events';
+import { CALL_EVENT_STREAM, CHANNELS, type ChannelInput } from '@repo/events';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -8,9 +8,8 @@ import { InMemoryMediaStore } from '../media-store/index.js';
 import { CallEventSubscriberService } from './call-event-subscriber.js';
 import { CallRecordingService } from './recording.service.js';
 
-type MessageListener = (channel: string, message: string) => void;
-
 const timestamp = '2026-03-20T10:00:00.000Z';
+const at = new Date(timestamp);
 const from = '+15555550101';
 const to = '+15555550102';
 const transcript = 'Please call me back about my order.';
@@ -54,25 +53,124 @@ function audio(
   return new Response(body, { status: 200, headers });
 }
 
-function createHarness() {
-  let listener: MessageListener | undefined;
-  const subscribe = vi.fn(async () => undefined);
-  const quit = vi.fn(async () => 'OK');
-  const connection = {
-    subscribe,
-    quit,
-    on: (_event: 'message', next: MessageListener) => {
-      listener = next;
-    },
+/**
+ * The call event stream as Redis keeps it, and the reading connections the
+ * subscriber opens on it. A read answers in ioredis's reply shape with the
+ * entries after the id it is given, and waits for one when there are none,
+ * until its connection is dropped.
+ */
+function fakeStream() {
+  const entries: Array<[id: string, fields: string[]]> = [];
+  const waiters = new Set<() => void>();
+
+  const append = (channel: string, payload: unknown): string => {
+    const id = `${1774000000000 + entries.length + 1}-0`;
+    entries.push([
+      id,
+      ['channel', channel, 'payload', JSON.stringify(payload)],
+    ]);
+    for (const wake of waiters) wake();
+    return id;
   };
-  const redis = { duplicate: () => connection } as unknown as Redis;
+
+  const connect = () => {
+    let closed = false;
+    const listeners = new Map<string, Array<(...args: unknown[]) => void>>();
+    return {
+      /** What ioredis tells the connection's listeners. */
+      emit: (event: string, ...args: unknown[]) => {
+        for (const listener of listeners.get(event) ?? []) listener(...args);
+      },
+      xread: vi.fn(async (...args: Array<string | number>) => {
+        const afterId = String(args.at(-1));
+        for (;;) {
+          if (closed) throw new Error('Connection is closed.');
+          const start = entries.findIndex(([id]) => id === afterId) + 1;
+          const batch = entries.slice(start, start + 100);
+          if (batch.length > 0) return [[CALL_EVENT_STREAM.KEY, batch]];
+          await new Promise<void>((resolve) => {
+            const wake = () => {
+              waiters.delete(wake);
+              resolve();
+            };
+            waiters.add(wake);
+          });
+        }
+      }),
+      disconnect: vi.fn(() => {
+        closed = true;
+        for (const wake of waiters) wake();
+      }),
+      on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
+        listeners.set(event, [...(listeners.get(event) ?? []), listener]);
+      }),
+    };
+  };
+
+  return { append, connect };
+}
+
+function createHarness() {
+  const stream = fakeStream();
+  const readers: Array<ReturnType<typeof stream.connect>> = [];
+  const duplicate = vi.fn((_options: object) => {
+    const reader = stream.connect();
+    readers.push(reader);
+    return reader;
+  });
+  const redis = { duplicate } as unknown as Redis;
+
+  /** The cursor row, and whether an entry's transaction is open. */
+  const cursor = { lastEntryId: null as string | null };
+  let inTransaction = false;
 
   const db = {
-    // The writes have already run by the time they are handed over, so this
-    // only records which went through together; it rolls nothing back.
-    $transaction: vi.fn(async (writes: Promise<unknown>[]) =>
-      Promise.all(writes),
+    // One transaction per entry. Only the cursor is rolled back on a throw:
+    // the tests that throw do so before any other write.
+    $transaction: vi.fn(
+      async <T>(
+        work: (tx: unknown) => Promise<T>,
+        _options: { maxWait: number; timeout: number },
+      ): Promise<T> => {
+        const before = cursor.lastEntryId;
+        inTransaction = true;
+        try {
+          return await work(db);
+        } catch (error) {
+          cursor.lastEntryId = before;
+          throw error;
+        } finally {
+          inTransaction = false;
+        }
+      },
     ),
+    callEventCursor: {
+      createMany: vi.fn(
+        async (args: { data: Array<{ lastEntryId: string }> }) => {
+          const row = args.data[0];
+          if (cursor.lastEntryId !== null || !row) return { count: 0 };
+          cursor.lastEntryId = row.lastEntryId;
+          return { count: 1 };
+        },
+      ),
+      findUnique: vi.fn(async () =>
+        cursor.lastEntryId === null
+          ? null
+          : { lastEntryId: cursor.lastEntryId },
+      ),
+      updateMany: vi.fn(
+        async (args: {
+          where: { lastEntryId: string };
+          data: { lastEntryId: string };
+        }) => {
+          if (cursor.lastEntryId !== args.where.lastEntryId) {
+            return { count: 0 };
+          }
+          cursor.lastEntryId = args.data.lastEntryId;
+          return { count: 1 };
+        },
+      ),
+    },
     call: {
       upsert: vi.fn(async (_args: Prisma.CallUpsertArgs) => ({ id: 'call-1' })),
       update: vi.fn(async (_args: Prisma.CallUpdateArgs) => ({ id: 'call-1' })),
@@ -125,35 +223,57 @@ function createHarness() {
   );
   vi.stubGlobal('fetch', fetchMock);
 
-  const service = new CallEventSubscriberService(
-    redis,
-    db as unknown as PrismaClient,
-    logger as unknown as FastifyBaseLogger,
-    new CallRecordingService(
+  /** An API instance on this stream and this database. */
+  const makeService = () =>
+    new CallEventSubscriberService(
+      redis,
       db as unknown as PrismaClient,
-      mediaStore,
-      credentials,
-      logger,
-    ),
-  );
+      logger as unknown as FastifyBaseLogger,
+      new CallRecordingService(
+        db as unknown as PrismaClient,
+        mediaStore,
+        credentials,
+        logger,
+      ),
+    );
+  const service = makeService();
 
-  const emit = async (channel: string, payload: unknown) => {
-    if (!listener) throw new Error('subscriber not started');
-    listener(channel, JSON.stringify(payload));
-    // Handlers run asynchronously; let their (already resolved) awaits settle.
+  /** Waits until the entry is applied, and the work after its commit has run. */
+  const settled = async (id: string) => {
+    await vi.waitFor(
+      () => {
+        if (cursor.lastEntryId !== id) {
+          throw new Error(`entry ${id} is not applied yet`);
+        }
+      },
+      { timeout: 5_000, interval: 1 },
+    );
+    // The copy after a commit runs off the loop; let its (already resolved)
+    // awaits settle.
     for (let i = 0; i < 25; i += 1) {
       await new Promise((resolve) => setImmediate(resolve));
     }
   };
 
+  /** The controller appends an event; resolves once the API has applied it. */
+  const emit = async (channel: string, payload: unknown) => {
+    await settled(stream.append(channel, payload));
+  };
+
   return {
     service,
+    makeService,
     db,
+    redis,
     logger,
     mediaStore,
     fetchMock,
-    subscribe,
-    quit,
+    stream,
+    readers,
+    duplicate,
+    cursor,
+    inTransaction: () => inTransaction,
+    settled,
     emit,
   };
 }
@@ -161,15 +281,17 @@ function createHarness() {
 /**
  * The one `calls` row the events are about, written as Postgres would write
  * it: each write lands whole, and a conditional one only where its condition
- * holds. It knows the plain values and the one condition the subscriber
- * writes with, `status: { not }`, and nothing else of Prisma.
+ * holds. It knows the plain values and the two conditions the subscriber
+ * writes with, `status: { not }` and `status: <value>`, and nothing else of
+ * Prisma.
  */
 function storeOneCall(db: ReturnType<typeof createHarness>['db']) {
   let row: Record<string, unknown> | null = null;
-  const holds = (where: Prisma.CallWhereInput) =>
-    typeof where.status !== 'object' ||
-    where.status === null ||
-    row?.status !== where.status.not;
+  const holds = (where: Prisma.CallWhereInput) => {
+    if (where.status === undefined || where.status === null) return true;
+    if (typeof where.status === 'string') return row?.status === where.status;
+    return row?.status !== where.status.not;
+  };
   const write = (data: object) => {
     row = { ...row, ...data };
   };
@@ -202,23 +324,30 @@ describe('CallEventSubscriberService', () => {
     await harness.service.start();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
+    await harness.service.close();
   });
 
-  test('subscribes to every call event channel on a dedicated connection', () => {
-    expect(harness.subscribe).toHaveBeenCalledWith(
-      CHANNELS.CALL_INCOMING,
-      CHANNELS.CALL_STARTED,
-      CHANNELS.CALL_ENDED,
-      CHANNELS.CALL_MISSED,
-      CHANNELS.CALL_TRANSFERRED,
-      CHANNELS.CALL_HELD,
-      CHANNELS.CALL_RESUMED,
-      CHANNELS.CALL_PARTICIPANT_STATUS,
-      CHANNELS.CALL_RECORDING_READY,
-      CHANNELS.CALL_TRANSCRIPTION_READY,
-      CHANNELS.CALL_CONVERSATION_MIGRATED,
+  test('reads the call event stream on a connection of its own, which holds a read through an outage', async () => {
+    await harness.emit(CHANNELS.CALL_INCOMING, {
+      conversationUuid: 'conv-1',
+      from,
+      to,
+      timestamp,
+    } satisfies ChannelInput<'call:incoming'>);
+
+    expect(harness.duplicate).toHaveBeenCalledExactlyOnceWith({
+      maxRetriesPerRequest: null,
+    });
+    expect(harness.readers[0]?.xread).toHaveBeenCalledWith(
+      'COUNT',
+      100,
+      'BLOCK',
+      5000,
+      'STREAMS',
+      'telephony:call-events',
+      '0-0',
     );
   });
 
@@ -246,6 +375,7 @@ describe('CallEventSubscriberService', () => {
         status: 'ringing',
         departmentId: 'dept-1',
         userId: null,
+        createdAt: at,
       },
       update: {
         callerLegUuid: 'caller-leg',
@@ -321,13 +451,19 @@ describe('CallEventSubscriberService', () => {
     expect(harness.db.call.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         where: { conversationUuid: 'conv-1' },
-        update: expect.objectContaining({
-          status: 'in-progress',
+        create: expect.objectContaining({ status: 'in-progress' }),
+        update: {
           userId: 'user-1',
+          departmentId: undefined,
           agentLegUuid: 'agent-leg',
-        }),
+          externalLegUuid: undefined,
+        },
       }),
     );
+    expect(harness.db.call.updateMany).toHaveBeenCalledWith({
+      where: { id: 'call-1', status: 'ringing' },
+      data: { status: 'in-progress' },
+    });
     expect(harness.db.callEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         callId: 'call-1',
@@ -346,6 +482,16 @@ describe('CallEventSubscriberService', () => {
       timestamp,
     };
 
+    const writtenInTransaction: boolean[] = [];
+    harness.db.call.update.mockImplementation(async () => {
+      writtenInTransaction.push(harness.inTransaction());
+      return { id: 'call-1' };
+    });
+    harness.db.call.updateMany.mockImplementation(async () => {
+      writtenInTransaction.push(harness.inTransaction());
+      return { count: 1 };
+    });
+
     await harness.emit(CHANNELS.CALL_ENDED, event);
 
     expect(harness.db.call.update).toHaveBeenCalledWith({
@@ -362,11 +508,9 @@ describe('CallEventSubscriberService', () => {
       data: { status: 'busy' },
     });
     // Both or neither: a call left with a duration but no end status would
-    // show as still going.
-    expect(harness.db.$transaction).toHaveBeenCalledExactlyOnceWith([
-      harness.db.call.update.mock.results[0]?.value,
-      harness.db.call.updateMany.mock.results[0]?.value,
-    ]);
+    // show as still going. Both are written in the entry's one transaction.
+    expect(writtenInTransaction).toEqual([true, true]);
+    expect(harness.db.$transaction).toHaveBeenCalledTimes(1);
     expect(harness.db.callEvent.create).toHaveBeenCalledWith({
       data: expect.objectContaining({
         eventType: 'CALL_BUSY',
@@ -411,6 +555,7 @@ describe('CallEventSubscriberService', () => {
         status: 'missed',
         departmentId: 'dept-1',
         userId: null,
+        createdAt: at,
       },
       update: { status: 'missed' },
     });
@@ -549,6 +694,50 @@ describe('CallEventSubscriberService', () => {
         ]),
       ).resolves.toMatchObject({ status: 'completed', duration: 95 });
     });
+
+    test('a start appended after the end does not reopen the call', async () => {
+      await expect(
+        stored([
+          [CHANNELS.CALL_ENDED, { ...callerLegCompleted, duration: 95 }],
+          [
+            CHANNELS.CALL_STARTED,
+            {
+              conversationUuid: 'conv-1',
+              from,
+              to,
+              userId: 'user-1',
+              direction: 'inbound',
+              agentLegUuid: 'agent-leg',
+              timestamp,
+            } satisfies ChannelInput<'call:started'>,
+          ],
+        ]),
+      ).resolves.toMatchObject({
+        status: 'completed',
+        duration: 95,
+        userId: 'user-1',
+        agentLegUuid: 'agent-leg',
+      });
+    });
+
+    test('a start appended after the missed report leaves it missed', async () => {
+      await expect(
+        stored([
+          [CHANNELS.CALL_MISSED, gaveUp],
+          [
+            CHANNELS.CALL_STARTED,
+            {
+              conversationUuid: 'conv-1',
+              from,
+              to,
+              userId: 'user-1',
+              direction: 'inbound',
+              timestamp,
+            } satisfies ChannelInput<'call:started'>,
+          ],
+        ]),
+      ).resolves.toMatchObject({ status: 'missed' });
+    });
   });
 
   test('reassigns a transferred call', async () => {
@@ -588,6 +777,7 @@ describe('CallEventSubscriberService', () => {
     expect(harness.db.callEvent.create).toHaveBeenCalledWith({
       data: {
         callId: 'call-1',
+        timestamp: at,
         eventType: 'CALL_TRANSFERRED',
         actorType: 'AGENT',
         actorId: 'user-1',
@@ -617,6 +807,7 @@ describe('CallEventSubscriberService', () => {
         {
           data: {
             callId: 'call-1',
+            timestamp: at,
             eventType: 'CALL_HELD',
             actorType: 'AGENT',
             actorId: 'user-1',
@@ -629,6 +820,7 @@ describe('CallEventSubscriberService', () => {
         {
           data: {
             callId: 'call-1',
+            timestamp: at,
             eventType: 'CALL_RESUMED',
             actorType: 'AGENT',
             actorId: 'user-1',
@@ -742,6 +934,7 @@ describe('CallEventSubscriberService', () => {
           recordingSid,
           providerUrl: recordingUrl,
           duration: 12,
+          createdAt: at,
         },
         update: {},
         select: expect.any(Object),
@@ -749,6 +942,7 @@ describe('CallEventSubscriberService', () => {
       expect(harness.db.callEvent.create).toHaveBeenCalledWith({
         data: {
           callId: 'call-1',
+          timestamp: at,
           eventType: 'VOICEMAIL_COMPLETED',
           actorType: 'PROVIDER',
           actorId: undefined,
@@ -1218,45 +1412,248 @@ describe('CallEventSubscriberService', () => {
     );
   });
 
-  test('drops a payload that does not match the channel schema', async () => {
-    await harness.emit(CHANNELS.CALL_ENDED, { conversationUuid: 'conv-1' });
+  test('passes over an entry that does not match its channel schema, and applies the next', async () => {
+    const unreadable = harness.stream.append(CHANNELS.CALL_ENDED, {
+      conversationUuid: 'conv-1',
+    });
+    await harness.emit(CHANNELS.CALL_MISSED, {
+      conversationUuid: 'conv-3',
+      from,
+      timestamp,
+    } satisfies ChannelInput<'call:missed'>);
 
     expect(harness.db.call.update).not.toHaveBeenCalled();
-    expect(harness.logger.warn).toHaveBeenCalledWith(
-      expect.objectContaining({ channel: CHANNELS.CALL_ENDED }),
-      'Dropped pub/sub message that does not match the channel schema',
+    expect(harness.db.call.upsert).toHaveBeenCalledTimes(1);
+    expect(harness.logger.error).toHaveBeenCalledWith(
+      { entryId: unreadable, reason: 'schema-mismatch' },
+      'Passed over a call event that cannot be read',
     );
   });
 
-  test('logs a persistence failure with the conversation and keeps running', async () => {
+  test('tries an entry again when its writes fail, without logging the caller', async () => {
     harness.db.call.upsert.mockRejectedValueOnce(new Error('db down'));
 
-    await harness.emit(CHANNELS.CALL_MISSED, {
+    const id = harness.stream.append(CHANNELS.CALL_MISSED, {
       conversationUuid: 'conv-9',
       from,
       timestamp,
     } satisfies ChannelInput<'call:missed'>);
+    await harness.settled(id);
 
     expect(harness.logger.error).toHaveBeenCalledWith(
       expect.objectContaining({
+        entryId: id,
         channel: CHANNELS.CALL_MISSED,
-        conversationUuid: 'conv-9',
+        attempt: 1,
       }),
-      'Failed to persist call event',
+      'Failed to apply a call event; trying it again',
     );
+    expect(harness.db.call.upsert).toHaveBeenCalledTimes(2);
+    expect(harness.db.callEvent.create).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(harness.logger.error.mock.calls)).not.toContain(from);
+  });
 
-    await harness.emit(CHANNELS.CALL_MISSED, {
-      conversationUuid: 'conv-10',
+  test('puts the time of the event, not the time it was applied, on the call, its timeline and its recording', async () => {
+    const earlier = '2026-03-19T23:58:07.000Z';
+    harness.db.call.findUnique.mockResolvedValue(null);
+
+    await harness.emit(CHANNELS.CALL_INCOMING, {
+      conversationUuid: 'conv-1',
+      from,
+      to,
+      timestamp: earlier,
+    } satisfies ChannelInput<'call:incoming'>);
+    harness.db.call.findUnique.mockResolvedValue(storedCall);
+    await harness.emit(CHANNELS.CALL_RECORDING_READY, {
+      conversationUuid: 'conv-1',
+      recordingUrl,
+      duration: 12,
+      context: 'voicemail',
+      timestamp: earlier,
+    } satisfies ChannelInput<'call:recording-ready'>);
+
+    expect(harness.db.call.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ createdAt: new Date(earlier) }),
+      }),
+    );
+    expect(
+      harness.db.callEvent.create.mock.calls.map(
+        (call) =>
+          (call as unknown as [{ data: { timestamp: Date } }])[0].data
+            .timestamp,
+      ),
+    ).toEqual([new Date(earlier), new Date(earlier)]);
+    expect(harness.db.callRecording.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        create: expect.objectContaining({ createdAt: new Date(earlier) }),
+      }),
+    );
+  });
+
+  describe('after the API was down', () => {
+    test('applies the calls that came and went meanwhile, in order, and copies their voicemail once committed', async () => {
+      await harness.service.close();
+      const row = storeOneCall(harness.db);
+      const recordingInTransaction: Array<[string, boolean]> = [];
+      const register = harness.db.callRecording.upsert.getMockImplementation();
+      harness.db.callRecording.upsert.mockImplementation(async (args) => {
+        recordingInTransaction.push(['register', harness.inTransaction()]);
+        if (!register) throw new Error('no upsert');
+        return register(args);
+      });
+      harness.db.callRecording.updateMany.mockImplementation(async () => {
+        recordingInTransaction.push(['copy', harness.inTransaction()]);
+        return { count: 1 };
+      });
+
+      harness.stream.append(CHANNELS.CALL_INCOMING, {
+        conversationUuid: 'conv-1',
+        from,
+        to,
+        callerLegUuid: 'caller-leg',
+        timestamp,
+      } satisfies ChannelInput<'call:incoming'>);
+      harness.stream.append(CHANNELS.CALL_STARTED, {
+        conversationUuid: 'conv-1',
+        from,
+        to,
+        userId: 'user-1',
+        direction: 'inbound',
+        agentLegUuid: 'agent-leg',
+        timestamp,
+      } satisfies ChannelInput<'call:started'>);
+      harness.stream.append(CHANNELS.CALL_ENDED, {
+        conversationUuid: 'conv-1',
+        duration: 61,
+        status: 'completed',
+        timestamp,
+      } satisfies ChannelInput<'call:ended'>);
+      const last = harness.stream.append(CHANNELS.CALL_RECORDING_READY, {
+        conversationUuid: 'conv-1',
+        recordingUrl,
+        duration: 12,
+        context: 'voicemail',
+        timestamp,
+      } satisfies ChannelInput<'call:recording-ready'>);
+
+      harness.service = harness.makeService();
+      await harness.service.start();
+      await harness.settled(last);
+      await vi.waitFor(() =>
+        expect(
+          harness.fetchMock.mock.calls.map(([, init]) => init?.method ?? 'GET'),
+        ).toEqual(['GET', 'DELETE']),
+      );
+
+      expect(row()).toMatchObject({
+        status: 'completed',
+        duration: 61,
+        userId: 'user-1',
+        agentLegUuid: 'agent-leg',
+      });
+      expect(
+        harness.db.callEvent.create.mock.calls.map(
+          (call) =>
+            (call as unknown as [{ data: { eventType: string } }])[0].data
+              .eventType,
+        ),
+      ).toEqual([
+        'CALL_RINGING',
+        'CALL_ANSWERED',
+        'CALL_COMPLETED',
+        'VOICEMAIL_COMPLETED',
+      ]);
+      expect(harness.mediaStore.keys()).toEqual([
+        `recordings/conv-1/${recordingSid}.mp3`,
+      ]);
+      // Registered with the entry; the copy claims the row and records itself
+      // only after that entry committed.
+      expect(recordingInTransaction).toEqual([
+        ['register', true],
+        ['copy', false],
+        ['copy', false],
+      ]);
+    });
+
+    test('a restart applies nothing twice', async () => {
+      await harness.emit(CHANNELS.CALL_MISSED, {
+        conversationUuid: 'conv-3',
+        from,
+        timestamp,
+      } satisfies ChannelInput<'call:missed'>);
+      await harness.service.close();
+
+      harness.service = harness.makeService();
+      await harness.service.start();
+      await harness.emit(CHANNELS.CALL_MISSED, {
+        conversationUuid: 'conv-4',
+        from,
+        timestamp,
+      } satisfies ChannelInput<'call:missed'>);
+
+      expect(
+        harness.db.call.upsert.mock.calls.map(
+          ([args]) => args.where.conversationUuid,
+        ),
+      ).toEqual(['conv-3', 'conv-4']);
+      expect(harness.db.callEvent.create).toHaveBeenCalledTimes(2);
+      expect(harness.readers[1]?.xread).toHaveBeenCalledWith(
+        'COUNT',
+        100,
+        'BLOCK',
+        5000,
+        'STREAMS',
+        'telephony:call-events',
+        expect.not.stringMatching(/^0-0$/),
+      );
+    });
+  });
+
+  test('says once per outage that the connection reading the stream is down, and when it is back', async () => {
+    const reader = harness.readers[0];
+    if (!reader) throw new Error('no reader');
+    const lost = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'ECONNREFUSED',
+    });
+
+    reader.emit('ready');
+    reader.emit('error', lost);
+    reader.emit('error', lost);
+    reader.emit('error', lost);
+    reader.emit('ready');
+    reader.emit('ready');
+    reader.emit('error', lost);
+
+    const said = (level: 'warn' | 'info') =>
+      harness.logger[level].mock.calls.filter((args) =>
+        String(args.at(-1)).includes('the call event stream'),
+      );
+    expect(said('warn')).toEqual([
+      [
+        { err: lost },
+        'Lost the connection that reads the call event stream; call history waits until it is back',
+      ],
+      [
+        { err: lost },
+        'Lost the connection that reads the call event stream; call history waits until it is back',
+      ],
+    ]);
+    expect(said('info')).toEqual([
+      ['The connection that reads the call event stream is back'],
+    ]);
+  });
+
+  test('closing drops the reading connection and stops', async () => {
+    await harness.service.close();
+
+    expect(harness.readers[0]?.disconnect).toHaveBeenCalled();
+    harness.stream.append(CHANNELS.CALL_MISSED, {
+      conversationUuid: 'conv-5',
       from,
       timestamp,
     } satisfies ChannelInput<'call:missed'>);
-
-    expect(harness.db.callEvent.create).toHaveBeenCalledTimes(1);
-  });
-
-  test('closes the dedicated connection', async () => {
-    await harness.service.close();
-    expect(harness.quit).toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(harness.db.call.upsert).not.toHaveBeenCalled();
   });
 });

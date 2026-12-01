@@ -651,6 +651,18 @@ model InboundMessageCheckpoint {
   @@map("inbound_message_checkpoints")
 }
 
+/// How far the API has read the call controller's event stream
+/// (docs/decisions/0025). One row. `lastEntryId` is the stream id of the last
+/// entry applied, and it is written in the same transaction as that entry's
+/// changes, so an entry is applied once however often it is read.
+model CallEventCursor {
+  id          String   @id
+  lastEntryId String   @map("last_entry_id")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("call_event_cursors")
+}
+
 // ============================================
 // System Settings
 // ============================================

@@ -126,38 +126,6 @@ export function createChannelSubscriber(
   return subscriber;
 }
 
-/** Typed publishers for the events the call controller emits. */
-export function createEventPublisher(connection: PublishConnection) {
-  return {
-    callIncoming: (payload: ChannelInput<'call:incoming'>) =>
-      publish(connection, 'call:incoming', payload),
-    callStarted: (payload: ChannelInput<'call:started'>) =>
-      publish(connection, 'call:started', payload),
-    callEnded: (payload: ChannelInput<'call:ended'>) =>
-      publish(connection, 'call:ended', payload),
-    callMissed: (payload: ChannelInput<'call:missed'>) =>
-      publish(connection, 'call:missed', payload),
-    callTransferred: (payload: ChannelInput<'call:transferred'>) =>
-      publish(connection, 'call:transferred', payload),
-    callHeld: (payload: ChannelInput<'call:held'>) =>
-      publish(connection, 'call:held', payload),
-    callResumed: (payload: ChannelInput<'call:resumed'>) =>
-      publish(connection, 'call:resumed', payload),
-    callParticipantStatus: (payload: ChannelInput<'call:participant-status'>) =>
-      publish(connection, 'call:participant-status', payload),
-    callRecordingReady: (payload: ChannelInput<'call:recording-ready'>) =>
-      publish(connection, 'call:recording-ready', payload),
-    callTranscriptionReady: (
-      payload: ChannelInput<'call:transcription-ready'>,
-    ) => publish(connection, 'call:transcription-ready', payload),
-    callConversationMigrated: (
-      payload: ChannelInput<'call:conversation-migrated'>,
-    ) => publish(connection, 'call:conversation-migrated', payload),
-  };
-}
-
-export type EventPublisher = ReturnType<typeof createEventPublisher>;
-
 /** Typed publishers for the commands the API sends to the call controller. */
 export function createCommandPublisher(connection: PublishConnection) {
   return {

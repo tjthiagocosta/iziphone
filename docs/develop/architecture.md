@@ -17,8 +17,9 @@ reference table.
                  │  Prisma 7      │   │  no database access │
                  └───┬────────┬───┘   └──────────┬──────────┘
       Twilio         │        │                  │
-      messaging ─────┘        │  Redis pub/sub   │
-      webhooks                │  + routing cache │
+      messaging ─────┘        │  call event      │
+      webhooks                │  stream, pub/sub │
+                              │  + routing cache │
                               ▼                  ▼
                      ┌────────────────┐  ┌───────────────┐
                      │  PostgreSQL 18 │  │    Redis 8    │ 
@@ -69,11 +70,25 @@ Redis (keys under `routing:phone:*`). Inbound webhooks resolve the destination
 from that cache. If a key is missing, the controller falls back to an HTTP call
 to the API's internal routes.
 
-**Call events flow through Redis pub/sub.** The call controller publishes call
-lifecycle events and the API subscribes to persist them. Channel names live in
-`packages/events`:
+**Call events flow through a Redis stream.** The call controller appends every
+call lifecycle event to one stream, `telephony:call-events`, with its channel
+and its payload, and trims what is older than seven days as it appends. The
+API reads the stream from a cursor kept in Postgres (`call_event_cursors`) and
+applies each entry once, in one transaction that first moves the cursor past
+the entry and then writes what it changes, so an API that restarts or runs as
+several instances neither loses nor repeats an entry. The copy of a recording
+starts after that transaction commits. An entry that cannot be read, or whose
+writes fail five times for a reason of their own, is passed over and logged at
+error with its id; a database that fails (unreachable, a lost connection, a
+deadlock, a timeout, a failover) holds the stream instead, however long it
+lasts. `call:ended` is also
+published on pub/sub, for the controller's broadcast to the browsers; the
+command and the notification below are pub/sub only. The stream logic is
+`packages/events/src/stream.ts` and `apps/api/src/calls/call-event-consumer.ts`.
+See [0025](../decisions/0025-call-events-are-a-stream-the-api-reads-from-where-it-left-off.md).
+Channel names live in `packages/events`:
 
-| Channel | Published by | Meaning |
+| Channel | Sent by | Meaning |
 |---|---|---|
 | `call:incoming` | call-controller | Inbound call received |
 | `call:started` | call-controller | Call answered / conference joined |
@@ -291,7 +306,7 @@ registers is not replaced every second. See
 | API and call controller | [Fastify](https://fastify.dev) 5 |
 | Authentication | [Better Auth](https://www.better-auth.com) 1.7 (cookie sessions, HS256 JWT for the call controller) |
 | Database | PostgreSQL 18 via [Prisma](https://www.prisma.io) 7 |
-| Cache, pub/sub, routing state | Redis 8 via ioredis 6 |
+| Cache, call event stream, pub/sub, routing state | Redis 8 via ioredis 6 |
 | Media storage | Any S3-compatible bucket via `@aws-sdk/client-s3` 3 (MinIO in development) |
 | Realtime | [Socket.IO](https://socket.io) 4 with the Redis adapter |
 | Telephony backend | [Twilio](https://www.twilio.com) Programmable Voice and Messaging (Node SDK 6) |

@@ -17,14 +17,32 @@ import {
   type CallTranscriptionReadyEvent,
   type CallTransferredEvent,
   CHANNELS,
-  type Channel,
-  createChannelSubscriber,
+  type ReadableEventStreamEntry,
+  readEvents,
 } from '@repo/events';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
+import {
+  type AfterCommit,
+  type CallEventConsumer,
+  sleep,
+  startCallEventConsumer,
+} from './call-event-consumer.js';
 import type { CallRecordingService } from './recording.service.js';
 import { recordingContextOf, recordingEventType } from './recording-copy.js';
 import { twilioRecordingSid } from './twilio-recording.js';
+
+/** How much one read of the call event stream takes, and how long it waits. */
+const STREAM_READ = { count: 100, blockMs: 5_000 } as const;
+
+/**
+ * What an entry's handler writes through: the transaction the consumer opened
+ * for the entry, so that the entry's changes commit with the cursor.
+ */
+type CallStore = Pick<
+  Prisma.TransactionClient,
+  'call' | 'callEvent' | 'callRecording'
+>;
 
 const CALL_EVENT_TYPES = new Set<string>(Object.values(CallEventType));
 
@@ -44,8 +62,18 @@ const END_STATUS_EVENT: Record<CallEndedEvent['status'], CallEventType> = {
  */
 const MISSED: CallStatus = 'missed';
 
+/**
+ * The only status an answer moves a call out of. The controller can append
+ * the end of a call before its start, and the stream keeps the order of the
+ * appends, so a start that arrives after the end must not reopen the call.
+ */
+const RINGING: CallStatus = 'ringing';
+const IN_PROGRESS: CallStatus = 'in-progress';
+
 interface TimelineEntry {
   callId: string;
+  /** When it happened: the event's time, not the time it was applied. */
+  at: Date;
   eventType: CallEventType;
   actorType: CallActorType;
   actorId?: string | undefined;
@@ -73,14 +101,16 @@ function missedEntry(
 }
 
 /**
- * Persists the call history the call controller publishes over Redis: one
- * `Call` row per conversation plus a `CallEvent` timeline, and the recordings
- * Twilio announces, which `recordings` copies into the media store. Phone
- * numbers and transcripts are stored, never logged; a failing event is logged
- * and dropped so one bad message cannot stop the consumer.
+ * Persists the call history the call controller appends to the call event
+ * stream: one `Call` row per conversation plus a `CallEvent` timeline, and
+ * the recordings Twilio announces, which `recordings` copies into the media
+ * store once the entry has committed. Each entry is applied once, in its own
+ * transaction, by the consumer in `call-event-consumer.ts`; a handler that
+ * throws rolls the entry back and has it tried again. Phone numbers and
+ * transcripts are stored, never logged.
  */
 export class CallEventSubscriberService {
-  private subscriber: Redis | null = null;
+  private consumer: CallEventConsumer | null = null;
 
   constructor(
     private readonly redis: Redis,
@@ -93,104 +123,107 @@ export class CallEventSubscriberService {
   ) {}
 
   async start(): Promise<void> {
-    this.subscriber = this.redis.duplicate();
+    // A read waits up to five seconds for an entry, so it gets a connection
+    // of its own, and one that holds it through an outage rather than
+    // failing it after three tries as the shared connection does.
+    const reader = this.redis.duplicate({ maxRetriesPerRequest: null });
+    // Such a read never fails while the connection is down, it waits, so the
+    // consumer has nothing to log: this connection says when call history
+    // stops, once per outage, and when it reads again.
+    let readerDown = false;
+    reader.on('error', (error: Error) => {
+      if (readerDown) return;
+      readerDown = true;
+      this.logger.warn(
+        { err: error },
+        'Lost the connection that reads the call event stream; call history waits until it is back',
+      );
+    });
+    reader.on('ready', () => {
+      if (!readerDown) return;
+      readerDown = false;
+      this.logger.info(
+        'The connection that reads the call event stream is back',
+      );
+    });
 
-    await createChannelSubscriber(this.subscriber, this.logger)
-      .on(CHANNELS.CALL_INCOMING, (event) =>
-        this.handle(CHANNELS.CALL_INCOMING, event.conversationUuid, () =>
-          this.onCallIncoming(event),
-        ),
-      )
-      .on(CHANNELS.CALL_STARTED, (event) =>
-        this.handle(CHANNELS.CALL_STARTED, event.conversationUuid, () =>
-          this.onCallStarted(event),
-        ),
-      )
-      .on(CHANNELS.CALL_ENDED, (event) =>
-        this.handle(CHANNELS.CALL_ENDED, event.conversationUuid, () =>
-          this.onCallEnded(event),
-        ),
-      )
-      .on(CHANNELS.CALL_MISSED, (event) =>
-        this.handle(CHANNELS.CALL_MISSED, event.conversationUuid, () =>
-          this.onCallMissed(event),
-        ),
-      )
-      .on(CHANNELS.CALL_TRANSFERRED, (event) =>
-        this.handle(CHANNELS.CALL_TRANSFERRED, event.conversationUuid, () =>
-          this.onCallTransferred(event),
-        ),
-      )
-      .on(CHANNELS.CALL_HELD, (event) =>
-        this.handle(CHANNELS.CALL_HELD, event.conversationUuid, () =>
-          this.onHoldChanged(event, true),
-        ),
-      )
-      .on(CHANNELS.CALL_RESUMED, (event) =>
-        this.handle(CHANNELS.CALL_RESUMED, event.conversationUuid, () =>
-          this.onHoldChanged(event, false),
-        ),
-      )
-      .on(CHANNELS.CALL_PARTICIPANT_STATUS, (event) =>
-        this.handle(
-          CHANNELS.CALL_PARTICIPANT_STATUS,
-          event.conversationUuid,
-          () => this.onParticipantStatus(event),
-        ),
-      )
-      .on(CHANNELS.CALL_RECORDING_READY, (event) =>
-        this.handle(CHANNELS.CALL_RECORDING_READY, event.conversationUuid, () =>
-          this.onRecordingReady(event),
-        ),
-      )
-      .on(CHANNELS.CALL_TRANSCRIPTION_READY, (event) =>
-        this.handle(
-          CHANNELS.CALL_TRANSCRIPTION_READY,
-          event.conversationUuid,
-          () => this.onTranscriptionReady(event),
-        ),
-      )
-      .on(CHANNELS.CALL_CONVERSATION_MIGRATED, (event) =>
-        this.handle(
-          CHANNELS.CALL_CONVERSATION_MIGRATED,
-          event.conversationUuid,
-          () => this.onConversationMigrated(event),
-        ),
-      )
-      .start();
+    this.consumer = startCallEventConsumer({
+      read: (afterId) => readEvents(reader, afterId, STREAM_READ),
+      stopReading: () => reader.disconnect(),
+      db: this.db,
+      apply: (tx, entry) => this.apply(tx, entry),
+      log: this.logger,
+      sleep,
+    });
 
     this.logger.info('Call event subscriber started');
   }
 
   async close(): Promise<void> {
-    if (this.subscriber) {
-      await this.subscriber.quit();
-      this.subscriber = null;
+    if (this.consumer) {
+      await this.consumer.close();
+      this.consumer = null;
       this.logger.info('Call event subscriber stopped');
     }
   }
 
-  private async handle(
-    channel: Channel,
-    conversationUuid: string,
-    work: () => Promise<void>,
-  ): Promise<void> {
-    this.logger.info({ channel, conversationUuid }, 'Received call event');
+  /** Writes one entry through the transaction it is applied in. */
+  private async apply(
+    store: CallStore,
+    entry: ReadableEventStreamEntry,
+  ): Promise<AfterCommit | undefined> {
+    this.logger.info(
+      {
+        channel: entry.channel,
+        conversationUuid: entry.event.conversationUuid,
+      },
+      'Received call event',
+    );
 
-    try {
-      await work();
-    } catch (error) {
-      this.logger.error(
-        { error, channel, conversationUuid },
-        'Failed to persist call event',
-      );
+    switch (entry.channel) {
+      case CHANNELS.CALL_INCOMING:
+        await this.onCallIncoming(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_STARTED:
+        await this.onCallStarted(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_ENDED:
+        await this.onCallEnded(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_MISSED:
+        await this.onCallMissed(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_TRANSFERRED:
+        await this.onCallTransferred(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_HELD:
+        await this.onHoldChanged(store, entry.event, true);
+        return undefined;
+      case CHANNELS.CALL_RESUMED:
+        await this.onHoldChanged(store, entry.event, false);
+        return undefined;
+      case CHANNELS.CALL_PARTICIPANT_STATUS:
+        await this.onParticipantStatus(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_RECORDING_READY:
+        return this.onRecordingReady(store, entry.event);
+      case CHANNELS.CALL_TRANSCRIPTION_READY:
+        await this.onTranscriptionReady(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_CONVERSATION_MIGRATED:
+        await this.onConversationMigrated(store, entry.event);
+        return undefined;
     }
   }
 
-  private async onCallIncoming(event: CallIncomingEvent): Promise<void> {
+  private async onCallIncoming(
+    store: CallStore,
+    event: CallIncomingEvent,
+  ): Promise<void> {
     const outbound = event.direction === 'outbound';
+    const at = new Date(event.timestamp);
 
-    const call = await this.db.call.upsert({
+    const call = await store.call.upsert({
       where: { conversationUuid: event.conversationUuid },
       create: {
         conversationUuid: event.conversationUuid,
@@ -199,9 +232,10 @@ export class CallEventSubscriberService {
         from: event.from,
         to: event.to,
         direction: event.direction,
-        status: 'ringing',
+        status: RINGING,
         departmentId: event.departmentId ?? null,
         userId: event.userId ?? null,
+        createdAt: at,
       },
       update: {
         callerLegUuid: event.callerLegUuid,
@@ -214,8 +248,9 @@ export class CallEventSubscriberService {
       },
     });
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: call.id,
+      at,
       eventType: outbound ? 'DIAL_INITIATED' : 'CALL_RINGING',
       actorType: outbound ? 'AGENT' : 'CALLER',
       actorId: outbound ? event.userId : event.from,
@@ -232,31 +267,41 @@ export class CallEventSubscriberService {
     });
   }
 
-  private async onCallStarted(event: CallStartedEvent): Promise<void> {
-    const call = await this.db.call.upsert({
+  private async onCallStarted(
+    store: CallStore,
+    event: CallStartedEvent,
+  ): Promise<void> {
+    const at = new Date(event.timestamp);
+    const call = await store.call.upsert({
       where: { conversationUuid: event.conversationUuid },
       create: {
         conversationUuid: event.conversationUuid,
         from: event.from,
         to: event.to,
         direction: event.direction,
-        status: 'in-progress',
+        status: IN_PROGRESS,
         userId: event.userId,
         departmentId: event.departmentId,
         agentLegUuid: event.agentLegUuid,
         externalLegUuid: event.externalLegUuid,
+        createdAt: at,
       },
       update: {
-        status: 'in-progress',
         userId: event.userId,
         departmentId: event.departmentId,
         agentLegUuid: event.agentLegUuid,
         externalLegUuid: event.externalLegUuid,
       },
     });
+    // Conditional on the row as it is when written, as the end's status is.
+    await store.call.updateMany({
+      where: { id: call.id, status: RINGING },
+      data: { status: IN_PROGRESS },
+    });
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: call.id,
+      at,
       eventType: 'CALL_ANSWERED',
       actorType: 'AGENT',
       actorId: event.userId,
@@ -269,31 +314,33 @@ export class CallEventSubscriberService {
     });
   }
 
-  private async onCallEnded(event: CallEndedEvent): Promise<void> {
-    const existing = await this.findCall(event.conversationUuid);
+  private async onCallEnded(
+    store: CallStore,
+    event: CallEndedEvent,
+  ): Promise<void> {
+    const existing = await this.findCall(store, event.conversationUuid);
     if (!existing) return;
 
-    // One transaction, so the end is stored whole or not at all. The status
-    // is conditional on the row as it is when written, not as it was read,
-    // so that a `call:missed` handled in between is not overwritten either.
-    const [call] = await this.db.$transaction([
-      this.db.call.update({
-        where: { id: existing.id },
-        data: {
-          duration: event.duration,
-          callerLegUuid: event.callerLegUuid ?? existing.callerLegUuid,
-          agentLegUuid: event.agentLegUuid ?? existing.agentLegUuid,
-          externalLegUuid: event.externalLegUuid ?? existing.externalLegUuid,
-        },
-      }),
-      this.db.call.updateMany({
-        where: { id: existing.id, status: { not: MISSED } },
-        data: { status: event.status },
-      }),
-    ]);
+    // In the entry's transaction, so the end is stored whole or not at all.
+    // The status is conditional on the row as it is when written, not as it
+    // was read, so that a `call:missed` already stored is not overwritten.
+    const call = await store.call.update({
+      where: { id: existing.id },
+      data: {
+        duration: event.duration,
+        callerLegUuid: event.callerLegUuid ?? existing.callerLegUuid,
+        agentLegUuid: event.agentLegUuid ?? existing.agentLegUuid,
+        externalLegUuid: event.externalLegUuid ?? existing.externalLegUuid,
+      },
+    });
+    await store.call.updateMany({
+      where: { id: existing.id, status: { not: MISSED } },
+      data: { status: event.status },
+    });
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: call.id,
+      at: new Date(event.timestamp),
       eventType: END_STATUS_EVENT[event.status],
       actorType: 'PROVIDER',
       description: `Call ${event.status} after ${event.duration}s`,
@@ -307,8 +354,12 @@ export class CallEventSubscriberService {
     });
   }
 
-  private async onCallMissed(event: CallMissedEvent): Promise<void> {
-    const call = await this.db.call.upsert({
+  private async onCallMissed(
+    store: CallStore,
+    event: CallMissedEvent,
+  ): Promise<void> {
+    const at = new Date(event.timestamp);
+    const call = await store.call.upsert({
       where: { conversationUuid: event.conversationUuid },
       create: {
         conversationUuid: event.conversationUuid,
@@ -318,12 +369,14 @@ export class CallEventSubscriberService {
         status: MISSED,
         departmentId: event.departmentId ?? null,
         userId: event.userId ?? null,
+        createdAt: at,
       },
       update: { status: MISSED },
     });
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: call.id,
+      at,
       eventType: 'CALL_NO_ANSWER',
       ...missedEntry(event),
       metadata: {
@@ -334,11 +387,14 @@ export class CallEventSubscriberService {
     });
   }
 
-  private async onCallTransferred(event: CallTransferredEvent): Promise<void> {
-    const existing = await this.findCall(event.conversationUuid);
+  private async onCallTransferred(
+    store: CallStore,
+    event: CallTransferredEvent,
+  ): Promise<void> {
+    const existing = await this.findCall(store, event.conversationUuid);
     if (!existing) return;
 
-    const call = await this.db.call.update({
+    const call = await store.call.update({
       where: { id: existing.id },
       data: {
         userId: event.toUserId,
@@ -346,8 +402,9 @@ export class CallEventSubscriberService {
       },
     });
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: call.id,
+      at: new Date(event.timestamp),
       eventType: 'CALL_TRANSFERRED',
       actorType: 'AGENT',
       actorId: event.fromUserId,
@@ -366,14 +423,16 @@ export class CallEventSubscriberService {
    * hold by itself once the transfer settled.
    */
   private async onHoldChanged(
+    store: CallStore,
     event: CallHoldEvent,
     held: boolean,
   ): Promise<void> {
-    const existing = await this.findCall(event.conversationUuid);
+    const existing = await this.findCall(store, event.conversationUuid);
     if (!existing) return;
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: existing.id,
+      at: new Date(event.timestamp),
       eventType: held ? 'CALL_HELD' : 'CALL_RESUMED',
       actorType: event.userId ? 'AGENT' : 'SYSTEM',
       actorId: event.userId,
@@ -383,6 +442,7 @@ export class CallEventSubscriberService {
   }
 
   private async onParticipantStatus(
+    store: CallStore,
     event: CallParticipantStatusEvent,
   ): Promise<void> {
     if (!CALL_EVENT_TYPES.has(event.eventType)) {
@@ -396,7 +456,7 @@ export class CallEventSubscriberService {
       return;
     }
 
-    const existing = await this.findCall(event.conversationUuid);
+    const existing = await this.findCall(store, event.conversationUuid);
     if (!existing) return;
 
     const actorType: CallActorType =
@@ -406,8 +466,9 @@ export class CallEventSubscriberService {
           ? 'CALLER'
           : 'PROVIDER';
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: existing.id,
+      at: new Date(event.timestamp),
       eventType: event.eventType as CallEventType,
       actorType,
       actorId: event.participantId,
@@ -422,28 +483,37 @@ export class CallEventSubscriberService {
   }
 
   /**
-   * Twilio finished a recording. It is recorded and put on the timeline
-   * first, so that it is playable from Twilio whatever becomes of the copy,
-   * and copied into the media store after.
+   * Twilio finished a recording. It is recorded and put on the timeline in
+   * the entry's transaction, so that it is playable from Twilio whatever
+   * becomes of the copy. The copy into the media store is handed back to run
+   * once that transaction has committed: a fetch from Twilio never holds one
+   * open.
    */
   private async onRecordingReady(
+    store: CallStore,
     event: CallRecordingReadyEvent,
-  ): Promise<void> {
-    const existing = await this.findCall(event.conversationUuid);
-    if (!existing) return;
+  ): Promise<AfterCommit | undefined> {
+    const existing = await this.findCall(store, event.conversationUuid);
+    if (!existing) return undefined;
 
+    const at = new Date(event.timestamp);
     const context = recordingContextOf(event.context);
-    const recording = await this.recordings.register({
-      callId: existing.id,
-      conversationUuid: event.conversationUuid,
-      context,
-      providerUrl: event.recordingUrl,
-      duration: event.duration,
-    });
-    if (!recording) return;
+    const recording = await this.recordings.register(
+      {
+        callId: existing.id,
+        conversationUuid: event.conversationUuid,
+        context,
+        providerUrl: event.recordingUrl,
+        duration: event.duration,
+        announcedAt: at,
+      },
+      store,
+    );
+    if (!recording) return undefined;
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: existing.id,
+      at,
       eventType: recordingEventType(context),
       actorType: 'PROVIDER',
       description:
@@ -457,24 +527,28 @@ export class CallEventSubscriberService {
       },
     });
 
-    await this.recordings.copy(recording, event.conversationUuid);
+    return async () => {
+      await this.recordings.copy(recording, event.conversationUuid);
+    };
   }
 
   private async onTranscriptionReady(
+    store: CallStore,
     event: CallTranscriptionReadyEvent,
   ): Promise<void> {
-    const existing = await this.findCall(event.conversationUuid);
+    const existing = await this.findCall(store, event.conversationUuid);
     if (!existing) return;
 
-    await this.db.call.update({
+    await store.call.update({
       where: { id: existing.id },
       data: { transcript: event.transcript },
     });
 
     if (recordingContextOf(event.context) !== 'VOICEMAIL') return;
 
-    await this.addTimelineEntry({
+    await this.addTimelineEntry(store, {
       callId: existing.id,
+      at: new Date(event.timestamp),
       eventType: 'VOICEMAIL_COMPLETED',
       actorType: 'PROVIDER',
       description: 'Voicemail transcription ready',
@@ -490,9 +564,10 @@ export class CallEventSubscriberService {
   }
 
   private async onConversationMigrated(
+    store: CallStore,
     event: CallConversationMigratedEvent,
   ): Promise<void> {
-    const alreadyMigrated = await this.db.call.findUnique({
+    const alreadyMigrated = await store.call.findUnique({
       where: { conversationUuid: event.conversationUuid },
       select: { id: true },
     });
@@ -508,7 +583,7 @@ export class CallEventSubscriberService {
       return;
     }
 
-    const updated = await this.db.call.updateMany({
+    const updated = await store.call.updateMany({
       where: { conversationUuid: event.previousConversationUuid },
       data: { conversationUuid: event.conversationUuid },
     });
@@ -524,8 +599,8 @@ export class CallEventSubscriberService {
     }
   }
 
-  private async findCall(conversationUuid: string) {
-    const call = await this.db.call.findUnique({
+  private async findCall(store: CallStore, conversationUuid: string) {
+    const call = await store.call.findUnique({
       where: { conversationUuid },
       select: {
         id: true,
@@ -542,10 +617,14 @@ export class CallEventSubscriberService {
     return call;
   }
 
-  private async addTimelineEntry(entry: TimelineEntry): Promise<void> {
-    await this.db.callEvent.create({
+  private async addTimelineEntry(
+    store: CallStore,
+    entry: TimelineEntry,
+  ): Promise<void> {
+    await store.callEvent.create({
       data: {
         callId: entry.callId,
+        timestamp: entry.at,
         eventType: entry.eventType,
         actorType: entry.actorType,
         actorId: entry.actorId,

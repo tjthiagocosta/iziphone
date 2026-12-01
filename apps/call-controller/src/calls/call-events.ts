@@ -1,13 +1,20 @@
 import {
+  type AppendConnection,
+  appendEvent,
+  CHANNELS,
   type ChannelInput,
-  createEventPublisher,
   type EventChannel,
   type PublishConnection,
+  publish,
 } from '@repo/events';
 
 /*
- * The events this service publishes for the API, stamped with the time they
- * are published. The schemas and validation live in @repo/events.
+ * The events this service reports to the API, stamped with the time they are
+ * reported. Each is appended to the call event stream, which the API reads
+ * from where it left off, so nothing is lost while the API is away. The end
+ * of a call is also published, after it is appended, because this service's
+ * own instances tell the softphones from it. The schemas and validation live
+ * in @repo/events.
  */
 
 type Unstamped<C extends EventChannel> = Omit<ChannelInput<C>, 'timestamp'>;
@@ -30,9 +37,8 @@ export interface CallEventPublisher {
 }
 
 export function createCallEventPublisher(
-  connection: PublishConnection,
+  connection: AppendConnection & PublishConnection,
 ): CallEventPublisher {
-  const publisher = createEventPublisher(connection);
   const stamped = <T extends object>(event: T) => ({
     ...event,
     timestamp: new Date().toISOString(),
@@ -40,34 +46,48 @@ export function createCallEventPublisher(
 
   return {
     async callIncoming(event) {
-      await publisher.callIncoming(stamped(event));
+      await appendEvent(connection, CHANNELS.CALL_INCOMING, stamped(event));
     },
     async callStarted(event) {
-      await publisher.callStarted(stamped(event));
+      await appendEvent(connection, CHANNELS.CALL_STARTED, stamped(event));
     },
     async callEnded(event) {
-      await publisher.callEnded(stamped(event));
+      const ended = stamped(event);
+      await appendEvent(connection, CHANNELS.CALL_ENDED, ended);
+      await publish(connection, CHANNELS.CALL_ENDED, ended);
     },
     async callMissed(event) {
-      await publisher.callMissed(stamped(event));
+      await appendEvent(connection, CHANNELS.CALL_MISSED, stamped(event));
     },
     async callTransferred(event) {
-      await publisher.callTransferred(stamped(event));
+      await appendEvent(connection, CHANNELS.CALL_TRANSFERRED, stamped(event));
     },
     async callHeld(event) {
-      await publisher.callHeld(stamped(event));
+      await appendEvent(connection, CHANNELS.CALL_HELD, stamped(event));
     },
     async callResumed(event) {
-      await publisher.callResumed(stamped(event));
+      await appendEvent(connection, CHANNELS.CALL_RESUMED, stamped(event));
     },
     async callParticipantStatus(event) {
-      await publisher.callParticipantStatus(stamped(event));
+      await appendEvent(
+        connection,
+        CHANNELS.CALL_PARTICIPANT_STATUS,
+        stamped(event),
+      );
     },
     async callRecordingReady(event) {
-      await publisher.callRecordingReady(stamped(event));
+      await appendEvent(
+        connection,
+        CHANNELS.CALL_RECORDING_READY,
+        stamped(event),
+      );
     },
     async callTranscriptionReady(event) {
-      await publisher.callTranscriptionReady(stamped(event));
+      await appendEvent(
+        connection,
+        CHANNELS.CALL_TRANSCRIPTION_READY,
+        stamped(event),
+      );
     },
   };
 }

@@ -7,7 +7,6 @@ import {
   type ChannelLogger,
   createChannelSubscriber,
   createCommandPublisher,
-  createEventPublisher,
   type PublishConnection,
   publish,
   type SubscribeConnection,
@@ -60,20 +59,6 @@ describe('publish', () => {
       'call:ended',
       JSON.stringify(endedEvent),
     );
-  });
-
-  test('applies schema defaults before sending', async () => {
-    const connection = { publish: vi.fn(async () => 1) };
-
-    await createEventPublisher(connection).callIncoming({
-      conversationUuid: 'conv-1',
-      from: '+15555550100',
-      to: '+15555550199',
-      timestamp: '2026-04-21T12:00:00.000Z',
-    });
-
-    const sent = JSON.parse(connection.publish.mock.calls[0]?.[1] ?? '{}');
-    expect(sent.direction).toBe('inbound');
   });
 
   test('refuses a payload that does not match the channel', async () => {

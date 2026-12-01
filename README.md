@@ -38,8 +38,9 @@ admin console manages users, departments, phone numbers and the three roles
                  │  Prisma 7      │   │  no database access │
                  └───┬────────┬───┘   └──────────┬──────────┘
       Twilio         │        │                  │
-      messaging ─────┘        │  Redis pub/sub   │
-      webhooks                │  + routing cache │
+      messaging ─────┘        │  call event      │
+      webhooks                │  stream, pub/sub │
+                              │  + routing cache │
                               ▼                  ▼
                      ┌────────────────┐  ┌───────────────┐
                      │  PostgreSQL 18 │  │    Redis 8    │ 

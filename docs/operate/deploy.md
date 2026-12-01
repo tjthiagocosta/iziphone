@@ -26,6 +26,14 @@ controller only and must not be exposed to the internet. Managed Postgres,
 Redis and object storage are strongly recommended over self-run instances; the
 API container keeps no media on its own disk.
 
+Redis holds the call events the API has yet to write to call history (a
+stream, `telephony:call-events`, kept for seven days), so it must keep its
+data across a restart: turn persistence on (append-only file, or snapshots at
+least), and set an eviction policy that cannot remove that stream, such as
+`noeviction` or a `volatile-*` policy, never `allkeys-*`. A Redis that loses
+its data, or evicts the stream, loses the calls the API had not yet written.
+See [0025](../decisions/0025-call-events-are-a-stream-the-api-reads-from-where-it-left-off.md).
+
 ## Behind a reverse proxy: `TRUST_PROXY`
 
 Behind a reverse proxy set `TRUST_PROXY`. The API rate-limits each client

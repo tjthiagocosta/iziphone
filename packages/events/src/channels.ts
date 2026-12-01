@@ -1,9 +1,13 @@
 /*
- * Redis pub/sub channels shared by the call controller and the API.
+ * The channels shared by the call controller and the API.
  *
  * Events flow from the call controller to the API and describe what happened
- * on the telephony side. Commands flow from the API to the call controller and
- * ask it to act on a live call. Notifications flow from the API to the call
+ * on the telephony side. They travel on the call event stream rather than by
+ * pub/sub, so that none is lost while the API is away (`stream.ts`); only
+ * `call:ended` is also published, for the controller's own instances.
+ *
+ * Commands flow from the API to the call controller and ask it to act on a
+ * live call. Notifications flow from the API to the call
  * controller as well, but ask for nothing: the controller relays them to the
  * browsers it holds sockets for and never acts on what they say. A channel is
  * never used in both directions.
@@ -46,7 +50,7 @@ export const CHANNELS = {
 
 export type Channel = (typeof CHANNELS)[keyof typeof CHANNELS];
 
-/** Published by the call controller, consumed by the API. */
+/** Appended to the call event stream by the call controller, read by the API. */
 export const EVENT_CHANNELS = [
   CHANNELS.CALL_INCOMING,
   CHANNELS.CALL_STARTED,

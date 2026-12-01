@@ -75,6 +75,8 @@ export interface RecordingAnnouncement {
   /** The URL Twilio announced the recording at. */
   providerUrl: string;
   duration: number | undefined;
+  /** When Twilio announced it; the row is dated by this, not by when it is written. */
+  announcedAt: Date;
 }
 
 export interface RecordingMedia {
@@ -170,9 +172,13 @@ export class CallRecordingService {
    * Twilio at once and copied. Null, with the reason logged, when the URL is
    * not a Twilio recording: there is no SID to keep, and the call controller
    * only ever passes on what Twilio sent it.
+   *
+   * `store` is the transaction the announcement is applied in, so that the
+   * row commits with the rest of it.
    */
   async register(
     announcement: RecordingAnnouncement,
+    store: Pick<Prisma.TransactionClient, 'callRecording'> = this.db,
   ): Promise<CallRecordingRow | null> {
     const recordingSid = twilioRecordingSid(announcement.providerUrl);
     if (!recordingSid) {
@@ -186,7 +192,7 @@ export class CallRecordingService {
       return null;
     }
 
-    return this.db.callRecording.upsert({
+    return store.callRecording.upsert({
       where: { recordingSid },
       create: {
         callId: announcement.callId,
@@ -194,6 +200,9 @@ export class CallRecordingService {
         recordingSid,
         providerUrl: announcement.providerUrl,
         duration: announcement.duration ?? null,
+        // Retention ages a recording from this, so one announced while the
+        // API was away is dated when Twilio made it.
+        createdAt: announcement.announcedAt,
       },
       // A recording announced twice is the one already known.
       update: {},

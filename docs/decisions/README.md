@@ -37,6 +37,7 @@ would otherwise ask "why not the obvious way?".
 | [0022](0022-browser-tests-run-the-real-app-against-fakes.md) | Browser tests run the real app against fakes | 2026-12-01 |
 | [0023](0023-a-text-that-did-not-arrive-says-so.md) | A text that did not arrive says so | 2026-12-01 |
 | [0024](0024-received-media-is-served-inert-and-shown-by-its-type.md) | Received media is served inert and shown by its type | 2026-12-01 |
+| [0025](0025-call-events-are-a-stream-the-api-reads-from-where-it-left-off.md) | Call events are a stream the API reads from where it left off | 2026-12-01 |
 
 ## Writing one
 
