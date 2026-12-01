@@ -421,10 +421,13 @@ export class TelephonySession {
 
     this.update({ deviceStatus: 'connecting', error: message });
     this.failedStarts += 1;
-    this.startRetryTimer = setTimeout(() => {
-      this.startRetryTimer = null;
-      void this.registerDevice();
-    }, retryDelay(this.failedStarts));
+    this.startRetryTimer = setTimeout(
+      () => {
+        this.startRetryTimer = null;
+        void this.registerDevice();
+      },
+      retryDelay(this.failedStarts, error),
+    );
   }
 
   /** Tears the device down. Twilio drops any call still on it. */

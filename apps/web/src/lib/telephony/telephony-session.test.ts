@@ -255,6 +255,29 @@ describe('TelephonySession', () => {
       expect(context.state.deviceStatus).toBe('ready');
     });
 
+    test('waits as long as a refused token request asks before trying again', async () => {
+      const context = setup({
+        fetchVoiceToken: vi
+          .fn<() => Promise<string>>()
+          .mockRejectedValueOnce(
+            Object.assign(httpError(429, 'Too many requests'), {
+              retryAfterMs: 20_000,
+            }),
+          )
+          .mockResolvedValueOnce('voice-token'),
+      });
+
+      await context.session.start();
+      await vi.advanceTimersByTimeAsync(19_999);
+
+      expect(context.deps.fetchVoiceToken).toHaveBeenCalledOnce();
+      expect(context.state.deviceStatus).toBe('connecting');
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
     test('waits twice as long after each failure, up to a cap', async () => {
       const attemptedAt: number[] = [];
       const context = setup({
