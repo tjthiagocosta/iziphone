@@ -35,6 +35,7 @@ would otherwise ask "why not the obvious way?".
 | [0020](0020-an-incoming-call-closes-the-dialer.md) | An incoming call closes the dialer | 2026-12-01 |
 | [0021](0021-a-failed-softphone-device-is-replaced-between-calls.md) | A failed softphone device is replaced between calls | 2026-12-01 |
 | [0022](0022-browser-tests-run-the-real-app-against-fakes.md) | Browser tests run the real app against fakes | 2026-12-01 |
+| [0024](0024-received-media-is-served-inert-and-shown-by-its-type.md) | Received media is served inert and shown by its type | 2026-12-01 |
 
 ## Writing one
 

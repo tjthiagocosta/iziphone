@@ -49,6 +49,20 @@ still owed (Twilio not ready yet, the bucket down), playback fetches from
 Twilio and completes the copy on the way. Any provider that speaks the S3 API
 works; see [Object storage](../operate/object-storage.md).
 
+**Media from a text is served inert.** The routes under `/media/messaging/`
+answer on the API's own origin, where the session cookie lives, and the type
+stored with a received file is whatever the sender declared. So that type
+never decides how the file is shown: JPEG, PNG, GIF and WebP are served as
+themselves, inline; a PDF keeps its type, as a download, because Twilio reads
+it off the same answer when it sends an agent's upload; anything else is a
+download of type `application/octet-stream`. Every answer carries
+`X-Content-Type-Options: nosniff` and a `Content-Security-Policy` that
+sandboxes it and allows nothing, and a message's file is cached for an hour
+in the agent's own browser only. The rule is
+`apps/api/src/messaging/media-headers.ts`; the web app draws the pictures
+straight from these URLs. See
+[0024. Received media is served inert and shown by its type](../decisions/0024-received-media-is-served-inert-and-shown-by-its-type.md).
+
 **The call controller reads routing from Redis.** When an admin changes a
 department, a phone number, or a user, the API writes a routing snapshot to
 Redis (keys under `routing:phone:*`). Inbound webhooks resolve the destination
