@@ -225,6 +225,7 @@ registers is not replaced every second. See
 | Validation | [Zod](https://zod.dev) 4 |
 | Lint and format | [Biome](https://biomejs.dev) 2 |
 | Tests | [Vitest](https://vitest.dev) 5 |
+| Browser tests | [Playwright](https://playwright.dev), against fakes ([Browser tests](browser-tests.md)) |
 | Language | TypeScript 7, strict, ESM |
 
 ## Related

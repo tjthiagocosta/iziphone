@@ -4,6 +4,9 @@ node_modules/
 # Build output
 dist/
 .next/
+# The web app's build under the browser tests, and what a failed run leaves
+.next-e2e/
+apps/web/e2e/.results/
 out/
 coverage/
 *.tsbuildinfo

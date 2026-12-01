@@ -50,6 +50,7 @@ For developers.
 - [Project structure](develop/project-structure.md) — the monorepo layout
 - [Conventions and commands](develop/conventions.md) — the daily commands and the rules a change follows
 - [Testing](develop/testing.md) — what the suite covers and the one hard rule
+- [Browser tests](develop/browser-tests.md) — the web app in a real browser against fakes: running them and writing one
 - [Contributing](develop/contributing.md) — issue first, and where the full policy lives
 - [Reporting a security issue](develop/security.md) — report privately, never in an issue
 - [Costs](develop/costs.md) — what Twilio and your bucket charge for

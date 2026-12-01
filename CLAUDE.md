@@ -73,6 +73,12 @@ visitors; `AdminGuard` keeps non-admins out of `(admin)`. Permissions come
 from `@repo/events`; response shapes from `@repo/dto`. Every view reads the
 real API.
 
+`apps/web/e2e` holds the browser tests (`*.e2e.ts`): the real app in Chromium
+against a fake API, a fake controller socket and a fake Twilio Voice SDK,
+which `next.config.ts` swaps in only under `E2E_FAKE_VOICE_SDK=on` and never
+in a production build. `e2e/app.ts` is the entry point a test imports from;
+`docs/develop/browser-tests.md` has the rules.
+
 Design rule that must hold: **the call controller never touches Postgres.** It reads routing from the Redis cache the API writes, with an HTTP fallback to the API's `/internal` routes. Likewise **only the API talks to object storage**; the call controller has no bucket credentials.
 
 ## Commands
@@ -86,6 +92,7 @@ MinIO come from `docker compose -f docker-compose.dev.yml up -d`.
 - Test (single file): `pnpm --filter @repo/api exec vitest run src/auth/auth.routes.test.ts`
   (swap the workspace name and path; on a fresh clone run `pnpm turbo run build --filter='./packages/*'` first)
 - Test (all): `pnpm test`
+- Browser tests (web): `pnpm test:e2e` (Playwright, not part of `pnpm check`; once per machine `pnpm --filter @repo/web exec playwright install chromium`)
 - Run locally: `pnpm db:push` once, then `pnpm dev` (web :3000, api :3001, call controller :3002)
 - Everything: `pnpm check` (lint + typecheck + test)
 
@@ -105,6 +112,7 @@ rules below refine them.
 - Every workspace `tsconfig.json` extends `tsconfig.base.json`, which turns on `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, and `verbatimModuleSyntax`. Indexing an array or record yields `T | undefined`; handle it instead of asserting with `!`.
 - Biome is the formatter and linter. Run `pnpm lint:fix` before finishing a change.
 - Tests live next to the code as `*.test.ts` and use Vitest (`import { describe, expect, test, vi } from 'vitest'`). Every file runs in its own process and all mocks, spies and stubbed env vars are reset before each test by `vitest.shared.ts`; do not rely on state from a previous test. Route tests use the helpers in `apps/*/src/test/route-test-helpers.ts`. Never add a test that calls a real third-party service.
+- A change to what a page shows or does (focus, what covers what, a view recovering from a failed request) ships with a browser test in `apps/web/e2e`, written the way `docs/develop/browser-tests.md` describes: controls found by role and name, answers built with `ok(Schema, …)`, no test ids. Run `pnpm test:e2e` before finishing a change under `apps/web`.
 - Validation at the HTTP boundary uses the Zod schemas in `packages/dto`. Add new request/response shapes there, not inline in routes.
 - Services hold logic, routes stay thin. Admin mutations write an audit log entry.
 - Redis channel names and cache key prefixes come from `packages/events`. Do not hard-code strings for them.

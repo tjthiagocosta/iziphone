@@ -24,7 +24,15 @@ Route tests use the helpers in `apps/*/src/test/route-test-helpers.ts`.
 Use only fictional data: phone numbers in the reserved 555-01xx range, emails
 at `example.com`, made-up people and businesses.
 
+## Browser tests
+
+What only shows once the page is assembled (focus, what covers what, a view
+recovering after a failed request) is tested in a real browser against fakes
+of everything the page talks to. They are a separate suite, `pnpm test:e2e`,
+and are not part of `pnpm check`. See [Browser tests](browser-tests.md).
+
 ## Related
 
+- [Browser tests](browser-tests.md)
 - [Conventions and commands](conventions.md)
 - [Validation and upgrading](../operate/validation.md)

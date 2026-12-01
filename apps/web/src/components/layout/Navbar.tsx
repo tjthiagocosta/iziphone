@@ -59,6 +59,7 @@ export function Navbar({ onOpenDialer }: NavbarProps) {
               size="icon"
               className="h-9 w-9 text-muted-foreground hover:text-foreground"
               onClick={onOpenDialer}
+              aria-label="Make a call"
             >
               <Phone className="h-5 w-5" />
             </Button>

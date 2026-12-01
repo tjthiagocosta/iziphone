@@ -1,0 +1,255 @@
+/*
+ * The stage every browser test starts on: an agent signed in at their desk,
+ * with nothing in the inbox and a softphone that registers. A test changes
+ * what it is about (`api.answer(...)`, `controller.send(...)`,
+ * `softphone.…`) and then opens a page.
+ *
+ * Import `test` and `expect` from here, not from `@playwright/test`.
+ */
+
+import { test as base, expect, type Page } from '@playwright/test';
+import {
+  AuthMeResponseSchema,
+  AuthTokenResponseSchema,
+  AvailabilityLookupResponseSchema,
+  CallListResponseSchema,
+  MessageConversationListResponseSchema,
+  MessageSendersResponseSchema,
+  MessageUnreadSummarySchema,
+  OutboundCallLinesResponseSchema,
+  OwnAvailabilityResponseSchema,
+  TeammatesResponseSchema,
+  UserDepartmentsResponseSchema,
+  VoiceTokenResponseSchema,
+} from '@repo/dto';
+import { FakeApi, ok } from './fakes/api';
+import { FakeCallController } from './fakes/call-controller';
+
+/** The agent at the desk. */
+export const agent = {
+  id: 'user-avery',
+  email: 'avery@example.com',
+  name: 'Avery Stone',
+};
+
+/** The department the agent answers for, and its line. */
+export const department = {
+  id: 'department-support',
+  name: 'Support',
+  line: '+15550100111',
+};
+
+/** What the softphone in the page is doing, and what Twilio does to it. */
+export class Softphone {
+  constructor(private readonly page: Page) {}
+
+  /** The status dot in the navbar, by what it says. */
+  status(label: 'Online - Ready to receive calls' | 'Connecting...') {
+    return this.page.getByRole('button', { name: label });
+  }
+
+  /**
+   * The hold button of the call bar. The bar is there from the first ring;
+   * hold is only enabled once the call is connected.
+   */
+  get hold() {
+    return this.page.getByRole('button', { name: 'Hold' });
+  }
+
+  /** Every device the app has created so far, the replaced ones included. */
+  devicesCreated(): Promise<number> {
+    return this.page.evaluate(() => window.fakeVoice?.devices.length ?? 0);
+  }
+
+  /**
+   * From the next page load on, a device's registration never finishes and
+   * reports no error. Call it before opening a page.
+   */
+  async registrationHangs(): Promise<void> {
+    await this.page.addInitScript(() => {
+      window.fakeVoice = { devices: [], registration: 'hangs' };
+    });
+  }
+
+  /** Registrations finish again, for the devices created from now on. */
+  async registrationCompletes(): Promise<void> {
+    await this.page.evaluate(() => {
+      if (window.fakeVoice) window.fakeVoice.registration = 'completes';
+    });
+  }
+
+  /** Twilio stops accepting the current device's token. */
+  async refuseToken(): Promise<void> {
+    await this.page.evaluate(() =>
+      window.fakeVoice?.devices.at(-1)?.refuseToken(),
+    );
+  }
+
+  /** Twilio delivers the invite of the call the controller offered. */
+  async invite(from: string, callSid: string): Promise<void> {
+    await this.page.evaluate(
+      ([caller, sid]) => {
+        window.fakeVoice?.devices.at(-1)?.invite(caller, sid);
+      },
+      [from, callSid] as const,
+    );
+  }
+
+  /** The other side hangs up the call the softphone is on. */
+  async otherSideHangsUp(): Promise<void> {
+    await this.page.evaluate(() =>
+      window.fakeVoice?.devices
+        .flatMap((device) => device.calls)
+        .at(-1)
+        ?.disconnect(),
+    );
+  }
+}
+
+/** The department list as the API answers it when it can. */
+export const departmentsLoaded = ok(UserDepartmentsResponseSchema, {
+  departments: [
+    {
+      id: department.id,
+      name: department.name,
+      color: 'bg-blue-500',
+      phoneNumbers: [
+        { number: department.line, isDefault: true, label: 'Main line' },
+      ],
+    },
+  ],
+});
+
+function answerAsSignedInAgent(api: FakeApi): void {
+  api.answer(
+    'GET /api/auth/me',
+    ok(AuthMeResponseSchema, {
+      user: { ...agent, role: 'AGENT', emailVerified: true },
+    }),
+  );
+  api.answer(
+    'GET /api/auth/jwt-token',
+    ok(AuthTokenResponseSchema, { token: 'realtime-token' }),
+  );
+  api.answer('GET /api/user/departments', departmentsLoaded);
+  api.answer(
+    'GET /api/user/teammates',
+    ok(TeammatesResponseSchema, { teammates: [] }),
+  );
+  api.answer(
+    'GET /api/user/call-lines',
+    ok(OutboundCallLinesResponseSchema, {
+      lines: [
+        {
+          id: 'line-support',
+          phoneNumber: department.line,
+          label: 'Main line',
+          ownerType: 'department',
+          ownerId: department.id,
+          ownerName: department.name,
+          isPrimary: true,
+        },
+      ],
+    }),
+  );
+  api.answer(
+    'GET /api/user/message-senders',
+    ok(MessageSendersResponseSchema, { senders: [] }),
+  );
+  api.answer(
+    'GET /api/user/message-conversations',
+    ok(MessageConversationListResponseSchema, {
+      conversations: [],
+      total: 0,
+      page: 1,
+      limit: 20,
+      totalPages: 0,
+    }),
+  );
+  api.answer(
+    'GET /api/user/message-conversations/unread',
+    ok(MessageUnreadSummarySchema, { unreadConversations: 0 }),
+  );
+  api.answer(
+    'GET /api/calls',
+    ok(CallListResponseSchema, { calls: [], total: 0, limit: 20, offset: 0 }),
+  );
+  api.answer(
+    'GET /api/voice/jwt',
+    ok(VoiceTokenResponseSchema, {
+      jwt: 'voice-token',
+      identity: agent.id,
+      provider: 'twilio',
+    }),
+  );
+  api.answer(
+    'GET /api/voice/availability/me',
+    ok(OwnAvailabilityResponseSchema, {
+      availability: { userId: agent.id, state: 'available', revision: 1 },
+      doNotDisturb: false,
+    }),
+  );
+  api.answer(
+    'GET /api/voice/availability',
+    ok(AvailabilityLookupResponseSchema, { users: [] }),
+  );
+}
+
+interface TestFixtures {
+  api: FakeApi;
+  softphone: Softphone;
+  /** Signs the browser in and puts the fake API under every page. */
+  desk: undefined;
+}
+
+interface WorkerFixtures {
+  callController: FakeCallController;
+}
+
+export const test = base.extend<TestFixtures, WorkerFixtures>({
+  callController: [
+    // biome-ignore lint/correctness/noEmptyPattern: Playwright reads the fixtures a function asks for from its first parameter, which has to be a destructuring pattern.
+    async ({}, use) => {
+      const callController = await FakeCallController.listen();
+      await use(callController);
+      await callController.close();
+    },
+    { scope: 'worker' },
+  ],
+
+  api: async ({ page }, use) => {
+    const api = new FakeApi();
+    answerAsSignedInAgent(api);
+    await api.serve(page);
+    await use(api);
+    expect(
+      api.unanswered,
+      'the page asked the API for something this test has no answer for',
+    ).toEqual([]);
+  },
+
+  desk: [
+    async ({ context, api: _api, callController }, use) => {
+      callController.reset();
+      // The route guard only checks that a session cookie is there; the fake
+      // API answers "who am I" for whoever holds it.
+      await context.addCookies([
+        {
+          name: 'iziphone.session_token',
+          value: 'browser-test-session',
+          domain: 'localhost',
+          path: '/',
+        },
+      ]);
+      await use(undefined);
+    },
+    { auto: true },
+  ],
+
+  softphone: async ({ page }, use) => {
+    await use(new Softphone(page));
+  },
+});
+
+export { failure, ok } from './fakes/api';
+export { expect };

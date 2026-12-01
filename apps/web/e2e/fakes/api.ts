@@ -1,0 +1,115 @@
+/*
+ * A stand-in for the API and for the call controller's HTTP routes. The page's
+ * requests never leave the browser: each is answered here with what a test
+ * queued for it. A request nothing was queued for is answered 501 and
+ * remembered, and the test that caused it fails, so a view that starts asking
+ * for something new is noticed instead of silently getting nothing.
+ *
+ * The answers carry the cross-origin headers the real API sends and no more.
+ * In particular `Retry-After` is not exposed, because the API does not expose
+ * it either; a test must not pass on something a real browser cannot read.
+ */
+
+import type { Page, Route } from '@playwright/test';
+import { API_URL, CALL_CONTROLLER_URL, WEB_URL } from '../addresses';
+
+export interface Answer {
+  status: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+}
+
+/** A Zod schema from `@repo/dto`. */
+interface Schema<T> {
+  parse(data: unknown): T;
+}
+
+/**
+ * A 200 with `body`, checked against the schema the web app validates the
+ * real answer with, so a fixture cannot drift from the API's shape.
+ */
+export function ok<T>(schema: Schema<T>, body: T): Answer {
+  return { status: 200, body: schema.parse(body) };
+}
+
+/** A refusal in the `{ error, message }` shape both backends use. */
+export function failure(
+  status: number,
+  message: string,
+  headers: Record<string, string> = {},
+): Answer {
+  return { status, body: { error: `http_${status}`, message }, headers };
+}
+
+const CORS_HEADERS = {
+  'access-control-allow-origin': WEB_URL,
+  'access-control-allow-credentials': 'true',
+  vary: 'Origin',
+};
+
+export class FakeApi {
+  /** Requests nothing was queued for, as "GET /api/user/teammates". */
+  readonly unanswered: string[] = [];
+
+  private readonly answers = new Map<string, Answer[]>();
+  private readonly asked = new Map<string, number>();
+
+  /**
+   * Queues what `route` ("GET /api/user/departments", query left out) is
+   * answered with. The answers are given in order and the last one from then
+   * on, so `answer(route, failure(429, ...), ok(...))` is a load that fails
+   * once and then works. Calling it again replaces the queue.
+   */
+  answer(route: string, ...answers: [Answer, ...Answer[]]): void {
+    this.answers.set(route, [...answers]);
+  }
+
+  /** How many times the page has asked for `route`. */
+  timesAsked(route: string): number {
+    return this.asked.get(route) ?? 0;
+  }
+
+  async serve(page: Page): Promise<void> {
+    await page.route(`${API_URL}/**`, (route) => this.respond(route));
+    await page.route(`${CALL_CONTROLLER_URL}/api/**`, (route) =>
+      this.respond(route),
+    );
+  }
+
+  private async respond(route: Route): Promise<void> {
+    const request = route.request();
+
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({
+        status: 204,
+        headers: {
+          ...CORS_HEADERS,
+          'access-control-allow-methods': 'GET, HEAD, PUT, PATCH, POST, DELETE',
+          'access-control-allow-headers': 'authorization, content-type',
+        },
+      });
+      return;
+    }
+
+    const key = `${request.method()} ${new URL(request.url()).pathname}`;
+    this.asked.set(key, this.timesAsked(key) + 1);
+
+    const queue = this.answers.get(key);
+    const answer = queue && queue.length > 1 ? queue.shift() : queue?.[0];
+    if (!answer) {
+      this.unanswered.push(key);
+    }
+    const { status, body, headers } =
+      answer ?? failure(501, `The fake API has no answer for ${key}.`);
+
+    await route.fulfill({
+      status,
+      headers: {
+        ...CORS_HEADERS,
+        'content-type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+}

@@ -17,6 +17,7 @@ pnpm lint:fix            # apply Biome's fixes
 pnpm typecheck           # tsc --noEmit in every app
 pnpm test                # Vitest in every workspace
 pnpm check               # lint, typecheck and test
+pnpm test:e2e            # the web app's browser tests (not part of check)
 ```
 
 Turbo builds the shared packages before `dev`, `test` and `typecheck` run,
