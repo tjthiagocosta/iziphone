@@ -17,6 +17,13 @@ waiting would not help, and the grey dot then says why: the microphone was
 blocked or could not be used (allow it in the browser, or plug one in, and
 reload), the server refused the phone, or the browser cannot run it.
 
+The same goes for a phone that was online and lost its connection, for
+example after the computer slept for more than an hour: the dot turns yellow
+and the phone reconnects by itself within about a minute of the computer
+waking, without a reload. A call you are on is never cut for this; if the
+phone loses its connection during a call, it reconnects once the call is
+over.
+
 ## Do not disturb
 
 Click the dot to switch **Do not disturb** on or off. While it is on, the dot is

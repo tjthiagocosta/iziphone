@@ -33,6 +33,7 @@ would otherwise ask "why not the obvious way?".
 | [0018](0018-an-admin-chooses-the-campaign-a-number-texts-through.md) | An admin chooses the campaign a number texts through | 2026-11-17 |
 | [0019](0019-missed-incoming-texts-are-read-back-from-twilio.md) | Missed incoming texts are read back from Twilio | 2026-11-19 |
 | [0020](0020-an-incoming-call-closes-the-dialer.md) | An incoming call closes the dialer | 2026-12-01 |
+| [0021](0021-a-failed-softphone-device-is-replaced-between-calls.md) | A failed softphone device is replaced between calls | 2026-12-01 |
 
 ## Writing one
 

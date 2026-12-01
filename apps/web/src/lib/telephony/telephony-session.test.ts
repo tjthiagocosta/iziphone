@@ -5,6 +5,8 @@ import {
   ENDED_DISPLAY_MS,
   getCallSid,
   PENDING_ANSWER_TTL_MS,
+  REGISTRATION_BOUND_MS,
+  STEADY_REGISTRATION_MS,
   TelephonySession,
   type TelephonySessionDeps,
   type TelephonyState,
@@ -68,7 +70,11 @@ class FakeDevice extends EventEmitter implements VoiceDevice {
   register = vi.fn(async () => {
     this.emit('registered');
   });
-  destroy = vi.fn();
+  /** Twilio's device reports going unregistered as it is destroyed, then falls silent. */
+  destroy = vi.fn(() => {
+    this.emit('unregistered');
+    this.removeAllListeners();
+  });
   connect = vi.fn(async () => this.nextCall);
   updateToken = vi.fn((token: string) => {
     this.token = token;
@@ -104,6 +110,8 @@ function setup(overrides: Partial<TelephonySessionDeps> = {}) {
     deps,
     session,
     states,
+    /** Every device the session created, oldest first. */
+    devices,
     get device() {
       const device = devices[0];
       if (!device) throw new Error('No device was created');
@@ -396,6 +404,373 @@ describe('TelephonySession', () => {
         deviceStatus: 'error',
         error: 'Session expired',
       });
+    });
+  });
+
+  describe('a device that fails after it started', () => {
+    /** What Twilio's device reports once its token has run out. */
+    function tokenExpired(): Error {
+      return Object.assign(
+        new Error(
+          'AccessTokenExpired (20104): Access Token expired or expiration date invalid',
+        ),
+        { code: 20104 },
+      );
+    }
+
+    /** A device that announces it is registering and never gets there. */
+    function stuckRegistering(device: FakeDevice): void {
+      device.register.mockImplementationOnce(() => {
+        device.emit('registering');
+        return new Promise<void>(() => {});
+      });
+    }
+
+    test('is replaced, with a new token, once Twilio refuses its token', async () => {
+      const context = await startedSession();
+      const first = context.device;
+      vi.mocked(context.deps.fetchVoiceToken).mockResolvedValueOnce(
+        'fresh-token',
+      );
+
+      first.emit('error', tokenExpired());
+
+      expect(first.destroy).toHaveBeenCalledOnce();
+      expect(context.state).toMatchObject({
+        deviceStatus: 'connecting',
+        error: tokenExpired().message,
+      });
+
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+
+      expect(context.devices).toHaveLength(2);
+      expect(context.devices[1]?.token).toBe('fresh-token');
+      expect(context.devices[1]?.register).toHaveBeenCalledOnce();
+      expect(context.state).toMatchObject({
+        deviceStatus: 'ready',
+        error: null,
+      });
+    });
+
+    test('a token refused after the computer slept is replaced, whatever the late renewal did', async () => {
+      const context = await startedSession();
+      const first = context.device;
+
+      // On waking, the late warning renews the token on a device that has
+      // already lost its connection, which then reports the old one expired
+      // and goes back to registering for good.
+      first.emit('tokenWillExpire');
+      await vi.advanceTimersByTimeAsync(0);
+      first.emit('error', tokenExpired());
+      first.emit('registering');
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+
+      expect(first.updateToken).toHaveBeenCalledOnce();
+      expect(first.destroy).toHaveBeenCalledOnce();
+      expect(context.devices).toHaveLength(2);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('a device stuck registering past the bound is replaced', async () => {
+      const context = await startedSession();
+      const first = context.device;
+
+      first.emit('registering');
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS - 1);
+      expect(first.destroy).not.toHaveBeenCalled();
+      expect(context.state.deviceStatus).toBe('connecting');
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.destroy).toHaveBeenCalledOnce();
+      expect(context.state).toMatchObject({
+        deviceStatus: 'connecting',
+        error: 'The phone took too long to connect',
+      });
+
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+      expect(context.devices).toHaveLength(2);
+      expect(context.state).toMatchObject({
+        deviceStatus: 'ready',
+        error: null,
+      });
+    });
+
+    test('a device that lost its connection and stays unregistered is replaced', async () => {
+      const context = await startedSession();
+      const first = context.device;
+
+      first.emit('unregistered');
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS + FIRST_WAIT_MS);
+
+      expect(first.destroy).toHaveBeenCalledOnce();
+      expect(context.devices).toHaveLength(2);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('a first registration that never completes is replaced', async () => {
+      const devices: FakeDevice[] = [];
+      const context = setup({
+        createDevice: vi.fn((token: string) => {
+          const device = new FakeDevice(token);
+          if (devices.length === 0) {
+            stuckRegistering(device);
+          }
+          devices.push(device);
+          return device;
+        }),
+      });
+
+      // Not awaited: the first registration never settles.
+      void context.session.start();
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS + FIRST_WAIT_MS);
+
+      expect(devices[0]?.destroy).toHaveBeenCalledOnce();
+      expect(devices).toHaveLength(2);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('a device Twilio reconnects within the bound is kept', async () => {
+      const context = await startedSession();
+      const first = context.device;
+
+      first.emit('unregistered');
+      first.emit('registering');
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS - 1);
+      first.emit('registered');
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS * 4);
+
+      expect(first.destroy).not.toHaveBeenCalled();
+      expect(context.devices).toHaveLength(1);
+      expect(context.state).toMatchObject({
+        deviceStatus: 'ready',
+        error: null,
+      });
+    });
+
+    test('an error the device recovers from by itself does not replace it', async () => {
+      const context = await startedSession();
+      const first = context.device;
+
+      first.emit('error', new Error('31005: Connection lost'));
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS * 4);
+
+      expect(first.destroy).not.toHaveBeenCalled();
+      expect(context.devices).toHaveLength(1);
+    });
+
+    test('a token that cannot be fetched while replacing is tried again with backoff', async () => {
+      const context = await startedSession();
+      const attemptedAt: number[] = [];
+      vi.mocked(context.deps.fetchVoiceToken).mockImplementation(async () => {
+        attemptedAt.push(Date.now());
+        if (attemptedAt.length < 3) {
+          throw httpError(429, 'Rate limit exceeded. Try again in 20 seconds.');
+        }
+        return 'fresh-token';
+      });
+
+      context.device.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS * 7);
+
+      const waits = attemptedAt
+        .slice(1)
+        .map((at, i) => at - (attemptedAt[i] ?? Number.NaN));
+      expect(waits).toEqual([FIRST_WAIT_MS * 2, FIRST_WAIT_MS * 4]);
+      expect(context.devices).toHaveLength(2);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('a device that fails again soon after registering waits longer each time, up to a cap', async () => {
+      const context = await startedSession();
+      const createdAt: number[] = [];
+      vi.mocked(context.deps.createDevice).mockImplementation((token) => {
+        createdAt.push(Date.now());
+        const device = new FakeDevice(token);
+        context.devices.push(device);
+        // Registers, then has its token refused at once, as one minted with
+        // a key Twilio does not accept would.
+        device.register.mockImplementation(async () => {
+          device.emit('registered');
+          device.emit('error', tokenExpired());
+        });
+        return device;
+      });
+
+      context.device.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(LONGEST_WAIT_MS * 4);
+
+      const waits = createdAt
+        .slice(1)
+        .map((at, i) => at - (createdAt[i] ?? Number.NaN));
+      expect(waits.slice(0, 6)).toEqual([
+        FIRST_WAIT_MS * 2,
+        FIRST_WAIT_MS * 4,
+        FIRST_WAIT_MS * 8,
+        FIRST_WAIT_MS * 16,
+        LONGEST_WAIT_MS,
+        LONGEST_WAIT_MS,
+      ]);
+    });
+
+    test('a device that stayed registered long enough is replaced after the shortest wait again', async () => {
+      const context = await startedSession();
+
+      context.device.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+      const second = context.devices[1];
+      if (!second) throw new Error('No second device');
+      await vi.advanceTimersByTimeAsync(STEADY_REGISTRATION_MS);
+
+      second.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+
+      expect(context.devices).toHaveLength(3);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('never ends a connected call: the device is replaced once the call is over', async () => {
+      const context = await startedSession();
+      const first = context.device;
+      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
+      first.emit('incoming', call);
+      context.session.answerIncoming();
+
+      first.emit('error', tokenExpired());
+      first.emit('registering');
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS * 4);
+
+      expect(first.destroy).not.toHaveBeenCalled();
+      expect(call.disconnect).not.toHaveBeenCalled();
+      expect(context.devices).toHaveLength(1);
+      expect(context.state.callStatus).toBe('connected');
+
+      call.drop();
+      expect(first.destroy).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+
+      expect(context.devices).toHaveLength(2);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('a device that replaced one held for a call still has to register in time', async () => {
+      const context = await startedSession();
+      const first = context.device;
+      vi.mocked(context.deps.createDevice).mockImplementation((token) => {
+        const device = new FakeDevice(token);
+        if (context.devices.length === 1) {
+          // Hangs without a word: no error, never registered.
+          stuckRegistering(device);
+        }
+        context.devices.push(device);
+        return device;
+      });
+      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
+      first.emit('incoming', call);
+      context.session.answerIncoming();
+
+      first.emit('error', tokenExpired());
+      first.emit('registering');
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+      call.drop();
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+
+      const second = context.devices[1];
+      if (!second) throw new Error('No second device');
+      expect(context.state.deviceStatus).toBe('connecting');
+
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS - 1);
+      expect(second.destroy).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1 + FIRST_WAIT_MS * 2);
+      expect(second.destroy).toHaveBeenCalledOnce();
+      expect(context.devices).toHaveLength(3);
+      expect(context.state.deviceStatus).toBe('ready');
+    });
+
+    test('never replaces a device that is ringing', async () => {
+      const context = await startedSession();
+      const first = context.device;
+      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
+      first.emit('incoming', call);
+
+      first.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(LONGEST_WAIT_MS);
+
+      expect(first.destroy).not.toHaveBeenCalled();
+      expect(context.state.callStatus).toBe('ringing');
+
+      context.session.rejectIncoming();
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+
+      expect(first.destroy).toHaveBeenCalledOnce();
+      expect(context.devices).toHaveLength(2);
+    });
+
+    test('never replaces a device a call is being dialed through', async () => {
+      const grant = deferred<string>();
+      const context = await startedSession({
+        requestOutboundGrant: vi.fn(() => grant.promise),
+      });
+      const first = context.device;
+
+      const dialing = context.session.makeCall('+15550100123', line);
+      first.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(LONGEST_WAIT_MS);
+      expect(first.destroy).not.toHaveBeenCalled();
+
+      grant.resolve('a-grant-token');
+      await dialing;
+      expect(first.connect).toHaveBeenCalledOnce();
+      expect(first.destroy).not.toHaveBeenCalled();
+
+      first.nextCall.drop();
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+      expect(first.destroy).toHaveBeenCalledOnce();
+      expect(context.devices).toHaveLength(2);
+    });
+
+    test('a dial refused while the device waits to be replaced lets it be replaced', async () => {
+      const grant = deferred<string>();
+      const context = await startedSession({
+        requestOutboundGrant: vi.fn(() => grant.promise),
+      });
+      const first = context.device;
+
+      const dialing = context.session.makeCall('+15550100123', line);
+      first.emit('error', tokenExpired());
+      grant.reject(
+        refusal('line-not-allowed', 'You may not call from this line'),
+      );
+      await dialing;
+
+      expect(first.destroy).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+      expect(context.devices).toHaveLength(2);
+    });
+
+    test('what a device reports as it is destroyed is ignored', async () => {
+      const context = await startedSession();
+      const before = context.states.length;
+
+      context.device.emit('error', tokenExpired());
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS * 4);
+
+      // It reports going unregistered, which is not the phone going offline.
+      expect(
+        context.states.slice(before).map((state) => state.deviceStatus),
+      ).toEqual(['error', 'connecting', 'connecting', 'ready']);
+      expect(context.devices).toHaveLength(2);
+    });
+
+    test('stops watching the device once disposed', async () => {
+      const context = await startedSession();
+      context.device.emit('registering');
+
+      context.session.dispose();
+      await vi.advanceTimersByTimeAsync(REGISTRATION_BOUND_MS * 4);
+
+      expect(context.devices).toHaveLength(1);
+      expect(context.deps.fetchVoiceToken).toHaveBeenCalledOnce();
     });
   });
 

@@ -156,6 +156,20 @@ export const ENDED_DISPLAY_MS = 1000;
  */
 export const PENDING_ANSWER_TTL_MS = 10_000;
 
+/**
+ * How long a device may go without being registered before it is replaced.
+ * Twilio reconnects a lost signalling connection itself, waiting up to 20 s
+ * between tries, so this leaves it one full try before the device is given up.
+ */
+export const REGISTRATION_BOUND_MS = 45_000;
+
+/**
+ * A device that stayed registered this long ends a run of failures: the one
+ * after it waits the shortest time again. One that fails sooner counts on, so
+ * a device that registers and fails at once is not replaced every second.
+ */
+export const STEADY_REGISTRATION_MS = 60_000;
+
 const CALL_STATE_CLOSED = 'closed';
 
 /**
@@ -201,9 +215,21 @@ export class TelephonySession {
   /** The call "Call ended" is on screen for. */
   private lastEndedCall: VoiceCall | null = null;
   private endedTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Starts that failed in a row, each in a way that can pass. */
+  /**
+   * Starts and devices that failed in a row, each in a way that can pass. A
+   * device that stays registered for `STEADY_REGISTRATION_MS` ends the row.
+   */
   private failedStarts = 0;
   private startRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Runs while the device is not registered; replaces it once it runs out. */
+  private registrationTimer: ReturnType<typeof setTimeout> | null = null;
+  /** When the device last registered, until a failure reads it. */
+  private registeredAt: number | null = null;
+  /**
+   * A device that failed in a way only a new one cures, kept until no call
+   * needs it: replacing it would end the call on it.
+   */
+  private failedDevice: { device: VoiceDevice; error: unknown } | null = null;
   private disposed = false;
 
   constructor(
@@ -219,7 +245,9 @@ export class TelephonySession {
    * Registers the browser as the user's device. Resolves once the first
    * attempt registered, failed for good, or failed in a way that can pass;
    * that last is tried again, waiting longer each time, until the device
-   * registers or the session is disposed.
+   * registers or the session is disposed. A device that registered and then
+   * fails in a way it cannot recover from by itself is replaced the same
+   * way, once no call is on it.
    */
   async start(): Promise<void> {
     try {
@@ -257,29 +285,125 @@ export class TelephonySession {
     }
     this.device = device;
 
-    device.on('registering', () => this.update({ deviceStatus: 'connecting' }));
-    device.on('registered', () =>
-      this.update({ deviceStatus: 'ready', error: null }),
-    );
-    device.on('unregistered', () => this.update({ deviceStatus: 'offline' }));
-    device.on('error', (error) =>
+    // A device that was replaced still reports while it is torn down, and
+    // Twilio's own reconnection may answer late; only the current one counts.
+    device.on('registering', () => {
+      if (this.device !== device) return;
+      this.awaitRegistration(device);
+      this.update({ deviceStatus: 'connecting' });
+    });
+    device.on('registered', () => {
+      if (this.device !== device) return;
+      this.registered();
+      this.update({ deviceStatus: 'ready', error: null });
+    });
+    device.on('unregistered', () => {
+      if (this.device !== device) return;
+      this.awaitRegistration(device);
+      this.update({ deviceStatus: 'offline' });
+    });
+    device.on('error', (error) => {
+      if (this.device !== device) return;
       this.update({
         deviceStatus: 'error',
         error: messageOf(error, 'The phone reported an error'),
-      }),
-    );
-    device.on('tokenWillExpire', () => void this.refreshToken(device));
+      });
+      if (isAccessTokenError(error)) {
+        this.deviceFailed(device, error);
+      }
+    });
+    device.on('tokenWillExpire', () => {
+      if (this.device !== device) return;
+      void this.refreshToken(device);
+    });
     device.on('incoming', (call) => this.ring(call));
 
+    this.awaitRegistration(device);
     try {
       await device.register();
     } catch (error) {
       if (this.disposed) return;
-      // Destroyed, which also silences it, so that the next attempt does not
-      // leave two devices registering side by side.
-      device.destroy();
-      this.device = null;
-      this.startFailed(error, true);
+      this.deviceFailed(device, error);
+    }
+  }
+
+  /**
+   * Starts the bound a device has to register in, unless it is already
+   * running: it counts from the moment the device stopped being registered.
+   */
+  private awaitRegistration(device: VoiceDevice): void {
+    if (this.registrationTimer !== null) return;
+    this.registrationTimer = setTimeout(() => {
+      this.registrationTimer = null;
+      this.deviceFailed(
+        device,
+        new Error('The phone took too long to connect'),
+      );
+    }, REGISTRATION_BOUND_MS);
+  }
+
+  private registered(): void {
+    this.clearRegistrationTimer();
+    this.registeredAt = Date.now();
+    // It cured itself: Twilio reconnected it, with the token it had.
+    this.failedDevice = null;
+  }
+
+  /**
+   * The device failed in a way only a new one cures: a token Twilio no
+   * longer takes, or a registration that did not complete in time. It is
+   * replaced as a failed start would be, once no call is on it.
+   */
+  private deviceFailed(device: VoiceDevice, error: unknown): void {
+    if (this.disposed || this.device !== device) return;
+    this.clearRegistrationTimer();
+    const registeredAt = this.registeredAt;
+    this.registeredAt = null;
+    if (
+      registeredAt !== null &&
+      Date.now() - registeredAt >= STEADY_REGISTRATION_MS
+    ) {
+      this.failedStarts = 0;
+    }
+    this.failedDevice = { device, error };
+    this.replaceFailedDeviceWhenFree();
+  }
+
+  /**
+   * Replaces a failed device unless a call is on it, or being rung or dialed
+   * through it; then it waits, and is asked again when that call ends.
+   */
+  private replaceFailedDeviceWhenFree(): void {
+    const failed = this.failedDevice;
+    if (!failed || this.disposed || this.hasCall()) return;
+    this.failedDevice = null;
+    if (this.device !== failed.device) return;
+
+    // Let go of before it is destroyed, so that what it reports while torn
+    // down is ignored. Destroying it silences it, and the next attempt does
+    // not leave two devices registering side by side.
+    this.device = null;
+    failed.device.destroy();
+    // While a call held it, the failed device may have started the bound
+    // again; left running, it would count for the next device and then fire
+    // for a device nobody listens to, leaving the next one unbounded.
+    this.clearRegistrationTimer();
+    this.startFailed(failed.error, true);
+  }
+
+  /** Whether a call is on the device, or being rung or dialed through it. */
+  private hasCall(): boolean {
+    return (
+      this.activeCall !== null ||
+      (this.state.callStatus !== 'idle' &&
+        this.state.callStatus !== 'disconnected')
+    );
+  }
+
+  private clearRegistrationTimer(): void {
+    if (this.registrationTimer !== null) {
+      clearTimeout(this.registrationTimer);
+      this.registrationTimer = null;
     }
   }
 
@@ -311,8 +435,13 @@ export class TelephonySession {
       clearTimeout(this.startRetryTimer);
       this.startRetryTimer = null;
     }
-    this.device?.destroy();
+    this.clearRegistrationTimer();
+    this.failedDevice = null;
+    // Let go of first: a device reports going unregistered as it is
+    // destroyed, which would otherwise start the registration bound again.
+    const device = this.device;
     this.device = null;
+    device?.destroy();
     this.activeCall = null;
     this.incomingCall = null;
     this.transferAttempt = null;
@@ -371,6 +500,7 @@ export class TelephonySession {
         remoteNumber: null,
         error: messageOf(error, 'The call could not be started'),
       });
+      this.replaceFailedDeviceWhenFree();
     }
   }
 
@@ -789,6 +919,7 @@ export class TelephonySession {
     });
 
     this.clearCallUiSoon();
+    this.replaceFailedDeviceWhenFree();
   }
 
   /** Whether "Call ended" is on screen for this call. */
@@ -821,6 +952,7 @@ export class TelephonySession {
     try {
       device.updateToken(await this.deps.fetchVoiceToken());
     } catch (error) {
+      if (this.device !== device) return;
       this.update({
         deviceStatus: 'error',
         error: messageOf(error, 'The phone could not renew its token'),
@@ -833,6 +965,19 @@ export class TelephonySession {
     this.state = { ...this.state, ...patch };
     this.onChange(this.state);
   }
+}
+
+/**
+ * Whether Twilio refused the device's access token: expired, not yet valid,
+ * or not one it accepts (its 20101 to 20199 codes). Twilio stops registering
+ * a device it said this to, so only a new device with a new token recovers.
+ */
+function isAccessTokenError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('code' in error)) {
+    return false;
+  }
+  const { code } = error;
+  return typeof code === 'number' && code > 20100 && code < 20200;
 }
 
 function messageOf(error: unknown, fallback: string): string {

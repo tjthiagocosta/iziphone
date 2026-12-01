@@ -181,10 +181,16 @@ from 1 s doubling to 30 s as the realtime socket does after a refused
 handshake, and the device reads as connecting meanwhile. A microphone that
 was refused or cannot be used, any other refusal of the token (a 401
 included), a token answer the app cannot read and a browser that cannot
-create the device are reported once and not retried. A signalling connection
-to Twilio that cannot be opened at all is left to the Voice SDK, which keeps
-the registration waiting and tries the connection again itself; the device
-reads as offline until it connects.
+create the device are reported once and not retried. A device that registered
+and then fails is replaced the same way, on a new token: when Twilio refuses
+its access token (a 20101 to 20199 error, such as 20104 for an expired one),
+or when it has gone 45 s without being registered, which leaves the Voice
+SDK one full try at reconnecting its signalling by itself. A device with a
+call on it, ringing, or dialing is never replaced; it is replaced once that
+call ends. The waits run on from the failures before, unless the device had
+stayed registered for a minute, so a device that fails as soon as it
+registers is not replaced every second. See
+[0021](../decisions/0021-a-failed-softphone-device-is-replaced-between-calls.md).
 
 ## The two rules
 
