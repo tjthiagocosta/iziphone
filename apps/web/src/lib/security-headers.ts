@@ -77,7 +77,14 @@ export function contentSecurityPolicy({
       ],
     ],
     ['style-src', ["'self'", "'unsafe-inline'"]],
-    ['img-src', ["'self'", 'data:', 'blob:']],
+    /*
+     * A picture texted to a line is drawn straight from the API, which
+     * serves it by its unguessable URL with headers that keep it inert.
+     */
+    [
+      'img-src',
+      ["'self'", 'data:', 'blob:', originOf(apiUrl)].filter(isSource),
+    ],
     // `next/font` self-hosts Inter at build time.
     ['font-src', ["'self'"]],
     /*

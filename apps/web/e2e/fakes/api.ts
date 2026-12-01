@@ -43,6 +43,29 @@ export function failure(
 }
 
 /**
+ * A picture as the API's media route serves one: the bytes, with the headers
+ * that route sends for a picture type (`apps/api/src/messaging/media-headers.ts`).
+ * If those change, change these with them.
+ */
+export function picture(
+  contentType: 'image/jpeg' | 'image/png' | 'image/gif' | 'image/webp',
+  bytes: Buffer,
+): Answer {
+  return {
+    status: 200,
+    body: bytes,
+    headers: {
+      'content-type': contentType,
+      'content-disposition': 'inline',
+      'cache-control': 'private, max-age=3600',
+      'x-content-type-options': 'nosniff',
+      'content-security-policy':
+        "default-src 'none'; frame-ancestors 'none'; sandbox",
+    },
+  };
+}
+
+/**
  * The cross-origin headers of the server at `origin`. The API takes the
  * session cookie and lets the page read `Retry-After`; the call controller
  * takes a bearer token, so it allows no credentials and exposes nothing.
@@ -121,7 +144,7 @@ export class FakeApi {
         'content-type': 'application/json',
         ...headers,
       },
-      body: JSON.stringify(body ?? {}),
+      body: Buffer.isBuffer(body) ? body : JSON.stringify(body ?? {}),
     });
   }
 }

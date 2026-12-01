@@ -19,6 +19,7 @@ import { lineName } from '@/lib/line';
 import { formatPhoneNumber } from '@/lib/phone-number';
 import { missingVoicemailNotice } from '@/lib/recording/playback';
 import { cn } from '@/lib/utils';
+import { MessageAttachment } from './MessageAttachment';
 import { RecordingPlayer } from './RecordingPlayer';
 
 interface InteractionCardProps {
@@ -74,9 +75,7 @@ export function InteractionCard({ entry, conversation }: InteractionCardProps) {
           {message.body && <p className="text-sm">{message.body}</p>}
 
           {message.attachments.map((attachment) => (
-            <p key={attachment.id} className="text-xs text-muted-foreground">
-              {attachment.fileName ?? attachment.mimeType}
-            </p>
+            <MessageAttachment key={attachment.id} attachment={attachment} />
           ))}
 
           {message.status === 'FAILED' && (

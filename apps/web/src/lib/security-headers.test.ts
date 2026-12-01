@@ -77,6 +77,15 @@ describe('contentSecurityPolicy', () => {
     );
   });
 
+  test('lets a picture in a text be drawn straight from the API', () => {
+    const policy = contentSecurityPolicy(production);
+
+    expect(directive(policy, 'img-src')).toContain('https://api.example.com');
+    expect(directive(policy, 'img-src')).not.toContain(
+      'https://calls.example.com',
+    );
+  });
+
   test('lets no one frame the app and no one be framed by it', () => {
     const policy = contentSecurityPolicy(production);
 

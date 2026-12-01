@@ -100,8 +100,13 @@ send texts are listed) and who to send to, by name or by full number.
 Messages can be up to 1600 characters. Enter sends, Shift+Enter starts a new
 line.
 
-Received MMS attachments are listed under the message they came with. Sending an
-attachment is not available in the app yet.
+A picture someone texts you (JPEG, PNG, GIF or WebP) shows inside the
+message it came with; select it to open it full size in a new tab. Any other
+file shows as a label with its type and, when known, its size, for example
+"Attachment · PDF · 240 KB"; it cannot be opened from the thread yet. A
+picture whose file cannot be fetched shows its label instead. A received file
+has no name, so its label starts with "Attachment". Sending an attachment is
+not available in the app yet.
 
 ## When you cannot send
 

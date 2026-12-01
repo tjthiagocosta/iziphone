@@ -102,6 +102,9 @@ test('an incoming call can be answered while the dialer is open', async ({
 - **Every answer is checked against its schema.** `ok(Schema, body)` parses
   the body with the `@repo/dto` schema the web app validates the real answer
   with, so a fixture cannot drift from what the API sends.
+- **A picture is answered with bytes.** `picture('image/jpeg', bytes)`
+  answers a media URL with the file and the headers the API's media route
+  sends for a picture; `message-attachments.e2e.ts` shows it in use.
 - **A request nobody answered fails the test.** The fake API answers 501 and
   the test fails at the end with the list. When a view starts asking for
   something new, add the answer to `answerAsSignedInAgent` in `e2e/app.ts` if

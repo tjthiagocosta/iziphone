@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { basename } from 'node:path';
 import type { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import type { PrismaClient } from '@repo/db';
@@ -65,7 +64,6 @@ interface PromotePreparedMediaInput {
 interface InboundMediaAttachment {
   url: string;
   mimeType: string | null;
-  fileName: string | null;
 }
 
 export interface StoredMediaFile {
@@ -333,6 +331,9 @@ export class MessagingMediaService {
    * Records every attachment even when its download fails, so the original
    * provider URL is kept for a later retry. Download failures are logged, not
    * raised: the inbound message is already persisted.
+   *
+   * A received file has no name: the sender's phone does not send one, and
+   * the last segment of the provider's URL is only the provider's id for it.
    */
   async ingestInboundMedia(
     messageId: string,
@@ -377,8 +378,7 @@ export class MessagingMediaService {
           storageUrl: this.messageMediaPublicUrl(mediaId),
           originalUrl: attachment.url,
           mimeType,
-          fileName:
-            attachment.fileName ?? basename(new URL(attachment.url).pathname),
+          fileName: null,
           sizeBytes,
         },
       });

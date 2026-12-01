@@ -66,7 +66,8 @@ mapping and response validation with the `@repo/dto` schemas; `auth.ts`,
 `lib/telephony` holds the pure `TelephonySession` state machine the Twilio
 Device hook drives, `lib/inbox` and `lib/conversation` the merging, paging
 and grouping rules the inbox and the thread are built from, `lib/messaging`
-whether a message can be sent here and what a failure means, and
+whether a message can be sent here, what a failure means and how an
+attachment is shown, and
 `lib/session-guard.ts` the cookie and redirect rules that `proxy.ts`
 enforces. `AuthProvider` loads the user once and redirects signed-out
 visitors; `AdminGuard` keeps non-admins out of `(admin)`. Permissions come

@@ -6,6 +6,7 @@ import {
   type MessagingMediaError,
   MessagingMediaService,
 } from './media.service.js';
+import type { MessagingTransportInboundMedia } from './transport.js';
 
 const CREDENTIALS = {
   accountSid: 'ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
@@ -220,7 +221,6 @@ describe('MessagingMediaService', () => {
       {
         url: 'https://provider.example.com/media/1',
         mimeType: 'image/jpeg',
-        fileName: 'photo.jpg',
       },
     ]);
 
@@ -237,6 +237,21 @@ describe('MessagingMediaService', () => {
     expect(await text(served.content)).toBe('jpeg-bytes');
   });
 
+  test('should store a received file with no name, not the provider id the transport offers', async () => {
+    const received: MessagingTransportInboundMedia = {
+      url: 'https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM1/Media/ME0123456789abcdef0123456789abcdef',
+      mimeType: 'image/jpeg',
+      fileName: 'ME0123456789abcdef0123456789abcdef',
+    };
+
+    await service.ingestInboundMedia('message-1', [received]);
+
+    const mediaRecord = [...messageMediaStore.values()][0];
+    expect(mediaRecord).toEqual(
+      expect.objectContaining({ mimeType: 'image/jpeg', fileName: null }),
+    );
+  });
+
   test('should persist inbound media metadata even when download fails', async () => {
     fetchMock.mockImplementationOnce(
       async () => new Response('nope', { status: 500 }),
@@ -246,7 +261,6 @@ describe('MessagingMediaService', () => {
       {
         url: 'https://provider.example.com/media/1',
         mimeType: 'image/png',
-        fileName: 'photo.png',
       },
     ]);
 
@@ -268,22 +282,18 @@ describe('MessagingMediaService', () => {
       {
         url: 'https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM1/Media/ME1',
         mimeType: 'image/png',
-        fileName: null,
       },
       {
         url: 'https://media.api.twilio.com/ME2',
         mimeType: 'image/png',
-        fileName: null,
       },
       {
         url: 'https://provider.example.com/media/3',
         mimeType: 'image/png',
-        fileName: null,
       },
       {
         url: 'https://api.twilio.com.example.com/media/4',
         mimeType: 'image/png',
-        fileName: null,
       },
     ]);
 
@@ -317,7 +327,6 @@ describe('MessagingMediaService', () => {
       {
         url: 'https://api.twilio.com/2010-04-01/Accounts/AC123/Messages/MM1/Media/ME1',
         mimeType: 'image/png',
-        fileName: null,
       },
     ]);
 
