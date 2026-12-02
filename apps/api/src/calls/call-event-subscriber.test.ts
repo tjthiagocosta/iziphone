@@ -335,8 +335,14 @@ function storeOneCall(db: ReturnType<typeof createHarness>['db']) {
     if (typeof where.status === 'string') return row?.status === where.status;
     return row?.status !== where.status.not;
   };
+  // As Prisma does, a field given as undefined is left as it is.
   const write = (data: object) => {
-    row = { ...row, ...data };
+    row = {
+      ...row,
+      ...Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined),
+      ),
+    };
   };
 
   db.call.findUnique.mockImplementation(async () =>
@@ -515,6 +521,43 @@ describe('CallEventSubscriberService', () => {
         actorId: 'user-1',
       }),
     });
+  });
+
+  test('marks a call answered at the number it was forwarded to in progress, naming no agent', async () => {
+    await harness.emit(CHANNELS.CALL_STARTED, {
+      conversationUuid: 'conv-1',
+      from,
+      to,
+      departmentId: 'dept-1',
+      direction: 'inbound',
+      externalLegUuid: 'forward-leg',
+      timestamp,
+    } satisfies ChannelInput<'call:started'>);
+
+    const upsert = harness.db.call.upsert.mock.calls[0]?.[0];
+    expect(upsert?.create.userId).toBeUndefined();
+    expect(upsert?.update.userId).toBeUndefined();
+    expect(upsert?.update.externalLegUuid).toBe('forward-leg');
+    expect(harness.db.call.updateMany).toHaveBeenCalledWith({
+      where: { id: 'call-1', status: 'ringing' },
+      data: { status: 'in-progress' },
+    });
+    expect(harness.db.callEvent.create).toHaveBeenCalledExactlyOnceWith({
+      data: {
+        callId: 'call-1',
+        timestamp: at,
+        eventType: 'CALL_ANSWERED',
+        actorType: 'PROVIDER',
+        actorId: undefined,
+        description: 'Call answered at the number it was forwarded to',
+        metadata: {
+          direction: 'inbound',
+          agentLegUuid: undefined,
+          externalLegUuid: 'forward-leg',
+        },
+      },
+    });
+    expect(harness.participants()).toEqual([]);
   });
 
   test('closes a call with its final status and keeps known legs', async () => {
@@ -760,6 +803,52 @@ describe('CallEventSubscriberService', () => {
         duration: 95,
         userId: 'user-1',
         agentLegUuid: 'agent-leg',
+      });
+    });
+
+    const answeredWhereForwarded = {
+      conversationUuid: 'conv-1',
+      from,
+      to,
+      departmentId: 'dept-1',
+      direction: 'inbound',
+      externalLegUuid: 'forward-leg',
+      timestamp,
+    } satisfies ChannelInput<'call:started'>;
+    const forwardEnded = {
+      ...callerLegCompleted,
+      duration: 61,
+      externalLegUuid: 'forward-leg',
+    };
+
+    test('a call answered at the number it was forwarded to is in progress', async () => {
+      await expect(
+        stored([[CHANNELS.CALL_STARTED, answeredWhereForwarded]]),
+      ).resolves.toMatchObject({
+        status: 'in-progress',
+        externalLegUuid: 'forward-leg',
+      });
+    });
+
+    test('a call answered at the number it was forwarded to ends with the status Twilio reports', async () => {
+      await expect(
+        stored([
+          [CHANNELS.CALL_STARTED, answeredWhereForwarded],
+          [CHANNELS.CALL_ENDED, forwardEnded],
+        ]),
+      ).resolves.toMatchObject({ status: 'completed', duration: 61 });
+    });
+
+    test('an answer at the number it was forwarded to appended after the end does not reopen the call', async () => {
+      await expect(
+        stored([
+          [CHANNELS.CALL_ENDED, forwardEnded],
+          [CHANNELS.CALL_STARTED, answeredWhereForwarded],
+        ]),
+      ).resolves.toMatchObject({
+        status: 'completed',
+        duration: 61,
+        externalLegUuid: 'forward-leg',
       });
     });
 
@@ -1026,6 +1115,31 @@ describe('CallEventSubscriberService', () => {
         `PLACED user-alex alex-leg ${ringing}`,
         `TRANSFERRED user-jordan jordan-leg ${toJordan}`,
       ]);
+    });
+
+    test('an inbound call answered at the number it was forwarded to keeps the owner it was written under and names nobody', async () => {
+      const call = await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [
+          CHANNELS.CALL_STARTED,
+          {
+            conversationUuid: 'conv-1',
+            from,
+            to,
+            direction: 'inbound',
+            externalLegUuid: 'forward-leg',
+            timestamp: answered,
+          } satisfies ChannelInput<'call:started'>,
+        ],
+        [CHANNELS.CALL_ENDED, ended],
+      ]);
+
+      expect(call).toMatchObject({
+        userId: 'user-alex',
+        externalLegUuid: 'forward-leg',
+        status: 'completed',
+      });
+      expect(harness.participants()).toEqual([]);
     });
 
     test('an inbound call nobody answered names nobody, not even the owner of its line', async () => {

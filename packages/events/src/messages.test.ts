@@ -6,6 +6,7 @@ import {
   CallIncomingEventSchema,
   CallMissedEventSchema,
   CallRecordingReadyEventSchema,
+  CallStartedEventSchema,
   CHANNEL_SCHEMAS,
   MessageActivityNotificationSchema,
 } from './messages.js';
@@ -37,6 +38,31 @@ describe('CallIncomingEventSchema', () => {
       timestamp: '2026-04-21T09:00:00-03:00',
     });
     expect(result.success).toBe(true);
+  });
+});
+
+describe('CallStartedEventSchema', () => {
+  const started = {
+    conversationUuid: 'conv-1',
+    from: '+15555550100',
+    to: '+15555550199',
+    direction: 'inbound',
+    timestamp: '2026-04-21T12:00:00.000Z',
+  };
+
+  test('takes a start nobody in the system answered, for a forwarded call', () => {
+    const parsed = CallStartedEventSchema.parse({
+      ...started,
+      externalLegUuid: 'CA1',
+    });
+    expect(parsed.userId).toBeUndefined();
+    expect(parsed.externalLegUuid).toBe('CA1');
+  });
+
+  test('carries the agent who answered', () => {
+    expect(
+      CallStartedEventSchema.parse({ ...started, userId: 'user-1' }).userId,
+    ).toBe('user-1');
   });
 });
 

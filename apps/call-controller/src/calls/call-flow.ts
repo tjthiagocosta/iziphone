@@ -1806,8 +1806,8 @@ export class CallFlow {
 
       case 'external': {
         const update = await this.changeCall(conversationUuid, (draft) => {
-          const firstAnswer = !draft.answered && draft.direction === 'outbound';
-          if (!draft.answered) {
+          const firstAnswer = !draft.answered;
+          if (firstAnswer) {
             draft.answeredAt = joinedAt;
           }
           draft.answered = true;
@@ -1815,14 +1815,30 @@ export class CallFlow {
           return { result: firstAnswer };
         });
         const state = update?.after;
-        // An outbound call's state names the agent who placed it from the
-        // moment it is created, and a transfer, which needs the call answered
-        // first, only ever names another; a start naming nobody could not be
-        // stored against a user.
-        const agentUserId = state?.activeAgentUserId ?? state?.targetUserId;
         if (!update?.result || !state) {
           return;
         }
+
+        // An inbound call has an outside leg only when routing forwarded it,
+        // and nobody in the system is on it: the number it was forwarded to
+        // answered, so the start names no agent.
+        if (state.direction === 'inbound') {
+          await events.callStarted({
+            conversationUuid,
+            from: state.from,
+            to: state.to,
+            departmentId: state.departmentId,
+            direction: 'inbound',
+            externalLegUuid: legUuid,
+          });
+          return;
+        }
+
+        // An outbound call's state names the agent who placed it from the
+        // moment it is created, and a transfer, which needs the call answered
+        // first, only ever names another; a start naming nobody would read as
+        // an answer by an outside number.
+        const agentUserId = state.activeAgentUserId ?? state.targetUserId;
         if (!agentUserId) {
           this.deps.log.warn(
             { conversationUuid },

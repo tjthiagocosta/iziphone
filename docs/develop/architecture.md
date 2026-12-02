@@ -91,7 +91,7 @@ Channel names live in `packages/events`:
 | Channel | Sent by | Meaning |
 |---|---|---|
 | `call:incoming` | call-controller | Inbound call received |
-| `call:started` | call-controller | Call answered / conference joined |
+| `call:started` | call-controller | Call answered: by the agent it names, or, for an inbound call forwarded to an outside number, by that number, and then it names no agent. The call becomes `in-progress`; an answer at the forwarded number leaves the call's `userId` as it was and adds no participant |
 | `call:ended` | call-controller | Call finished. Its duration is talk time from the first answer, on the controller's clock; 0 when nobody answered |
 | `call:missed` | call-controller | Nobody answered: the caller was sent to voicemail, or hung up while it rang. Stays missed whatever `call:ended` says |
 | `call:transferred` | call-controller | Transfer completed. The teammate is added to the call's participants; the call's `userId` stays as it was ([0026](../decisions/0026-a-call-names-every-agent-who-handled-it.md)) |

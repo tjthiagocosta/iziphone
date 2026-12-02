@@ -408,6 +408,57 @@ describe('CallFlow', () => {
       ]);
     });
 
+    test('a forwarded call starts when the outside number answers, naming no agent, and only once', async () => {
+      const clock = holdTheClock();
+      const { flow, events, telephony } = buildFlow({
+        routing: {
+          ...department,
+          settings: {
+            ...settings,
+            is24Hours: false,
+            closedHoursRoutingType: 'EXTERNAL_NUMBER',
+            closedHoursExternalNumber: '+15555550199',
+          },
+        },
+      });
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+      await settle();
+      // Rung for 8 seconds before the number answered: not talk time.
+      clock(8);
+      const answeredAt = new Date().toISOString();
+
+      const join = {
+        conversationUuid: 'CAcall1',
+        conferenceSid: 'CFconference1',
+        event: 'participant-join',
+        legUuid: 'CAleg1',
+        participantLabel: 'external|%2B15555550199|nonce',
+      };
+      await flow.handleConferenceEvent(join);
+      clock(3);
+      // Twilio reports the join again.
+      await flow.handleConferenceEvent(join);
+
+      expect(events.callStarted).toHaveBeenCalledExactlyOnceWith({
+        conversationUuid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+        departmentId: 'dept-1',
+        direction: 'inbound',
+        externalLegUuid: 'CAleg1',
+      });
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        answered: true,
+        answeredAt,
+        externalLegUuid: 'CAleg1',
+      });
+      expect(events.callMissed).not.toHaveBeenCalled();
+    });
+
     test('sends the caller to voicemail when the forward cannot be dialed', async () => {
       const { flow, twilio, events } = buildFlow({
         routing: {
@@ -2818,6 +2869,45 @@ describe('CallFlow', () => {
       expect(twilio.hangups()).toEqual(['CAagent1']);
       expect(events.callEnded).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'completed', duration: 30 }),
+      );
+    });
+
+    test('reports the start only once, however often the number is reported joining', async () => {
+      const { flow, events } = await answeredOutboundCall();
+
+      await flow.handleConferenceEvent({
+        conversationUuid: 'CAagent1',
+        event: 'participant-join',
+        legUuid: 'CAleg1',
+        participantLabel: 'external|%2B15555550199|nonce',
+      });
+
+      expect(events.callStarted).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ direction: 'outbound', userId: 'user-1' }),
+      );
+    });
+
+    test('does not report a start naming nobody when no agent is on the call, and says so', async () => {
+      const { flow, events, telephony, log } = buildFlow();
+      await dialOut(flow);
+      await settle();
+      await telephony.updateCallState('CAagent1', (draft) => {
+        draft.activeAgentUserId = undefined;
+        draft.targetUserId = undefined;
+        return { result: undefined };
+      });
+
+      await flow.handleConferenceEvent({
+        conversationUuid: 'CAagent1',
+        event: 'participant-join',
+        legUuid: 'CAleg1',
+        participantLabel: 'external|%2B15555550199|nonce',
+      });
+
+      expect(events.callStarted).not.toHaveBeenCalled();
+      expect(log.warn).toHaveBeenCalledWith(
+        { conversationUuid: 'CAagent1' },
+        expect.stringContaining('no agent on it'),
       );
     });
 

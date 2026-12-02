@@ -34,7 +34,11 @@ export const CallStartedEventSchema = z.object({
   conversationUuid: z.string(),
   from: z.string(),
   to: z.string(),
-  userId: z.string(),
+  /**
+   * The agent on the call. Absent when nobody in the system answered: an
+   * inbound call picked up at the outside number it was forwarded to.
+   */
+  userId: z.string().optional(),
   departmentId: z.string().optional(),
   direction: CallDirectionSchema,
   agentLegUuid: z.string().optional(),

@@ -294,6 +294,11 @@ export class CallEventSubscriberService {
     }
   }
 
+  /**
+   * The call was answered. A start that names no agent is an inbound call
+   * picked up at the outside number it was forwarded to: the call keeps the
+   * owner it was written under, and nobody joins it as a participant.
+   */
   private async onCallStarted(
     store: CallStore,
     event: CallStartedEvent,
@@ -330,9 +335,16 @@ export class CallEventSubscriberService {
       callId: call.id,
       at,
       eventType: 'CALL_ANSWERED',
-      actorType: 'AGENT',
-      actorId: event.userId,
-      description: 'Call answered by agent',
+      ...(event.userId
+        ? {
+            actorType: 'AGENT',
+            actorId: event.userId,
+            description: 'Call answered by agent',
+          }
+        : {
+            actorType: 'PROVIDER',
+            description: 'Call answered at the number it was forwarded to',
+          }),
       metadata: {
         direction: event.direction,
         agentLegUuid: event.agentLegUuid,
@@ -342,7 +354,7 @@ export class CallEventSubscriberService {
 
     // An outbound call starts when the number dialled answers; the agent on
     // it joined when they placed it.
-    if (event.direction === 'inbound') {
+    if (event.direction === 'inbound' && event.userId) {
       await this.addParticipant(store, {
         callId: call.id,
         userId: event.userId,
