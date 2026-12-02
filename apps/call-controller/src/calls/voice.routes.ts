@@ -21,7 +21,7 @@ import {
 } from '@repo/dto';
 import { verifyJWT } from '@repo/events';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { planHangup, REFUSAL_MESSAGES } from './call-control.js';
+import { REFUSAL_MESSAGES } from './call-control.js';
 import type { CallFlow } from './call-flow.js';
 import { OUTBOUND_GRANT_REFUSAL_MESSAGES } from './outbound-grant.js';
 import type { TelephonyService } from './telephony.service.js';
@@ -65,7 +65,6 @@ export interface VoiceRouteOptions {
     | 'ensureUser'
     | 'generateClientJwt'
     | 'getLegMetadata'
-    | 'getCallState'
     | 'safeHangup'
   >;
   flow: Pick<
@@ -74,8 +73,7 @@ export interface VoiceRouteOptions {
     | 'holdCall'
     | 'transferCall'
     | 'cancelTransfer'
-    | 'declineOfferedCall'
-    | 'endCall'
+    | 'hangUp'
   >;
   availability: AvailabilityLookup;
 }
@@ -199,61 +197,36 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         return reply.status(404).send({ error: 'Call leg not found' });
       }
 
-      const state = await telephony.getCallState(metadata.conversationUuid);
+      // Whoever has a leg on the call may name another leg of it; what
+      // their hangup is about is still their own, which the flow finds.
       const ownsLeg =
         metadata.participantType === 'agent' &&
         metadata.participantId === user.id;
-      const isActiveAgent = state?.activeAgentUserId === user.id;
+      const outcome = await flow.hangUp(
+        metadata.conversationUuid,
+        user.id,
+        ownsLeg ? legUuid : undefined,
+      );
 
-      if (!ownsLeg && !isActiveAgent) {
+      if (outcome === 'not-on-call' || (outcome === 'call-gone' && !ownsLeg)) {
         return reply.status(403).send({ error: 'Forbidden' });
       }
 
-      if (!state) {
+      if (outcome === 'call-gone') {
+        // Their leg outlived its call: nothing else is left to decide.
         await telephony.safeHangup(legUuid);
         return { success: true, legUuid } satisfies VoiceHangupResponse;
       }
 
-      // Not every hangup ends the call: while a transfer rings, the other
-      // party stays on the line whoever of the two agents leaves.
-      const plan = planHangup(state, { userId: user.id, legUuid });
-      if (plan !== 'end-call') {
-        // The active agent may name a leg that is not theirs; what they
-        // release is still their own.
-        const ownLegUuid = ownsLeg ? legUuid : state.agentLegUuid;
-        if (plan === 'decline-transfer') {
-          await flow.declineOfferedCall(state.conversationUuid, user.id);
-        } else if (ownLegUuid) {
-          await telephony.safeHangup(ownLegUuid);
-        }
-
-        request.log.info(
-          { userId: user.id, legUuid, plan },
-          'Released a leg without ending the call',
-        );
-
-        return {
-          success: true,
-          legUuid,
-          conversationUuid: state.conversationUuid,
-        } satisfies VoiceHangupResponse;
-      }
-
-      const ending = await flow.endCall(state.conversationUuid, user.id);
-
       request.log.info(
-        {
-          userId: user.id,
-          legUuid,
-          conversationUuid: ending?.conversationUuid,
-        },
+        { userId: user.id, legUuid, outcome },
         'Accepted hangup request',
       );
 
       return {
         success: true,
         legUuid,
-        conversationUuid: ending?.conversationUuid,
+        conversationUuid: metadata.conversationUuid,
       } satisfies VoiceHangupResponse;
     },
   );

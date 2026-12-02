@@ -99,6 +99,9 @@ controls:
 | Keypad | Sends touch tones, for phone menus |
 | End call | Hangs up |
 
+End call ends the call for the other party too: you are the only one talking
+to them. Around a [transfer](#transferring) it takes only you off the call.
+
 Adding a participant is not available yet.
 
 Hold is confirmed by the server before the bar changes, so a hold that does not
@@ -116,6 +119,12 @@ Pick one and the call goes on hold while they are rung; your bar says
 "Transferring to {name}..." and offers **Cancel**, which takes the call back.
 You count as on a call until your side of it has hung up, so no other call
 reaches you in the moment the teammate takes over.
+
+You can also end the call on your side while the teammate is still being rung.
+Only you leave: the other party stays on hold and your teammate keeps ringing.
+If the teammate then does not take it, a caller reaches voicemail, and a number
+you had dialed is hung up, because nobody is left to give the call back to.
+Once the teammate has answered, the call is theirs, and nothing you do ends it.
 
 The teammate sees an ordinary incoming call marked "Transferred by" you. If it
 does not land — they decline, do not answer, or cannot be reached — the bar

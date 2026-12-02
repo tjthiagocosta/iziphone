@@ -2351,6 +2351,212 @@ describe('CallFlow', () => {
     });
   });
 
+  describe('hanging up', () => {
+    const teammateJoins = {
+      conversationUuid: 'CAcall1',
+      event: 'participant-join',
+      legUuid: 'CAleg2',
+      participantLabel: 'agent|user-2|nonce',
+    } as const;
+
+    /** The call user-1 handed to user-2, who answered; CAleg1 is not reported gone yet. */
+    async function handedOverCall() {
+      const context = await transferringCall();
+      await context.flow.handleConferenceEvent(teammateJoins);
+      return context;
+    }
+
+    test('ends the call for the agent talking on it, by the call alone or by their leg', async () => {
+      for (const legUuid of [undefined, 'CAleg1']) {
+        const { flow, twilio, telephony } = await answeredCall();
+
+        await expect(flow.hangUp('CAcall1', 'user-1', legUuid)).resolves.toBe(
+          'end-call',
+        );
+
+        expect(twilio.hangups().sort()).toEqual(['CAcall1', 'CAleg1']);
+        await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+          ending: true,
+          endingRequestedBy: 'user-1',
+        });
+      }
+    });
+
+    test('changes nothing for a user with no leg on the call, whatever they can see of it', async () => {
+      const { flow, twilio, telephony, log } = await answeredCall();
+
+      await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+        'not-on-call',
+      );
+
+      expect(twilio.hangups()).toEqual([]);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        ending: false,
+        agentLegUuid: 'CAleg1',
+      });
+      expect(log.warn).toHaveBeenCalledWith(
+        { conversationUuid: 'CAcall1', userId: 'user-2' },
+        'Ignored a hangup from a user with no leg on the call',
+      );
+    });
+
+    test('an agent the call is still ringing only turns it down: the caller and everybody else keep ringing', async () => {
+      const { flow, twilio, telephony } = buildFlow();
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+
+      await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+        'decline-offer',
+      );
+
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        ending: false,
+        callerLegUuid: 'CAcall1',
+        pendingAgentLegUuids: expect.arrayContaining(['CAleg1']),
+      });
+    });
+
+    describe('around a transfer', () => {
+      test('the agent handing the call over leaves alone: the other party waits and the teammate keeps ringing', async () => {
+        const { flow, twilio, telephony } = await transferringCall();
+
+        await expect(flow.hangUp('CAcall1', 'user-1')).resolves.toBe(
+          'release-leg',
+        );
+
+        expect(twilio.hangups()).toEqual(['CAleg1']);
+        await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+          ending: false,
+          callerLegUuid: 'CAcall1',
+          pendingTransferToUserId: 'user-2',
+          pendingAgentLegUuids: ['CAleg2'],
+        });
+      });
+
+      test('the teammate it is ringing turns it down, and the agent still has the call', async () => {
+        const { flow, twilio, telephony } = await transferringCall();
+
+        await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+          'decline-offer',
+        );
+
+        expect(twilio.hangups()).toEqual(['CAleg2']);
+        const state = await telephony.getCallState('CAcall1');
+        expect(state).toMatchObject({
+          ending: false,
+          callerLegUuid: 'CAcall1',
+          agentLegUuid: 'CAleg1',
+          activeAgentUserId: 'user-1',
+        });
+        expect(state?.pendingTransferToUserId).toBeUndefined();
+      });
+
+      test('the agent who handed the call over cannot end it for the teammate and the other party', async () => {
+        const { flow, twilio, telephony } = await handedOverCall();
+        const hungUpByTheHandover = twilio.hangups();
+        expect(hungUpByTheHandover).toEqual(['CAleg1']);
+
+        // Their leg is released, not yet reported gone: what they hang up is it.
+        await expect(flow.hangUp('CAcall1', 'user-1')).resolves.toBe(
+          'release-leg',
+        );
+        expect(twilio.hangups()).toEqual(['CAleg1', 'CAleg1']);
+
+        // Once it is gone they have no leg on the call, though they still
+        // see it in their history.
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAleg1',
+          status: 'completed',
+        });
+        await expect(flow.hangUp('CAcall1', 'user-1')).resolves.toBe(
+          'not-on-call',
+        );
+
+        expect(twilio.hangups()).toEqual(['CAleg1', 'CAleg1']);
+        await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+          ending: false,
+          callerLegUuid: 'CAcall1',
+          agentLegUuid: 'CAleg2',
+          activeAgentUserId: 'user-2',
+        });
+      });
+
+      test('the teammate who took the call ends it', async () => {
+        const { flow, twilio } = await handedOverCall();
+
+        await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+          'end-call',
+        );
+
+        expect(twilio.hangups()).toEqual(
+          expect.arrayContaining(['CAcall1', 'CAleg2']),
+        );
+      });
+    });
+
+    test('the agent who dialed out ends the call before the number answers', async () => {
+      const { flow, twilio, telephony } = buildFlow();
+      await dialOut(flow);
+      await settle();
+
+      await expect(flow.hangUp('CAagent1', 'user-1')).resolves.toBe('end-call');
+
+      expect(twilio.hangups()).toContain('CAagent1');
+      await expect(telephony.getCallState('CAagent1')).resolves.toMatchObject({
+        ending: true,
+      });
+    });
+
+    test('the next member of a fixed order is rung when the one ringing hangs up', async () => {
+      const { flow, twilio, telephony } = buildFlow({
+        routing: {
+          ...department,
+          settings: { ...settings, openHoursRoutingType: 'FIXED_ORDER' },
+        },
+      });
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+
+      await expect(flow.hangUp('CAcall1', 'user-1')).resolves.toBe(
+        'decline-offer',
+      );
+      // user-2 has not been dialed yet, so they have no leg to hang up.
+      await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+        'not-on-call',
+      );
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg1',
+        status: 'completed',
+      });
+
+      expect(twilio.hangups()).toEqual(['CAleg1']);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        ending: false,
+        callerLegUuid: 'CAcall1',
+        agentLegs: { CAleg2: 'user-2' },
+      });
+    });
+
+    test('says so when the call is already gone', async () => {
+      const { flow, twilio } = buildFlow();
+
+      await expect(flow.hangUp('CAcall9', 'user-1', 'CAleg9')).resolves.toBe(
+        'call-gone',
+      );
+
+      expect(twilio.hangups()).toEqual([]);
+    });
+  });
+
   describe('outbound calls', () => {
     describe('the grant', () => {
       test('is issued to a member for a department line, and is the only thing the softphone gets', async () => {
@@ -3257,7 +3463,6 @@ describe('CallFlow', () => {
           online.add('user-2');
           twilio.whileCreating(async () => {
             twilio.whileCreating(async () => undefined);
-            // The API's end-call command, as an admin would send it.
             await flow.endCall('CAcall1', 'user-9');
           });
 

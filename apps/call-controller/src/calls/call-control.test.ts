@@ -1,6 +1,7 @@
 import { CallControlRefusalSchema } from '@repo/dto';
 import { describe, expect, test } from 'vitest';
 import {
+  ownLegOf,
   planHangup,
   planTransferFailure,
   REFUSAL_MESSAGES,
@@ -254,7 +255,7 @@ describe('planHangup', () => {
         userId: 'user-2',
         legUuid: 'CAleg2',
       }),
-    ).toBe('decline-transfer');
+    ).toBe('decline-offer');
   });
 
   test('releases only the leg of an agent who already handed the call over', () => {
@@ -270,10 +271,78 @@ describe('planHangup', () => {
     );
   });
 
+  test('is a decline when an agent the call is ringing hangs up before anybody answered', () => {
+    const state = connectedCall({
+      agentLegUuid: undefined,
+      activeAgentUserId: undefined,
+      agentLegs: { CAagent1: 'user-1', CAleg2: 'user-2' },
+      pendingAgentLegUuids: ['CAagent1', 'CAleg2'],
+      answered: false,
+    });
+
+    expect(planHangup(state, request)).toBe('decline-offer');
+  });
+
+  test('is a decline, not the end of the message, when a ring that lost to voicemail hangs up', () => {
+    const state = connectedCall({
+      agentLegUuid: undefined,
+      activeAgentUserId: undefined,
+      pendingAgentLegUuids: ['CAagent1'],
+      answered: false,
+      voicemail: true,
+    });
+
+    expect(planHangup(state, request)).toBe('decline-offer');
+  });
+
   test('keeps ending a call that is already ending', () => {
     expect(
       planHangup(connectedCall({ ...transferring, ending: true }), request),
     ).toBe('end-call');
+  });
+});
+
+describe('ownLegOf', () => {
+  test('is the leg the agent is talking on', () => {
+    const state = connectedCall({
+      agentLegs: { CAlost: 'user-1', CAagent1: 'user-1' },
+    });
+
+    expect(ownLegOf(state, 'user-1')).toBe('CAagent1');
+  });
+
+  test('is a ring of theirs, or the leg they handed the call over from', () => {
+    const state = connectedCall(transferring);
+    const handedOver = connectedCall({
+      agentLegUuid: 'CAleg2',
+      activeAgentUserId: 'user-2',
+      agentLegs: { CAagent1: 'user-1', CAleg2: 'user-2' },
+    });
+
+    expect(ownLegOf(state, 'user-2')).toBe('CAleg2');
+    expect(ownLegOf(handedOver, 'user-1')).toBe('CAagent1');
+  });
+
+  test('is the leg that joined the call rather than a ring of theirs that lost', () => {
+    const state = connectedCall({
+      agentLegUuid: 'CAleg2',
+      activeAgentUserId: 'user-2',
+      agentLegs: { CAlost: 'user-1', CAagent1: 'user-1', CAleg2: 'user-2' },
+      pendingAgentLegUuids: ['CAlost'],
+    });
+
+    expect(ownLegOf(state, 'user-1')).toBe('CAagent1');
+  });
+
+  test('is nothing for a user with no leg on the call', () => {
+    expect(ownLegOf(connectedCall(), 'user-9')).toBeUndefined();
+    // Named as the agent talking, but their leg is gone.
+    expect(
+      ownLegOf(
+        connectedCall({ agentLegUuid: undefined, agentLegs: {} }),
+        'user-1',
+      ),
+    ).toBeUndefined();
   });
 });
 

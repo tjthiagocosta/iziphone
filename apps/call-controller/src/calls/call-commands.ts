@@ -4,15 +4,16 @@ import type { Redis } from 'ioredis';
 import type { CallFlow } from './call-flow.js';
 
 /*
- * The API asks this service to hang up a live call over Redis. The command is
- * validated by @repo/events before it gets here, and ends the call through
- * the flow like any other change to it, so that whoever the call stops
- * occupying is let go. Hold and transfer do not come this way: the softphone
- * asks for them on the voice routes, where the request is checked against
- * the call and answered with what happened.
+ * The API asks this service to hang up for a user over Redis. The command is
+ * validated by @repo/events before it gets here, and names a call and who is
+ * asking, which the API checked only as far as "they can see this call". The
+ * flow decides what it means from where that user stands on the live call,
+ * exactly as it does for a softphone: nothing at all for somebody with no leg
+ * on it. Hold and transfer do not come this way: the softphone asks for them
+ * on the voice routes, where the request is answered with what happened.
  */
 
-export type CallCommandTarget = Pick<CallFlow, 'endCall'>;
+export type CallCommandTarget = Pick<CallFlow, 'hangUp'>;
 
 export interface CallCommandSubscriber {
   close(): Promise<void>;
@@ -28,7 +29,7 @@ export async function startCallCommandSubscriber(deps: {
 
   await createChannelSubscriber(connection, deps.log)
     .on(CHANNELS.CALL_HANGUP, (command) =>
-      deps.flow.endCall(command.conversationUuid, command.initiatedBy),
+      deps.flow.hangUp(command.conversationUuid, command.initiatedBy),
     )
     .start();
 

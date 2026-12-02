@@ -147,16 +147,44 @@ export function refuseTransferCancel(
 }
 
 /**
- * What a hangup request from someone allowed to make it means. Normally it
- * ends the call for everyone. Around a transfer it must not:
+ * The leg a hangup that names only the call is about: the one the user is
+ * talking on, else one the call still tracks for them, which is a ring of
+ * theirs or the leg of an agent who handed the call over and has not dropped
+ * yet. Undefined for a user with no leg on the call: being able to see a call
+ * is no claim to it.
+ */
+export function ownLegOf(state: CallState, userId: string): string | undefined {
+  if (state.agentLegUuid && state.activeAgentUserId === userId) {
+    return state.agentLegUuid;
+  }
+
+  // A leg that joined before a ring: after an answer, a ring still listed
+  // is one that lost and is already being hung up.
+  const ownLegUuids = Object.keys(state.agentLegs).filter(
+    (legUuid) => state.agentLegs[legUuid] === userId,
+  );
+  return (
+    ownLegUuids.find(
+      (legUuid) => !state.pendingAgentLegUuids.includes(legUuid),
+    ) ?? ownLegUuids[0]
+  );
+}
+
+/**
+ * What a hangup request from an agent with a leg on the call means. It ends
+ * the call only for the agent talking to the other party, who would otherwise
+ * be left on a line with nobody. Anyone else takes only themselves off, and
+ * whoever is on the call stays connected:
  *
- * - while one rings, the agent handing the call over may leave and the
+ * - while a transfer rings, the agent handing the call over may leave and the
  *   teammate may turn it down, and the other party stays on the line;
  * - once it is answered, the agent who handed it over has a leg that is no
  *   longer the call's, and a hangup they sent a moment too late releases
- *   that leg instead of ending the call for the teammate.
+ *   that leg instead of ending the call for the teammate;
+ * - before anybody answered, an agent the call is ringing can only turn it
+ *   down, as a decline does: the caller goes on ringing everybody else.
  */
-export type HangupPlan = 'end-call' | 'release-leg' | 'decline-transfer';
+export type HangupPlan = 'end-call' | 'release-leg' | 'decline-offer';
 
 export function planHangup(
   state: CallState,
@@ -171,14 +199,17 @@ export function planHangup(
       state.pendingTransferToUserId === request.userId &&
       state.agentLegUuid !== request.legUuid;
 
-    return isRingingTarget ? 'decline-transfer' : 'release-leg';
+    return isRingingTarget ? 'decline-offer' : 'release-leg';
   }
 
   const isTalking =
     state.agentLegUuid === request.legUuid ||
     state.activeAgentUserId === request.userId;
+  if (isTalking) {
+    return 'end-call';
+  }
 
-  return state.answered && !isTalking ? 'release-leg' : 'end-call';
+  return state.answered ? 'release-leg' : 'decline-offer';
 }
 
 /**

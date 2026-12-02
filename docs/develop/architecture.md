@@ -100,7 +100,7 @@ Channel names live in `packages/events`:
 | `call:recording-ready` | call-controller | Recording available |
 | `call:transcription-ready` | call-controller | Transcript available |
 | `call:conversation-migrated` | call-controller | Call SID changed mid-call |
-| `call:hangup` | api | Command sent to the call controller |
+| `call:hangup` | api | A user asks to hang up a call they can see. The controller acts on it only for a user with a leg on the live call, as it does for their softphone: the agent talking ends the call, anyone else takes only themselves off |
 | `message:activity` | api | Notification relayed to the browsers |
 
 **A notification is neither an event nor a command.** `message:activity` is the

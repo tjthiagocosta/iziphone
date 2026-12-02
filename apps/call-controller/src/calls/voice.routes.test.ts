@@ -6,28 +6,13 @@ import {
   createControllerRouteApp,
   testControllerConfig,
 } from '../test/route-test-helpers.js';
-import type { CallControlResult, OutboundGrantResult } from './call-flow.js';
-import type { CallState, LegMetadata } from './call-state.js';
+import type {
+  CallControlResult,
+  HangupOutcome,
+  OutboundGrantResult,
+} from './call-flow.js';
+import type { LegMetadata } from './call-state.js';
 import { voiceRoutes } from './voice.routes.js';
-
-const activeCall: CallState = {
-  version: 3,
-  conversationUuid: 'CAcall1',
-  conversationName: 'call-CAcall1',
-  direction: 'inbound',
-  routingType: 'USER',
-  from: '+15555550101',
-  to: '+15555550102',
-  callerLegUuid: 'CAcall1',
-  agentLegUuid: 'CAleg1',
-  activeAgentUserId: 'user-1',
-  agentLegs: { CAleg1: 'user-1' },
-  pendingAgentLegUuids: [],
-  answered: true,
-  voicemail: false,
-  ending: false,
-  createdAt: '2026-09-08T12:00:00.000Z',
-};
 
 function buildTelephony() {
   return {
@@ -35,7 +20,6 @@ function buildTelephony() {
     ensureUser: vi.fn(async () => undefined),
     generateClientJwt: vi.fn(() => 'client-jwt'),
     getLegMetadata: vi.fn<() => Promise<LegMetadata | null>>(async () => null),
-    getCallState: vi.fn<() => Promise<CallState | null>>(async () => null),
     safeHangup: vi.fn(async () => undefined),
   };
 }
@@ -61,8 +45,7 @@ function buildFlow() {
       ok: true,
       conversationUuid: 'CAcall1',
     })),
-    declineOfferedCall: vi.fn(async () => undefined),
-    endCall: vi.fn<() => Promise<CallState | null>>(async () => null),
+    hangUp: vi.fn<() => Promise<HangupOutcome>>(async () => 'end-call'),
   };
 }
 
@@ -299,86 +282,30 @@ describe('voiceRoutes', () => {
         url: `/api/voice/calls/${legUuid}/hangup`,
         headers: { authorization },
       });
+    const ownLeg: LegMetadata = {
+      conversationUuid: 'CAcall1',
+      participantType: 'agent',
+      participantId: 'user-1',
+    };
+    const callerLeg: LegMetadata = {
+      conversationUuid: 'CAcall1',
+      participantType: 'caller',
+      participantId: '+15555550101',
+    };
 
     test('answers 404 for a leg it does not know', async () => {
       const response = await hangup('CAunknown');
 
       expect(response.statusCode).toBe(404);
       expect(response.json()).toEqual({ error: 'Call leg not found' });
+      expect(flow.hangUp).not.toHaveBeenCalled();
     });
 
-    test('refuses a leg that belongs to somebody else', async () => {
-      telephony.getLegMetadata.mockResolvedValue({
-        conversationUuid: 'CAcall1',
-        participantType: 'agent',
-        participantId: 'user-2',
-      });
-      telephony.getCallState.mockResolvedValue({
-        ...activeCall,
-        activeAgentUserId: 'user-3',
-      });
-
-      const response = await hangup('CAleg2');
-
-      expect(response.statusCode).toBe(403);
-      expect(response.json()).toEqual({ error: 'Forbidden' });
-    });
-
-    test('hangs a leg up directly when its call is already gone', async () => {
-      telephony.getLegMetadata.mockResolvedValue({
-        conversationUuid: 'CAcall1',
-        participantType: 'agent',
-        participantId: 'user-1',
-      });
-
-      const response = await hangup('CAleg1');
-
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ success: true, legUuid: 'CAleg1' });
-      expect(telephony.safeHangup).toHaveBeenCalledWith('CAleg1');
-    });
-
-    test('lets the active agent end the whole call, even from the caller leg', async () => {
-      telephony.getLegMetadata.mockResolvedValue({
-        conversationUuid: 'CAcall1',
-        participantType: 'caller',
-        participantId: '+15555550101',
-      });
-      telephony.getCallState.mockResolvedValue(activeCall);
-      flow.endCall.mockResolvedValue({
-        ...activeCall,
-        ending: true,
-      });
-
-      const response = await hangup('CAcall1');
-
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({
-        success: true,
-        legUuid: 'CAcall1',
-        conversationUuid: 'CAcall1',
-      });
-      expect(flow.endCall).toHaveBeenCalledWith('CAcall1', 'user-1');
-      expect(telephony.safeHangup).not.toHaveBeenCalled();
-    });
-
-    describe('around a transfer', () => {
-      const transferring: CallState = {
-        ...activeCall,
-        agentLegs: { CAleg1: 'user-1', CAleg2: 'user-2' },
-        pendingAgentLegUuids: ['CAleg2'],
-        pendingTransferToUserId: 'user-2',
-        transferInitiatedBy: 'user-1',
-        transferOriginLegUuid: 'CAleg1',
-      };
-
-      test('releases only the agent who leaves while their transfer rings', async () => {
-        telephony.getLegMetadata.mockResolvedValue({
-          conversationUuid: 'CAcall1',
-          participantType: 'agent',
-          participantId: 'user-1',
-        });
-        telephony.getCallState.mockResolvedValue(transferring);
+    test.each(['end-call', 'release-leg', 'decline-offer'] as const)(
+      'asks the flow to hang up for the user on their own leg (%s)',
+      async (outcome) => {
+        telephony.getLegMetadata.mockResolvedValue(ownLeg);
+        flow.hangUp.mockResolvedValue(outcome);
 
         const response = await hangup('CAleg1');
 
@@ -388,57 +315,68 @@ describe('voiceRoutes', () => {
           legUuid: 'CAleg1',
           conversationUuid: 'CAcall1',
         });
-        expect(telephony.safeHangup).toHaveBeenCalledWith('CAleg1');
-        expect(flow.endCall).not.toHaveBeenCalled();
-        expect(flow.declineOfferedCall).not.toHaveBeenCalled();
-      });
-
-      test('is a decline when the teammate hangs up the leg that is ringing them', async () => {
-        const token = await signJWT(
-          { sub: 'user-2', email: 'teammate@example.com', role: 'AGENT' },
-          testControllerConfig.authSecret,
-        );
-        telephony.getLegMetadata.mockResolvedValue({
-          conversationUuid: 'CAcall1',
-          participantType: 'agent',
-          participantId: 'user-2',
-        });
-        telephony.getCallState.mockResolvedValue(transferring);
-
-        const response = await app.inject({
-          method: 'POST',
-          url: '/api/voice/calls/CAleg2/hangup',
-          headers: { authorization: `Bearer ${token}` },
-        });
-
-        expect(response.statusCode).toBe(200);
-        expect(flow.declineOfferedCall).toHaveBeenCalledWith(
+        expect(flow.hangUp).toHaveBeenCalledExactlyOnceWith(
           'CAcall1',
-          'user-2',
+          'user-1',
+          'CAleg1',
         );
-        expect(flow.endCall).not.toHaveBeenCalled();
+        // What is hung up is the flow's to decide, never the route's.
         expect(telephony.safeHangup).not.toHaveBeenCalled();
+      },
+    );
+
+    test('names no leg to the flow when the leg asked by is not the user’s own', async () => {
+      telephony.getLegMetadata.mockResolvedValue(callerLeg);
+      flow.hangUp.mockResolvedValue('end-call');
+
+      const response = await hangup('CAcall1');
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        success: true,
+        legUuid: 'CAcall1',
+        conversationUuid: 'CAcall1',
       });
+      expect(flow.hangUp).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+        undefined,
+      );
+    });
 
-      test('a late hangup from the agent who handed the call over does not end it for the teammate', async () => {
-        telephony.getLegMetadata.mockResolvedValue({
-          conversationUuid: 'CAcall1',
-          participantType: 'agent',
-          participantId: 'user-1',
-        });
-        telephony.getCallState.mockResolvedValue({
-          ...activeCall,
-          agentLegUuid: 'CAleg2',
-          activeAgentUserId: 'user-2',
-          agentLegs: { CAleg2: 'user-2' },
-        });
-
-        const response = await hangup('CAleg1');
-
-        expect(response.statusCode).toBe(200);
-        expect(telephony.safeHangup).toHaveBeenCalledWith('CAleg1');
-        expect(flow.endCall).not.toHaveBeenCalled();
+    test('refuses a user with no leg on the call', async () => {
+      telephony.getLegMetadata.mockResolvedValue({
+        ...ownLeg,
+        participantId: 'user-2',
       });
+      flow.hangUp.mockResolvedValue('not-on-call');
+
+      const response = await hangup('CAleg2');
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual({ error: 'Forbidden' });
+      expect(telephony.safeHangup).not.toHaveBeenCalled();
+    });
+
+    test('hangs a leg up directly when its call is already gone', async () => {
+      telephony.getLegMetadata.mockResolvedValue(ownLeg);
+      flow.hangUp.mockResolvedValue('call-gone');
+
+      const response = await hangup('CAleg1');
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ success: true, legUuid: 'CAleg1' });
+      expect(telephony.safeHangup).toHaveBeenCalledExactlyOnceWith('CAleg1');
+    });
+
+    test('refuses a leg of somebody else whose call is already gone', async () => {
+      telephony.getLegMetadata.mockResolvedValue(callerLeg);
+      flow.hangUp.mockResolvedValue('call-gone');
+
+      const response = await hangup('CAcall1');
+
+      expect(response.statusCode).toBe(403);
+      expect(telephony.safeHangup).not.toHaveBeenCalled();
     });
   });
 

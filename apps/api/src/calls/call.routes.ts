@@ -42,6 +42,10 @@ export const callRoutes: FastifyPluginAsync = async (fastify) => {
       const visible = await visibleCall(request, reply);
       if (!visible) return;
 
+      // Seeing a call is not being on it, and only the call controller knows
+      // who is on the live call. The command says who asks; the controller
+      // hangs up for them from where they stand on it, and does nothing for
+      // somebody with no leg on it.
       fastify.log.info(
         {
           conversationUuid: visible.call.conversationUuid,

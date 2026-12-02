@@ -19,6 +19,9 @@ import {
 } from '../routing/index.js';
 import {
   type CallControlRequest,
+  type HangupPlan,
+  ownLegOf,
+  planHangup,
   planTransferFailure,
   refuseHold,
   refuseTransfer,
@@ -166,6 +169,12 @@ export interface CallFlowDependencies {
 export type CallControlResult<T = unknown> =
   | ({ ok: true; conversationUuid: string } & T)
   | { ok: false; refusal: CallControlRefusal };
+
+/**
+ * What a hangup did: the plan carried out, or nothing, because the user has
+ * no leg on the call or the call is already gone.
+ */
+export type HangupOutcome = HangupPlan | 'not-on-call' | 'call-gone';
 
 /** What a grant request came to: the token to dial with, or why not. */
 export type OutboundGrantResult =
@@ -766,11 +775,59 @@ export class CallFlow {
   // Call control -------------------------------------------------------------
 
   /**
-   * End the call for everybody on it, as an agent or the API asks: every leg
-   * is hung up. The call is marked as ending first, so the webhooks that
-   * follow tear it down instead of routing it anywhere else, and a transfer
-   * still ringing is called off, which lets its teammate go. Resolves to the
-   * call as it is now, or to null when it is already gone.
+   * An agent hangs up. That ends the call only for the agent talking to the
+   * other party; anyone else with a leg on it takes only themselves off, and
+   * whoever is on the call stays connected (`planHangup`). The softphone
+   * names the leg it is on, once the route has checked the leg is this
+   * user's. The API's command names only the call, and the leg is then the
+   * one the call tracks for them. A user with no leg on the call changes
+   * nothing: being able to see a call is no claim to it.
+   */
+  async hangUp(
+    conversationUuid: string,
+    userId: string,
+    legUuid?: string,
+  ): Promise<HangupOutcome> {
+    const { telephony, log } = this.deps;
+
+    const state = await telephony.getCallState(conversationUuid);
+    if (!state) {
+      return 'call-gone';
+    }
+
+    const ownLegUuid = legUuid ?? ownLegOf(state, userId);
+    if (!ownLegUuid) {
+      log.warn(
+        { conversationUuid, userId },
+        'Ignored a hangup from a user with no leg on the call',
+      );
+      return 'not-on-call';
+    }
+
+    const plan = planHangup(state, { userId, legUuid: ownLegUuid });
+    switch (plan) {
+      case 'end-call':
+        await this.endCall(conversationUuid, userId);
+        break;
+      case 'decline-offer':
+        await this.declineOfferedCall(conversationUuid, userId);
+        break;
+      case 'release-leg':
+        await telephony.safeHangup(ownLegUuid);
+        break;
+    }
+
+    log.info({ conversationUuid, userId, plan }, 'Agent hung up');
+    return plan;
+  }
+
+  /**
+   * End the call for everybody on it: every leg is hung up. Whether the one
+   * asking may do that is `hangUp`'s to decide, not this method's. The call
+   * is marked as ending first, so the webhooks that follow tear it down
+   * instead of routing it anywhere else, and a transfer still ringing is
+   * called off, which lets its teammate go. Resolves to the call as it is
+   * now, or to null when it is already gone.
    */
   async endCall(
     conversationUuid: string,
