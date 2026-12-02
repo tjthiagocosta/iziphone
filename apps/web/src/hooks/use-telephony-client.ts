@@ -47,6 +47,8 @@ export interface TelephonyClient extends TelephonyState {
   transferTo: (target: TransferTarget) => Promise<void>;
   cancelTransfer: () => Promise<void>;
   applyTransferOutcome: (outcome: CallTransferOutcome) => void;
+  /** Takes away why the last attempt to place a call failed. */
+  dismissCallError: () => void;
 }
 
 async function requestMicrophone(): Promise<void> {
@@ -153,6 +155,9 @@ export function useTelephonyClient({
   const applyTransferOutcome = useCallback((outcome: CallTransferOutcome) => {
     sessionRef.current?.applyTransferOutcome(outcome);
   }, []);
+  const dismissCallError = useCallback(() => {
+    sessionRef.current?.dismissCallError();
+  }, []);
 
   return {
     ...state,
@@ -167,5 +172,6 @@ export function useTelephonyClient({
     transferTo,
     cancelTransfer,
     applyTransferOutcome,
+    dismissCallError,
   };
 }

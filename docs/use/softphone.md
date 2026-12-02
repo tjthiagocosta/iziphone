@@ -57,6 +57,13 @@ deployment-wide caller ID: a call naming a line you may not use is refused.
 Calling from inside a conversation or from a contact's row uses that thread's
 line rather than asking.
 
+If a call cannot be placed — you have no line to call from, the server refuses
+it, or the phone is not ready — a notice takes the place of the call bar at the
+bottom of the screen: "The call to {number} was not placed", and why. It stays
+until you press **Dismiss**, or until your next call starts or one rings you. A
+call that could not be placed says nothing about the phone itself, so the dot
+stays as it was.
+
 ## Taking a call
 
 An incoming call fills the screen: who is calling, and two buttons, decline and
@@ -88,21 +95,37 @@ them, and they are told you declined.
 
 ## On a call
 
-The call bar sits at the bottom of the screen with a status line and these
-controls:
+The call bar runs along the bottom of the screen, below the page rather than
+over it, so the rest of the app (a conversation's message box, for one) stays
+in reach during a call. On the left it says who the call is with: the caller's
+number, or the number you dialed, and the contact's name above it when one of
+your contacts has that number. A call a teammate transferred to you shows the
+customer, not the teammate. Under that is the status line: "Connecting...",
+the call's length, "On hold", "Transferring to {name}...", "Call ended".
+
+The controls are in the middle and End on the right, each with its word under
+its icon:
 
 | Control | What it does |
 |---|---|
-| Mute | Stops sending your microphone. Press again to unmute |
-| Hold | Puts the other party on hold with hold music; neither of you can hear the other. Press again to resume |
+| Mute | Stops sending your microphone. It then reads **Unmute** |
+| Hold | Puts the other party on hold with hold music; neither of you can hear the other. It then reads **Resume** |
 | Transfer | Hands the call to a teammate |
-| Keypad | Sends touch tones, for phone menus |
-| End call | Hangs up |
+| Keypad | Opens the keypad above the bar, to send touch tones for phone menus |
+| End | Hangs up |
 
-End call ends the call for the other party too: you are the only one talking
-to them. Around a [transfer](#transferring) it takes only you off the call.
+The keypad stays open while you press keys, and closes when you press Keypad
+again, press Escape or click anywhere else. It never covers the bar: Mute, Hold
+and End take one click with it open.
 
-Adding a participant is not available yet.
+End ends the call for the other party too: you are the only one talking to
+them. Around a [transfer](#transferring) it takes only you off the call.
+
+The navbar's "Make a call" still opens the dialer during a call, but a second
+call cannot be placed until this one is over; the bar says so.
+
+On a narrow screen the bar takes two rows: who the call is with above, the
+controls below.
 
 Hold is confirmed by the server before the bar changes, so a hold that does not
 take says so rather than leaving you guessing.

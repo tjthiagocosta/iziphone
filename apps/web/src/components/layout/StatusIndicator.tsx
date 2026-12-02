@@ -42,7 +42,7 @@ export function StatusIndicator() {
   const {
     deviceStatus,
     isSocketConnected,
-    error,
+    phoneError,
     doNotDisturb,
     isChangingDoNotDisturb,
     doNotDisturbError,
@@ -54,8 +54,8 @@ export function StatusIndicator() {
     doNotDisturb,
   );
   const label =
-    status === 'offline' && error
-      ? `${LABEL[status]}: ${error}`
+    status === 'offline' && phoneError
+      ? `${LABEL[status]}: ${phoneError}`
       : LABEL[status];
 
   return (

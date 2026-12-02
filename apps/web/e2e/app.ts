@@ -13,6 +13,7 @@ import {
   AuthTokenResponseSchema,
   AvailabilityLookupResponseSchema,
   CallListResponseSchema,
+  ContactListResponseSchema,
   MessageConversationListResponseSchema,
   MessageSendersResponseSchema,
   MessageUnreadSummarySchema,
@@ -91,19 +92,48 @@ export class Softphone {
     });
   }
 
-  /** Twilio delivers the invite of the call the controller offered. */
-  async invite(from: string, callSid: string): Promise<void> {
+  /**
+   * Twilio delivers the invite of the call the controller offered. The
+   * controller dials the agent's leg from the line the call came in on, so
+   * that is the leg's `From`, never the caller's number.
+   */
+  async invite(callSid: string): Promise<void> {
     await this.page.evaluate(
-      ([caller, sid]) => {
+      ([line, sid]) => {
         const device = window.fakeVoice?.devices.at(-1);
         if (!device) {
           throw new Error(
             'The softphone has no device yet. Wait for it to be online first.',
           );
         }
-        device.invite(caller, sid);
+        device.invite(line, sid);
       },
-      [from, callSid] as const,
+      [department.line, callSid] as const,
+    );
+  }
+
+  /**
+   * Twilio reports an error on the device that does not cost it its
+   * registration, as it does with the errors of a call or of its signalling.
+   */
+  async reportError(): Promise<void> {
+    await this.page.evaluate(() => {
+      const device = window.fakeVoice?.devices.at(-1);
+      if (!device) {
+        throw new Error(
+          'The softphone has no device yet. Wait for it to be online first.',
+        );
+      }
+      device.reportError();
+    });
+  }
+
+  /** The touch tones the softphone sent on its latest call, oldest first. */
+  digitsSent(): Promise<string[]> {
+    return this.page.evaluate(
+      () =>
+        window.fakeVoice?.devices.flatMap((device) => device.calls).at(-1)
+          ?.digitsSent ?? [],
     );
   }
 
@@ -188,6 +218,17 @@ function answerAsSignedInAgent(api: FakeApi): void {
   api.answer(
     'GET /api/calls',
     ok(CallListResponseSchema, { calls: [], total: 0, limit: 20, offset: 0 }),
+  );
+  // The call bar looks the other party up by their number.
+  api.answer(
+    'GET /api/user/contacts',
+    ok(ContactListResponseSchema, {
+      contacts: [],
+      total: 0,
+      page: 1,
+      limit: 50,
+      totalPages: 0,
+    }),
   );
   api.answer(
     'GET /api/voice/jwt',

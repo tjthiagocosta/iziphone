@@ -33,6 +33,7 @@ import {
   type CallLines,
   chosenLineIdFor,
 } from '@/lib/telephony/call-line';
+import { callPartyOf, NO_CALL_PARTY } from '@/lib/telephony/call-party';
 import {
   type EarlyAnswer,
   earlyAnswerOf,
@@ -47,7 +48,12 @@ import { useAuth } from './AuthProvider';
 export interface CallContextValue {
   deviceStatus: DeviceStatus;
   callStatus: CallStatus;
-  remoteNumber: string | null;
+  /**
+   * The number of the other party of the call on screen, or of the last
+   * attempt to place one; null when nothing said who rang. See
+   * `lib/telephony/call-party`.
+   */
+  otherParty: string | null;
   /** Seconds since the current call connected. */
   callDuration: number;
   isMuted: boolean;
@@ -61,7 +67,12 @@ export interface CallContextValue {
   isEndingCall: boolean;
   /** How the call that just finished ended. */
   endReason: CallEndReason;
-  error: string | null;
+  /** Why the phone cannot take or place calls; the status dot says it. */
+  phoneError: string | null;
+  /** What went wrong with the call on screen, or the last attempt to place one. */
+  callError: string | null;
+  /** Takes away why the last attempt to place a call failed. */
+  dismissCallError: () => void;
   /** A call the controller offered this user and Twilio may be about to ring. */
   incomingCall: IncomingCall | null;
   /** What an Answer pressed before the device rang has come to, if one was. */
@@ -178,6 +189,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const answeredOffer = answerPress?.offer ?? null;
   const [expiredOffer, setExpiredOffer] = useState<IncomingCall | null>(null);
   const offerMemory = useRef(NO_OFFER_MEMORY);
+  const callPartyMemory = useRef(NO_CALL_PARTY);
+  const [otherParty, setOtherParty] = useState<string | null>(null);
   // An offer that arrived during a call waits off screen for the device to ring.
   const incomingCall = offeredCall === heldOffer ? null : offeredCall;
 
@@ -224,6 +237,23 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
     setHeldOffer(memory.heldOffer);
   }, [callStatus, offeredCall, answeredOffer, expiredOffer, clearIncomingCall]);
+
+  // After the one above, which has just said which offer the ring is for.
+  // The offer is gone from the screen once the call is answered, so the rule
+  // keeps it for as long as the call is shown.
+  const { dialedNumber } = telephony;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the rung offer is read from the memory the effect above has just written, which changes with `offeredCall`.
+  useLayoutEffect(() => {
+    const party = callPartyOf({
+      memory: callPartyMemory.current,
+      callStatus,
+      dialedNumber,
+      rungOffer: offerMemory.current.rungOffer,
+      answeredOffer,
+    });
+    callPartyMemory.current = party.memory;
+    setOtherParty(party.number);
+  }, [callStatus, dialedNumber, offeredCall, answeredOffer]);
 
   // The session forgets an early answer the device does not ring for in time;
   // the offer must stop saying "connecting" when it does.
@@ -279,7 +309,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const value: CallContextValue = {
     deviceStatus: telephony.deviceStatus,
     callStatus,
-    remoteNumber: telephony.remoteNumber,
+    otherParty,
     callDuration,
     isMuted: telephony.isMuted,
     isOnHold: telephony.isOnHold,
@@ -288,7 +318,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     notice: telephony.notice,
     isEndingCall: telephony.isEndingCall,
     endReason: telephony.endReason,
-    error: telephony.error,
+    phoneError: telephony.phoneError,
+    callError: telephony.callError,
+    dismissCallError: telephony.dismissCallError,
     incomingCall,
     earlyAnswer: earlyAnswerOf(
       incomingCall,

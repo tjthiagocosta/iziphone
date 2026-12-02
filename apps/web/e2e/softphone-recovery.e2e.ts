@@ -36,7 +36,7 @@ test('a softphone is not replaced while a call is on it', async ({
     from: CALLER,
     to: department.line,
   });
-  await softphone.invite(CALLER, 'CA-leg-1');
+  await softphone.invite('CA-leg-1');
   await page.getByRole('button', { name: 'Answer' }).click();
   await expect(softphone.hold).toBeEnabled();
 

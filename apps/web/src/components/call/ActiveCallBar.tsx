@@ -1,31 +1,22 @@
 'use client';
 
-import {
-  Grid3X3,
-  Mic,
-  MicOff,
-  Pause,
-  PhoneOff,
-  Play,
-  User,
-  UserPlus,
-} from 'lucide-react';
-import { useState } from 'react';
+import type { Contact } from '@repo/dto';
+import { Mic, MicOff, Pause, PhoneOff, Play, User } from 'lucide-react';
+import { useRef } from 'react';
 import { useCall } from '@/components/providers/CallProvider';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
+import { useCallContact } from '@/hooks/use-call-contact';
+import { avatarColorFor } from '@/lib/avatar-color';
+import { initialsOf } from '@/lib/initials';
 import { formatPhoneNumber } from '@/lib/phone-number';
 import {
   type CallStatusTone,
   callStatusLine,
 } from '@/lib/telephony/call-status-line';
 import { cn } from '@/lib/utils';
-import { KeypadModal } from './KeypadModal';
+import { CallControlButton } from './CallControlButton';
+import { KeypadPopover } from './KeypadPopover';
 import { TransferPicker } from './TransferPicker';
 
 const TONE_CLASS: Record<CallStatusTone, string> = {
@@ -39,13 +30,13 @@ const TONE_CLASS: Record<CallStatusTone, string> = {
 };
 
 /**
- * ActiveCallBar - Floating pill at bottom of screen during active calls
- * Shows call info and controls (mute, hold, transfer, keypad, end)
+ * The call on screen, docked along the bottom of the app: who it is with and
+ * how it stands on the left, the controls in the middle, End on the right.
  */
 export function ActiveCallBar() {
   const {
     callStatus,
-    remoteNumber,
+    otherParty,
     callDuration,
     isMuted,
     isOnHold,
@@ -53,19 +44,18 @@ export function ActiveCallBar() {
     transfer,
     notice,
     endReason,
-    error,
+    callError,
     isEndingCall,
     hangUp,
     toggleMute,
     toggleHold,
     cancelTransfer,
   } = useCall();
+  const contact = useCallContact(otherParty);
+  const bar = useRef<HTMLElement>(null);
 
-  const [isKeypadOpen, setIsKeypadOpen] = useState(false);
-
-  const displayNumber = remoteNumber
-    ? formatPhoneNumber(remoteNumber)
-    : 'Unknown';
+  const number = otherParty ? formatPhoneNumber(otherParty) : null;
+  const name = contact?.name ?? null;
   const statusLine = callStatusLine(
     { callStatus, isOnHold, transfer, endReason },
     callDuration,
@@ -76,170 +66,123 @@ export function ActiveCallBar() {
   // Not before the controller confirms the ring: until then it may not have
   // a transfer to cancel yet.
   const canCancelTransfer = transfer?.status === 'ringing';
-  const message = error ?? notice;
+  const message = callError ?? notice;
 
   return (
-    <>
-      {/* Floating pill bar */}
-      <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2">
-        {message && (
-          <p
-            role="status"
-            className="max-w-md rounded-lg border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground shadow-lg"
-          >
-            {message}
-          </p>
-        )}
-        <div
-          className={cn(
-            'flex items-center gap-4 bg-card border border-border rounded-2xl px-4 py-3 shadow-lg',
-            isOnHold && 'border-yellow-500/60',
-          )}
+    <section
+      ref={bar}
+      aria-label="Current call"
+      className="shrink-0 border-t border-border bg-card"
+    >
+      {message && (
+        <p
+          role="status"
+          className="border-b border-border px-4 py-1.5 text-xs text-muted-foreground"
         >
-          {/* Avatar and caller info */}
-          <div className="flex items-center gap-3">
-            <Avatar className="h-10 w-10">
-              <AvatarFallback className="bg-muted text-muted-foreground">
-                <User className="h-5 w-5" />
-              </AvatarFallback>
-            </Avatar>
-
-            <div className="flex flex-col">
-              <span className="text-sm font-medium">{displayNumber}</span>
-              <span className={cn('text-xs', TONE_CLASS[statusLine.tone])}>
+          {message}
+        </p>
+      )}
+      {/* On a phone the call's party takes a row of its own, above the controls. */}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 sm:flex-nowrap sm:gap-4">
+        <div className="flex min-w-0 basis-full items-center gap-3 sm:flex-1 sm:basis-0">
+          <CallPartyAvatar number={otherParty} contact={contact} />
+          <div className="min-w-0">
+            {name ? (
+              <>
+                <p className="truncate text-sm font-semibold">{name}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {number}
+                </p>
+              </>
+            ) : (
+              <p className="truncate text-sm font-medium">
+                {number ?? 'Unknown caller'}
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <span
+                className={cn('truncate text-xs', TONE_CLASS[statusLine.tone])}
+              >
                 {statusLine.text}
               </span>
+              {transfer && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={cancelTransfer}
+                  disabled={!canCancelTransfer}
+                >
+                  Cancel
+                </Button>
+              )}
             </div>
-
-            {transfer && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={cancelTransfer}
-                disabled={!canCancelTransfer}
-              >
-                Cancel
-              </Button>
-            )}
-          </div>
-
-          {/* Divider */}
-          <div className="h-8 w-px bg-border" />
-
-          {/* Call controls */}
-          <div className="flex items-center gap-1">
-            {/* Mute button */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    'h-10 w-10 rounded-full',
-                    isMuted && 'bg-yellow-500/20 text-yellow-500',
-                  )}
-                  onClick={toggleMute}
-                  disabled={!isConnected}
-                >
-                  {isMuted ? (
-                    <MicOff className="h-5 w-5" />
-                  ) : (
-                    <Mic className="h-5 w-5" />
-                  )}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{isMuted ? 'Unmute' : 'Mute'}</TooltipContent>
-            </Tooltip>
-
-            {/* Hold button */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className={cn(
-                    'h-10 w-10 rounded-full',
-                    isOnHold && 'bg-yellow-500/20 text-yellow-500',
-                  )}
-                  onClick={toggleHold}
-                  disabled={!canControlCall || isHoldPending}
-                  aria-label={isOnHold ? 'Resume' : 'Hold'}
-                  aria-pressed={isOnHold}
-                >
-                  {isOnHold ? (
-                    <Play className="h-5 w-5" />
-                  ) : (
-                    <Pause className="h-5 w-5" />
-                  )}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>{isOnHold ? 'Resume' : 'Hold'}</TooltipContent>
-            </Tooltip>
-
-            {/* Transfer button */}
-            <TransferPicker disabled={!canControlCall || isHoldPending} />
-
-            {/* Keypad button */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-10 w-10 rounded-full"
-                  onClick={() => setIsKeypadOpen(true)}
-                  disabled={!isConnected}
-                >
-                  <Grid3X3 className="h-5 w-5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Keypad</TooltipContent>
-            </Tooltip>
-
-            {/* Add participant - disabled for now */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="h-10 w-10 rounded-full"
-                  disabled
-                >
-                  <UserPlus className="h-5 w-5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>Add (Coming soon)</TooltipContent>
-            </Tooltip>
-
-            {/* Divider */}
-            <div className="h-8 w-px bg-border mx-1" />
-
-            {/* End call button */}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="destructive"
-                  size="icon"
-                  className="h-10 w-10 rounded-full"
-                  onClick={hangUp}
-                  disabled={isEndingCall}
-                >
-                  <PhoneOff className="h-5 w-5" />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>End call</TooltipContent>
-            </Tooltip>
           </div>
         </div>
-      </div>
 
-      {/* Keypad modal */}
-      <KeypadModal open={isKeypadOpen} onOpenChange={setIsKeypadOpen} />
-    </>
+        <div className="flex shrink-0 items-center sm:gap-1">
+          <CallControlButton
+            icon={isMuted ? MicOff : Mic}
+            word={isMuted ? 'Unmute' : 'Mute'}
+            isOn={isMuted}
+            onClick={toggleMute}
+            disabled={!isConnected}
+          />
+          <CallControlButton
+            icon={isOnHold ? Play : Pause}
+            word={isOnHold ? 'Resume' : 'Hold'}
+            isOn={isOnHold}
+            onClick={toggleHold}
+            disabled={!canControlCall || isHoldPending}
+          />
+          <TransferPicker disabled={!canControlCall || isHoldPending} />
+          <KeypadPopover disabled={!isConnected} bar={bar} />
+        </div>
+
+        <div className="ml-auto flex shrink-0 justify-end sm:ml-0 sm:flex-1">
+          <CallControlButton
+            icon={PhoneOff}
+            word="End"
+            variant="destructive"
+            onClick={hangUp}
+            disabled={isEndingCall}
+          />
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * The contact's initials in their colour, as everywhere else in the app; a
+ * number nobody named gets the colour of the number and its last two digits,
+ * as in the inbox. A caller nobody knows gets a plain figure.
+ */
+function CallPartyAvatar({
+  number,
+  contact,
+}: {
+  number: string | null;
+  contact: Contact | null;
+}) {
+  return (
+    <Avatar className="hidden h-10 w-10 sm:flex">
+      {contact ? (
+        <AvatarFallback
+          className={cn(avatarColorFor(contact.id), 'text-white')}
+        >
+          {initialsOf(contact.name, contact.phoneNumber.slice(-2))}
+        </AvatarFallback>
+      ) : number ? (
+        <AvatarFallback className={cn(avatarColorFor(number), 'text-white')}>
+          {initialsOf(null, number.slice(-2))}
+        </AvatarFallback>
+      ) : (
+        <AvatarFallback className="bg-muted text-muted-foreground">
+          <User className="h-5 w-5" />
+        </AvatarFallback>
+      )}
+    </Avatar>
   );
 }

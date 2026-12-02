@@ -85,7 +85,7 @@ test('an incoming call can be answered while the dialer is open', async ({
     from: '+15550100123',
     to: department.line,
   });
-  await softphone.invite('+15550100123', 'CA-leg-1');
+  await softphone.invite('CA-leg-1');
   await page.getByRole('button', { name: 'Answer' }).click();
 
   await expect(softphone.hold).toBeEnabled();

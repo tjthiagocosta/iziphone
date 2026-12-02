@@ -50,8 +50,12 @@ export interface TransferProgress {
 export interface TelephonyState {
   deviceStatus: DeviceStatus;
   callStatus: CallStatus;
-  /** The other party of the current call, as Twilio or the dialer named it. */
-  remoteNumber: string | null;
+  /**
+   * The number this device dialed, for the call it placed or its last attempt
+   * to place one. Null on a call that rang in: Twilio rings the agent's leg
+   * from our own line, so the other party is named by the controller's offer.
+   */
+  dialedNumber: string | null;
   isMuted: boolean;
   /** The other party hears the hold audio and the two cannot hear each other. */
   isOnHold: boolean;
@@ -65,13 +69,21 @@ export interface TelephonyState {
   isEndingCall: boolean;
   /** How the call that just finished ended; read while it shows as disconnected. */
   endReason: CallEndReason;
-  error: string | null;
+  /** Why the phone cannot take or place calls, until it is ready again. */
+  phoneError: string | null;
+  /**
+   * What went wrong with the current call, or with the last attempt to place
+   * one. It goes when its call leaves the screen; an attempt that never
+   * became a call keeps it until it is dismissed or the next call starts or
+   * rings.
+   */
+  callError: string | null;
 }
 
 export const INITIAL_TELEPHONY_STATE: TelephonyState = {
   deviceStatus: 'offline',
   callStatus: 'idle',
-  remoteNumber: null,
+  dialedNumber: null,
   isMuted: false,
   isOnHold: false,
   isHoldPending: false,
@@ -79,7 +91,8 @@ export const INITIAL_TELEPHONY_STATE: TelephonyState = {
   notice: null,
   isEndingCall: false,
   endReason: 'ended',
-  error: null,
+  phoneError: null,
+  callError: null,
 };
 
 /** The slice of a Twilio `Call` the session drives. */
@@ -264,7 +277,7 @@ export class TelephonySession {
   }
 
   private async registerDevice(): Promise<void> {
-    this.update({ deviceStatus: 'connecting', error: null });
+    this.update({ deviceStatus: 'connecting', phoneError: null });
 
     let token: string;
     try {
@@ -295,7 +308,7 @@ export class TelephonySession {
     device.on('registered', () => {
       if (this.device !== device) return;
       this.registered();
-      this.update({ deviceStatus: 'ready', error: null });
+      this.update({ deviceStatus: 'ready', phoneError: null });
     });
     device.on('unregistered', () => {
       if (this.device !== device) return;
@@ -304,13 +317,18 @@ export class TelephonySession {
     });
     device.on('error', (error) => {
       if (this.device !== device) return;
+      // The device reports its registration with its own events, and an
+      // error does not change it: Twilio's device raises the errors of its
+      // calls and of its signalling here too, and a device that is still
+      // registered still rings. Those of a call reach that call's own
+      // listener, and Twilio logs the rest itself. A refused token is the one
+      // that costs the registration, since Twilio stops renewing it.
+      if (!isAccessTokenError(error)) return;
       this.update({
         deviceStatus: 'error',
-        error: messageOf(error, 'The phone reported an error'),
+        phoneError: messageOf(error, 'The phone reported an error'),
       });
-      if (isAccessTokenError(error)) {
-        this.deviceFailed(device, error);
-      }
+      this.deviceFailed(device, error);
     });
     device.on('tokenWillExpire', () => {
       if (this.device !== device) return;
@@ -415,11 +433,11 @@ export class TelephonySession {
     if (this.disposed) return;
     const message = messageOf(error, 'The phone could not start');
     if (!canPass) {
-      this.update({ deviceStatus: 'error', error: message });
+      this.update({ deviceStatus: 'error', phoneError: message });
       return;
     }
 
-    this.update({ deviceStatus: 'connecting', error: message });
+    this.update({ deviceStatus: 'connecting', phoneError: message });
     this.failedStarts += 1;
     this.startRetryTimer = setTimeout(
       () => {
@@ -463,25 +481,25 @@ export class TelephonySession {
   async makeCall(to: string, line: string): Promise<void> {
     const device = this.device;
     if (!device || this.state.deviceStatus !== 'ready') {
-      this.update({ error: 'The phone is not ready' });
+      this.dialRefused(to, 'The phone is not ready');
       return;
     }
     if (!line) {
-      this.update({ error: 'Choose a number to call from' });
+      this.dialRefused(to, 'Choose a number to call from');
       return;
     }
     if (this.activeCall || this.state.callStatus === 'connecting') {
-      this.update({ error: 'A call is already in progress' });
+      this.dialRefused(to, 'A call is already in progress');
       return;
     }
 
     this.clearEndedTimer();
     this.update({
       callStatus: 'connecting',
-      remoteNumber: to,
+      dialedNumber: to,
       isMuted: false,
       isEndingCall: false,
-      error: null,
+      callError: null,
     });
 
     try {
@@ -498,13 +516,34 @@ export class TelephonySession {
       this.bind(call);
     } catch (error) {
       if (this.disposed || this.activeCall) return;
+      // The number stays, to say which call was not placed.
       this.update({
         callStatus: 'idle',
-        remoteNumber: null,
-        error: messageOf(error, 'The call could not be started'),
+        callError: messageOf(error, 'The call could not be started'),
       });
       this.replaceFailedDeviceWhenFree();
     }
+  }
+
+  /**
+   * A dial turned down before anything was asked of the controller. With a
+   * call on the phone the reason is said on that call's bar; otherwise it is
+   * an attempt that never became a call, and it takes the place of whatever
+   * call is still shown as ended.
+   */
+  private dialRefused(to: string, reason: string): void {
+    if (this.hasCall()) {
+      this.update({ callError: reason });
+      return;
+    }
+    this.clearEndedTimer();
+    this.update({ callStatus: 'idle', dialedNumber: to, callError: reason });
+  }
+
+  /** Takes away the reason an attempt to place a call failed, once it was read. */
+  dismissCallError(): void {
+    if (this.state.callStatus !== 'idle') return;
+    this.update({ dialedNumber: null, callError: null });
   }
 
   /**
@@ -521,7 +560,7 @@ export class TelephonySession {
       return;
     }
 
-    this.update({ isEndingCall: true, error: null });
+    this.update({ isEndingCall: true, callError: null });
 
     const legSid = getCallSid(call);
     if (legSid) {
@@ -533,7 +572,7 @@ export class TelephonySession {
         // read as being about that one.
         if (this.activeCall === call || this.isEndShownFor(call)) {
           this.update({
-            error: messageOf(
+            callError: messageOf(
               error,
               'The call could not be ended on the server',
             ),
@@ -613,7 +652,7 @@ export class TelephonySession {
     if (!call || !legSid) return;
 
     const hold = !this.state.isOnHold;
-    this.update({ isHoldPending: true, notice: null, error: null });
+    this.update({ isHoldPending: true, notice: null, callError: null });
 
     try {
       const held = await this.deps.requestHold(legSid, hold);
@@ -624,7 +663,7 @@ export class TelephonySession {
       if (this.activeCall !== call) return;
       this.update({
         isHoldPending: false,
-        error: messageOf(
+        callError: messageOf(
           error,
           hold
             ? 'The call could not be put on hold'
@@ -658,7 +697,7 @@ export class TelephonySession {
         status: 'requesting',
       },
       notice: null,
-      error: null,
+      callError: null,
     });
 
     try {
@@ -692,7 +731,7 @@ export class TelephonySession {
         const shown = this.state.transfer;
         this.update({
           transfer: shown && { ...shown, status: 'ringing' },
-          error: UNCONFIRMED_TRANSFER_MESSAGE,
+          callError: UNCONFIRMED_TRANSFER_MESSAGE,
         });
         return;
       }
@@ -739,7 +778,10 @@ export class TelephonySession {
     const legSid = getCallSid(call);
     if (!legSid) return;
 
-    this.update({ transfer: { ...shown, status: 'cancelling' }, error: null });
+    this.update({
+      transfer: { ...shown, status: 'cancelling' },
+      callError: null,
+    });
 
     try {
       await this.deps.requestTransferCancel(legSid);
@@ -760,7 +802,7 @@ export class TelephonySession {
       }
       this.update({
         transfer: shown,
-        error: messageOf(error, 'The transfer could not be cancelled'),
+        callError: messageOf(error, 'The transfer could not be cancelled'),
       });
       return;
     }
@@ -795,7 +837,7 @@ export class TelephonySession {
         const shown = this.state.transfer;
         this.update({
           transfer: shown ? { ...shown, status: 'answered' } : null,
-          error: null,
+          callError: null,
         });
       } else if (this.isEndShownFor(attempt.call)) {
         // The leg dropped first and "Call ended" is still on screen.
@@ -814,7 +856,7 @@ export class TelephonySession {
       notice: transferFailureNotice(outcome.reason, attempt.target.name),
       // What is left there is about the transfer this settles, a cancel that
       // did not get through, say, and it would hide the notice.
-      error: null,
+      callError: null,
     });
   }
 
@@ -837,10 +879,11 @@ export class TelephonySession {
     this.activeCall = call;
     this.update({
       callStatus: 'ringing',
-      remoteNumber: call.parameters.From || null,
+      // The leg's `From` is our own line, never the other party.
+      dialedNumber: null,
       isMuted: false,
       isEndingCall: false,
-      error: null,
+      callError: null,
     });
 
     const pending = this.takePendingAnswer();
@@ -873,7 +916,7 @@ export class TelephonySession {
         callStatus: 'connected',
         isMuted: accepted.isMuted(),
         isEndingCall: false,
-        error: null,
+        callError: null,
       });
     });
     // Twilio raises it only on a call this device placed.
@@ -883,7 +926,12 @@ export class TelephonySession {
     call.on('cancel', () => this.ended());
     call.on('reject', () => this.ended());
     call.on('error', (error) => {
-      this.update({ error: messageOf(error, 'The call reported an error') });
+      // A call that has left the screen has no bar to say it on, and with
+      // the phone free it would read as a call that could not be placed.
+      if (this.activeCall !== call && !this.isEndShownFor(call)) return;
+      this.update({
+        callError: messageOf(error, 'The call reported an error'),
+      });
       if (call.status() === CALL_STATE_CLOSED) {
         this.ended();
       }
@@ -939,7 +987,11 @@ export class TelephonySession {
       if (this.state.callStatus === 'disconnected') {
         // Past this point nothing on screen could still say "transferred".
         this.transferAttempt = null;
-        this.update({ callStatus: 'idle', remoteNumber: null });
+        this.update({
+          callStatus: 'idle',
+          dialedNumber: null,
+          callError: null,
+        });
       }
     }, ENDED_DISPLAY_MS);
   }
@@ -955,11 +1007,13 @@ export class TelephonySession {
     try {
       device.updateToken(await this.deps.fetchVoiceToken());
     } catch (error) {
-      if (this.device !== device) return;
-      this.update({
-        deviceStatus: 'error',
-        error: messageOf(error, 'The phone could not renew its token'),
-      });
+      // The device stays registered on the token it has, which Twilio warned
+      // about early enough to still be good for a while. If it runs out
+      // before a renewal gets through, Twilio refuses it, and the device is
+      // replaced with a new token like any other whose token was refused.
+      console.warn(
+        `The phone could not renew its token: ${messageOf(error, 'no reason given')}`,
+      );
     }
   }
 

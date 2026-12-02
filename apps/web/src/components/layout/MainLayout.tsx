@@ -1,11 +1,16 @@
 'use client';
 
 import { useState } from 'react';
-import { ActiveCallBar, IncomingCallModal } from '@/components/call';
+import {
+  ActiveCallBar,
+  FailedCallAlert,
+  IncomingCallModal,
+} from '@/components/call';
 import { DialerModal } from '@/components/dialer/DialerModal';
 import { ArrivalAlerts } from '@/components/messaging/ArrivalAlerts';
 import { useCall } from '@/components/providers/CallProvider';
 import { TooltipProvider } from '@/components/ui/tooltip';
+import { callDockOf } from '@/lib/telephony/call-dock';
 import { dialerStaysOpen } from '@/lib/telephony/incoming-offer';
 import { Navbar } from './Navbar';
 import { Sidebar } from './Sidebar';
@@ -16,7 +21,7 @@ interface MainLayoutProps {
 
 export function MainLayout({ children }: MainLayoutProps) {
   const [isDialerOpen, setIsDialerOpen] = useState(false);
-  const { callStatus, incomingCall } = useCall();
+  const { callStatus, callError, incomingCall } = useCall();
 
   // Closed in the render the offer first shows in, not in an effect after it,
   // so the dialer never covers the offer's buttons, not even for one frame.
@@ -25,7 +30,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     setIsDialerOpen(dialerOpen);
   }
 
-  const isInCall = callStatus !== 'idle';
+  const dock = callDockOf({ callStatus, callError });
 
   return (
     <TooltipProvider>
@@ -36,7 +41,7 @@ export function MainLayout({ children }: MainLayoutProps) {
         <Navbar onOpenDialer={() => setIsDialerOpen(true)} />
 
         {/* Main Content Area */}
-        <div className="flex-1 flex overflow-hidden">
+        <div className="flex-1 min-h-0 flex overflow-hidden">
           {/* Sidebar */}
           <Sidebar />
 
@@ -44,8 +49,9 @@ export function MainLayout({ children }: MainLayoutProps) {
           <main className="flex-1 overflow-auto">{children}</main>
         </div>
 
-        {/* Floating Active Call Bar - shows during calls */}
-        {isInCall && <ActiveCallBar />}
+        {/* Docked under the page, which shrinks to make room for it */}
+        {dock === 'call' && <ActiveCallBar />}
+        {dock === 'failed-call' && <FailedCallAlert />}
 
         {/* Incoming Call Modal */}
         {incomingCall && <IncomingCallModal />}

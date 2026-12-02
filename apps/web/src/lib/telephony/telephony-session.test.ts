@@ -185,7 +185,10 @@ describe('TelephonySession', () => {
       expect(deps.requestMicrophone).toHaveBeenCalledOnce();
       expect(deps.createDevice).toHaveBeenCalledWith('voice-token');
       expect(device.register).toHaveBeenCalledOnce();
-      expect(state).toMatchObject({ deviceStatus: 'ready', error: null });
+      expect(state).toMatchObject({
+        deviceStatus: 'ready',
+        phoneError: null,
+      });
       expect(session.getState()).toBe(state);
     });
 
@@ -204,7 +207,7 @@ describe('TelephonySession', () => {
       expect(context.deps.createDevice).not.toHaveBeenCalled();
       expect(context.state).toMatchObject({
         deviceStatus: 'error',
-        error: 'Permission denied',
+        phoneError: 'Permission denied',
       });
     });
 
@@ -224,7 +227,7 @@ describe('TelephonySession', () => {
       expect(context.deps.createDevice).not.toHaveBeenCalled();
       expect(context.state).toMatchObject({
         deviceStatus: 'connecting',
-        error: 'Rate limit exceeded. Try again in 42 seconds.',
+        phoneError: 'Rate limit exceeded. Try again in 42 seconds.',
       });
 
       await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
@@ -232,7 +235,7 @@ describe('TelephonySession', () => {
       expect(context.deps.createDevice).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'ready',
-        error: null,
+        phoneError: null,
       });
     });
 
@@ -324,7 +327,7 @@ describe('TelephonySession', () => {
       expect(context.deps.fetchVoiceToken).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'error',
-        error: error.message,
+        phoneError: error.message,
       });
     });
 
@@ -347,7 +350,7 @@ describe('TelephonySession', () => {
       expect(devices[0]?.destroy).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'connecting',
-        error: 'The phone could not start',
+        phoneError: 'The phone could not start',
       });
 
       await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
@@ -370,7 +373,7 @@ describe('TelephonySession', () => {
       expect(context.deps.fetchVoiceToken).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'error',
-        error: '31100: WebRTC is not supported',
+        phoneError: '31100: WebRTC is not supported',
       });
     });
 
@@ -397,10 +400,40 @@ describe('TelephonySession', () => {
       device.emit('registering');
       expect(session.getState().deviceStatus).toBe('connecting');
 
-      device.emit('error', new Error('31005: Connection lost'));
+      device.emit('registered');
+      expect(session.getState().deviceStatus).toBe('ready');
+    });
+
+    test.each([
+      ['a signalling error', { code: 31005, message: 'Connection error' }],
+      ['an error without a code', new Error('Something went wrong')],
+    ])(
+      'stays ready after %s that leaves the device registered',
+      async (_reason, error) => {
+        const { device, session } = await startedSession();
+
+        device.emit('error', error);
+
+        expect(session.getState()).toMatchObject({
+          deviceStatus: 'ready',
+          phoneError: null,
+        });
+      },
+    );
+
+    test('says nothing of an error on the device about the call on it', async () => {
+      const { device, session } = await startedSession();
+      const call = new FakeCall({ CallSid: 'CA_in', From: line });
+      device.emit('incoming', call);
+      session.answerIncoming();
+
+      device.emit('error', new Error('31003: Media issue'), call);
+
       expect(session.getState()).toMatchObject({
-        deviceStatus: 'error',
-        error: '31005: Connection lost',
+        deviceStatus: 'ready',
+        phoneError: null,
+        callStatus: 'connected',
+        callError: null,
       });
     });
 
@@ -414,8 +447,9 @@ describe('TelephonySession', () => {
       expect(device.updateToken).toHaveBeenCalledWith('fresh-token');
     });
 
-    test('reports a token renewal that failed', async () => {
+    test('a token renewal that failed leaves a device that is still registered ready', async () => {
       const { device, deps, session } = await startedSession();
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
       vi.mocked(deps.fetchVoiceToken).mockRejectedValueOnce(
         new Error('Session expired'),
       );
@@ -423,9 +457,10 @@ describe('TelephonySession', () => {
       device.emit('tokenWillExpire');
       await vi.runAllTimersAsync();
 
+      expect(device.updateToken).not.toHaveBeenCalled();
       expect(session.getState()).toMatchObject({
-        deviceStatus: 'error',
-        error: 'Session expired',
+        deviceStatus: 'ready',
+        phoneError: null,
       });
     });
   });
@@ -461,7 +496,7 @@ describe('TelephonySession', () => {
       expect(first.destroy).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'connecting',
-        error: tokenExpired().message,
+        phoneError: tokenExpired().message,
       });
 
       await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
@@ -471,7 +506,7 @@ describe('TelephonySession', () => {
       expect(context.devices[1]?.register).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'ready',
-        error: null,
+        phoneError: null,
       });
     });
 
@@ -507,14 +542,14 @@ describe('TelephonySession', () => {
       expect(first.destroy).toHaveBeenCalledOnce();
       expect(context.state).toMatchObject({
         deviceStatus: 'connecting',
-        error: 'The phone took too long to connect',
+        phoneError: 'The phone took too long to connect',
       });
 
       await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
       expect(context.devices).toHaveLength(2);
       expect(context.state).toMatchObject({
         deviceStatus: 'ready',
-        error: null,
+        phoneError: null,
       });
     });
 
@@ -566,7 +601,7 @@ describe('TelephonySession', () => {
       expect(context.devices).toHaveLength(1);
       expect(context.state).toMatchObject({
         deviceStatus: 'ready',
-        error: null,
+        phoneError: null,
       });
     });
 
@@ -800,12 +835,13 @@ describe('TelephonySession', () => {
   describe('incoming calls', () => {
     test('rings, then connects when the user answers', async () => {
       const { device, session } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
+      // Twilio rings the agent's leg from our own line.
+      const call = new FakeCall({ CallSid: 'CA_in', From: line });
 
       device.emit('incoming', call);
       expect(session.getState()).toMatchObject({
         callStatus: 'ringing',
-        remoteNumber: '+15550100100',
+        dialedNumber: null,
       });
 
       session.answerIncoming();
@@ -829,7 +865,7 @@ describe('TelephonySession', () => {
       vi.advanceTimersByTime(ENDED_DISPLAY_MS);
       expect(session.getState()).toMatchObject({
         callStatus: 'idle',
-        remoteNumber: null,
+        dialedNumber: null,
       });
     });
 
@@ -928,13 +964,13 @@ describe('TelephonySession', () => {
       first.emit('cancel');
       expect(session.getState().callStatus).toBe('disconnected');
 
-      const second = new FakeCall({ CallSid: 'CA_2', From: '+15550100101' });
+      const second = new FakeCall({ CallSid: 'CA_2', From: line });
       device.emit('incoming', second);
       vi.advanceTimersByTime(ENDED_DISPLAY_MS);
 
       expect(session.getState()).toMatchObject({
         callStatus: 'ringing',
-        remoteNumber: '+15550100101',
+        dialedNumber: null,
       });
     });
   });
@@ -956,7 +992,7 @@ describe('TelephonySession', () => {
       });
       expect(session.getState()).toMatchObject({
         callStatus: 'connecting',
-        remoteNumber: '+15550100199',
+        dialedNumber: '+15550100199',
       });
 
       call.emit('ringing');
@@ -975,7 +1011,7 @@ describe('TelephonySession', () => {
 
       expect(session.getState()).toMatchObject({
         callStatus: 'connecting',
-        remoteNumber: '+15550100199',
+        dialedNumber: '+15550100199',
       });
       expect(device.connect).not.toHaveBeenCalled();
 
@@ -998,8 +1034,8 @@ describe('TelephonySession', () => {
       expect(device.connect).not.toHaveBeenCalled();
       expect(session.getState()).toMatchObject({
         callStatus: 'idle',
-        remoteNumber: null,
-        error: 'You are not allowed to call from that number',
+        dialedNumber: '+15550100199',
+        callError: 'You are not allowed to call from that number',
       });
     });
 
@@ -1012,7 +1048,7 @@ describe('TelephonySession', () => {
       expect(device.connect).not.toHaveBeenCalled();
       expect(session.getState()).toMatchObject({
         callStatus: 'idle',
-        error: 'The call could not be started',
+        callError: 'The call could not be started',
       });
     });
 
@@ -1025,8 +1061,8 @@ describe('TelephonySession', () => {
       await session.makeCall('+15550100198', line);
 
       expect(session.getState()).toMatchObject({
-        remoteNumber: '+15550100199',
-        error: 'A call is already in progress',
+        dialedNumber: '+15550100199',
+        callError: 'A call is already in progress',
       });
 
       grant.resolve('a-grant-token');
@@ -1041,14 +1077,15 @@ describe('TelephonySession', () => {
       vi.mocked(deps.requestOutboundGrant).mockReturnValueOnce(grant.promise);
 
       const dialing = session.makeCall('+15550100199', line);
-      device.emit('incoming', new FakeCall({ From: '+15550100101' }));
+      device.emit('incoming', new FakeCall({ From: line }));
       grant.resolve('a-grant-token');
       await dialing;
 
       expect(device.connect).not.toHaveBeenCalled();
+      // The number dialed is not the other party of the call that rang.
       expect(session.getState()).toMatchObject({
         callStatus: 'ringing',
-        remoteNumber: '+15550100101',
+        dialedNumber: null,
       });
     });
 
@@ -1060,7 +1097,8 @@ describe('TelephonySession', () => {
       expect(deps.createDevice).not.toHaveBeenCalled();
       expect(session.getState()).toMatchObject({
         callStatus: 'idle',
-        error: 'The phone is not ready',
+        dialedNumber: '+15550100199',
+        callError: 'The phone is not ready',
       });
     });
 
@@ -1073,7 +1111,8 @@ describe('TelephonySession', () => {
       expect(device.connect).not.toHaveBeenCalled();
       expect(session.getState()).toMatchObject({
         callStatus: 'idle',
-        error: 'Choose a number to call from',
+        dialedNumber: '+15550100199',
+        callError: 'Choose a number to call from',
       });
     });
 
@@ -1087,8 +1126,8 @@ describe('TelephonySession', () => {
 
       expect(session.getState()).toMatchObject({
         callStatus: 'idle',
-        remoteNumber: null,
-        error: '31002: Connection failed',
+        dialedNumber: '+15550100199',
+        callError: '31002: Connection failed',
       });
     });
 
@@ -1122,7 +1161,9 @@ describe('TelephonySession', () => {
       await session.hangUp();
 
       expect(call.disconnect).toHaveBeenCalledOnce();
-      expect(session.getState().error).toBe('Request failed with status 502');
+      expect(session.getState().callError).toBe(
+        'Request failed with status 502',
+      );
     });
 
     test('drops a leg Twilio has not named yet without asking the controller', async () => {
@@ -1186,7 +1227,7 @@ describe('TelephonySession', () => {
         vi.advanceTimersByTime(ENDED_DISPLAY_MS);
         expect(session.getState()).toMatchObject({
           callStatus: 'idle',
-          remoteNumber: null,
+          dialedNumber: null,
         });
       });
 
@@ -1198,7 +1239,7 @@ describe('TelephonySession', () => {
 
         expect(session.getState()).toMatchObject({
           callStatus: 'disconnected',
-          error: 'Request failed with status 502',
+          callError: 'Request failed with status 502',
         });
       });
 
@@ -1211,7 +1252,7 @@ describe('TelephonySession', () => {
 
         expect(session.getState()).toMatchObject({
           callStatus: 'idle',
-          error: null,
+          callError: null,
         });
       });
 
@@ -1219,7 +1260,7 @@ describe('TelephonySession', () => {
         'a controller that %s once the next call rings leaves that call alone',
         async (outcome) => {
           const { device, session, answer, ending } = await endingCall();
-          const next = new FakeCall({ CallSid: 'CA_in', From: '+15550100101' });
+          const next = new FakeCall({ CallSid: 'CA_in', From: line });
           device.emit('incoming', next);
 
           if (outcome === 'failed') {
@@ -1232,13 +1273,180 @@ describe('TelephonySession', () => {
           expect(next.disconnect).not.toHaveBeenCalled();
           expect(session.getState()).toMatchObject({
             callStatus: 'ringing',
-            remoteNumber: '+15550100101',
-            error: null,
+            dialedNumber: null,
+            callError: null,
           });
           session.answerIncoming();
           expect(next.accept).toHaveBeenCalledOnce();
         },
       );
+    });
+  });
+
+  describe("the phone's problem and the call's", () => {
+    test("a refused token is the phone's, not the call's", async () => {
+      const { device, session } = await startedSession();
+      const call = new FakeCall({ CallSid: 'CA_in', From: line });
+      device.emit('incoming', call);
+      session.answerIncoming();
+
+      device.emit(
+        'error',
+        Object.assign(new Error('AccessTokenExpired'), { code: 20104 }),
+      );
+
+      expect(session.getState()).toMatchObject({
+        deviceStatus: 'error',
+        phoneError: 'AccessTokenExpired',
+        callStatus: 'connected',
+        callError: null,
+      });
+    });
+
+    test("a call's error is not the phone's, and goes when the call leaves the screen", async () => {
+      const { device, session } = await startedSession();
+      const call = device.nextCall;
+      await session.makeCall('+15550100199', line);
+      call.accept();
+
+      call.emit('error', new Error('31003: Media issue'));
+      expect(session.getState()).toMatchObject({
+        deviceStatus: 'ready',
+        phoneError: null,
+        callError: '31003: Media issue',
+      });
+
+      call.disconnect();
+      expect(session.getState().callError).toBe('31003: Media issue');
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        dialedNumber: null,
+        callError: null,
+      });
+    });
+
+    test('an error from a call that has left the screen is not said of the next one', async () => {
+      const { device, session } = await startedSession();
+      const first = device.nextCall;
+      await session.makeCall('+15550100199', line);
+      first.accept();
+      first.disconnect();
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
+
+      first.emit('error', new Error('31003: Media issue'));
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        callError: null,
+      });
+
+      const second = new FakeCall({ CallSid: 'CA_in', From: line });
+      device.emit('incoming', second);
+      session.answerIncoming();
+      first.emit('error', new Error('31003: Media issue'));
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connected',
+        callError: null,
+      });
+    });
+
+    test('a call that was not placed keeps its number and reason until dismissed', async () => {
+      const { session, deps } = await startedSession();
+      vi.mocked(deps.requestOutboundGrant).mockRejectedValueOnce(
+        refusal(
+          'line-not-allowed',
+          'You are not allowed to call from that number',
+        ),
+      );
+      await session.makeCall('+15550100199', line);
+
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS * 10);
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        dialedNumber: '+15550100199',
+        callError: 'You are not allowed to call from that number',
+      });
+
+      session.dismissCallError();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        dialedNumber: null,
+        callError: null,
+      });
+    });
+
+    test('a call that was not placed gives way to the next call that rings', async () => {
+      const { device, session } = await startedSession();
+      await session.makeCall('+15550100199', '');
+
+      device.emit('incoming', new FakeCall({ CallSid: 'CA_in', From: line }));
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'ringing',
+        dialedNumber: null,
+        callError: null,
+      });
+    });
+
+    test('a call that was not placed gives way to the next one placed', async () => {
+      const { session } = await startedSession();
+      await session.makeCall('+15550100199', '');
+
+      await session.makeCall('+15550100198', line);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connecting',
+        dialedNumber: '+15550100198',
+        callError: null,
+      });
+    });
+
+    test('a dial refused during a call is said on that call, which keeps its number', async () => {
+      const { device, session } = await startedSession();
+      const call = device.nextCall;
+      await session.makeCall('+15550100199', line);
+      call.accept();
+
+      await session.makeCall('+15550100198', line);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connected',
+        dialedNumber: '+15550100199',
+        callError: 'A call is already in progress',
+      });
+    });
+
+    test('a dial refused while a call shows as ended takes its place', async () => {
+      const { device, session } = await startedSession();
+      const call = new FakeCall({ CallSid: 'CA_in', From: line });
+      device.emit('incoming', call);
+      call.emit('cancel');
+      expect(session.getState().callStatus).toBe('disconnected');
+
+      await session.makeCall('+15550100199', '');
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        dialedNumber: '+15550100199',
+        callError: 'Choose a number to call from',
+      });
+    });
+
+    test('dismissing leaves a call on screen alone', async () => {
+      const { device, session } = await startedSession();
+      const call = device.nextCall;
+      await session.makeCall('+15550100199', line);
+      call.accept();
+      call.emit('error', new Error('31003: Media issue'));
+
+      session.dismissCallError();
+
+      expect(session.getState()).toMatchObject({
+        dialedNumber: '+15550100199',
+        callError: '31003: Media issue',
+      });
     });
   });
 
@@ -1289,7 +1497,7 @@ describe('TelephonySession', () => {
       call.emit('error', new Error('31003: Media issue'));
       expect(session.getState()).toMatchObject({
         callStatus: 'connected',
-        error: '31003: Media issue',
+        callError: '31003: Media issue',
       });
 
       call.disconnect();
@@ -1380,13 +1588,13 @@ describe('TelephonySession', () => {
         callStatus: 'connected',
         isOnHold: false,
         isHoldPending: false,
-        error: 'The phone provider refused',
+        callError: 'The phone provider refused',
       });
 
       await session.toggleHold();
       expect(session.getState()).toMatchObject({
         isOnHold: true,
-        error: null,
+        callError: null,
       });
     });
 
@@ -1403,7 +1611,7 @@ describe('TelephonySession', () => {
       expect(session.getState()).toMatchObject({
         isOnHold: true,
         isHoldPending: false,
-        error: 'The call could not be taken off hold',
+        callError: 'The call could not be taken off hold',
       });
     });
 
@@ -1824,7 +2032,7 @@ describe('TelephonySession', () => {
         expect(session.getState()).toMatchObject({
           callStatus: 'connected',
           transfer: { targetUserId: 'user-9', status: 'ringing' },
-          error: unconfirmed,
+          callError: unconfirmed,
         });
       });
 
@@ -1839,7 +2047,7 @@ describe('TelephonySession', () => {
 
         expect(session.getState()).toMatchObject({
           transfer: { status: 'ringing' },
-          error: unconfirmed,
+          callError: unconfirmed,
         });
       });
 
@@ -1856,7 +2064,7 @@ describe('TelephonySession', () => {
         expect(session.getState()).toMatchObject({
           transfer: null,
           notice: 'The session has expired',
-          error: null,
+          callError: null,
         });
 
         // Nothing is left waiting for an outcome.
@@ -1870,7 +2078,7 @@ describe('TelephonySession', () => {
         session.applyTransferOutcome(answered);
         expect(session.getState()).toMatchObject({
           transfer: { status: 'answered' },
-          error: null,
+          callError: null,
         });
 
         call.emit('disconnect');
@@ -1889,7 +2097,7 @@ describe('TelephonySession', () => {
           transfer: null,
           isOnHold: false,
           notice: 'Morgan Reyes did not answer',
-          error: null,
+          callError: null,
         });
       });
 
@@ -1902,7 +2110,7 @@ describe('TelephonySession', () => {
         expect(session.getState()).toMatchObject({
           transfer: null,
           isOnHold: false,
-          error: null,
+          callError: null,
         });
       });
 
@@ -1926,7 +2134,7 @@ describe('TelephonySession', () => {
         expect(session.getState()).toMatchObject({
           transfer: null,
           isOnHold: true,
-          error: null,
+          callError: null,
         });
       });
     });
@@ -2070,7 +2278,7 @@ describe('TelephonySession', () => {
       expect(session.getState()).toMatchObject({
         transfer: { targetUserId: 'user-9', status: 'ringing' },
         isOnHold: true,
-        error: 'Failed to fetch',
+        callError: 'Failed to fetch',
       });
     });
 
@@ -2089,7 +2297,7 @@ describe('TelephonySession', () => {
         callStatus: 'connected',
         transfer: null,
         isOnHold: false,
-        error: null,
+        callError: null,
       });
 
       session.applyTransferOutcome(answered);

@@ -4,7 +4,6 @@ import { PhoneForwarded } from 'lucide-react';
 import { useState } from 'react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useCall } from '@/components/providers/CallProvider';
-import { Button } from '@/components/ui/button';
 import {
   Command,
   CommandEmpty,
@@ -18,13 +17,9 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip';
 import { useTeammateAvailability } from '@/hooks/use-teammate-availability';
 import { transferChoiceOf } from '@/lib/telephony/availability';
+import { CallControlButton } from './CallControlButton';
 
 /**
  * The call bar's transfer button: pick a teammate and the call starts
@@ -58,23 +53,14 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
 
   return (
     <Popover open={isOpen} onOpenChange={handleOpenChange}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <PopoverTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-10 w-10 rounded-full"
-              disabled={disabled}
-              aria-label="Transfer"
-            >
-              <PhoneForwarded className="h-5 w-5" />
-            </Button>
-          </PopoverTrigger>
-        </TooltipTrigger>
-        <TooltipContent>Transfer</TooltipContent>
-      </Tooltip>
+      <PopoverTrigger asChild>
+        <CallControlButton
+          icon={PhoneForwarded}
+          word="Transfer"
+          isOn={isOpen}
+          disabled={disabled}
+        />
+      </PopoverTrigger>
       <PopoverContent className="w-80 p-0" side="top" align="center">
         <Command>
           <CommandInput placeholder="Transfer to..." />

@@ -42,6 +42,7 @@ would otherwise ask "why not the obvious way?".
 | [0027](0027-a-hangup-ends-the-call-only-for-the-agent-talking-on-it.md) | A hangup ends the call only for the agent talking on it | 2026-12-01 |
 | [0028](0028-the-voice-fallback-is-served-by-the-api.md) | The voice fallback is served by the API | 2026-12-01 |
 | [0029](0029-a-calls-state-and-the-events-that-report-it-are-one-write.md) | A call's state and the events that report it are one write | 2026-12-01 |
+| [0030](0030-the-softphones-status-follows-its-registration.md) | The softphone's status follows its registration, not its last error | 2026-12-01 |
 
 ## Writing one
 

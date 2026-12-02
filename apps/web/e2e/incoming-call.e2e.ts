@@ -32,7 +32,7 @@ test('an incoming call can be answered while the dialer is open', async ({
   await expect(call).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'New call' })).toBeHidden();
 
-  await softphone.invite(CALLER, 'CA-leg-1');
+  await softphone.invite('CA-leg-1');
   await call.getByRole('button', { name: 'Answer' }).click();
 
   await expect(call).toBeHidden();
@@ -73,7 +73,7 @@ test('a key typed as the call arrives does not answer it', async ({
   await callController.send('incoming_call', offer);
   const call = page.getByRole('alertdialog');
   await expect(call).toBeFocused();
-  await softphone.invite(CALLER, 'CA-leg-1');
+  await softphone.invite('CA-leg-1');
 
   await page.keyboard.press('Space');
   await page.keyboard.press('Enter');
@@ -90,7 +90,7 @@ test('the call is answered from the keyboard with Tab, Tab, Enter', async ({
   await callController.send('incoming_call', offer);
   const call = page.getByRole('alertdialog');
   await expect(call).toBeFocused();
-  await softphone.invite(CALLER, 'CA-leg-1');
+  await softphone.invite('CA-leg-1');
 
   await page.keyboard.press('Tab');
   await expect(call.getByRole('button', { name: 'Decline' })).toBeFocused();

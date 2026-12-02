@@ -60,6 +60,8 @@ export class Call implements VoiceCall {
   private readonly listeners = new Listeners();
   private state: 'pending' | 'open' | 'closed' = 'pending';
   private muted = false;
+  /** The touch tones the app sent on this call, oldest first. */
+  readonly digitsSent: string[] = [];
 
   constructor(parameters: Record<string, string>) {
     this.parameters = parameters;
@@ -94,8 +96,8 @@ export class Call implements VoiceCall {
     return this.muted;
   }
 
-  sendDigits(): void {
-    // Nothing listens to the digits in a test.
+  sendDigits(digits: string): void {
+    this.digitsSent.push(digits);
   }
 
   status(): string {
@@ -161,6 +163,17 @@ export class Device implements VoiceDevice {
       message: 'AccessTokenExpired',
     });
     this.listeners.tell('registering');
+  }
+
+  /**
+   * Twilio reports an error that leaves the device registered: one of a
+   * call's, or of its signalling, which the SDK raises on the device too.
+   */
+  reportError(): void {
+    this.listeners.tell('error', {
+      code: 31005,
+      message: 'ConnectionError (31005): Error sent from gateway in HANGUP',
+    });
   }
 
   /** Twilio delivers the invite of an incoming call. */
