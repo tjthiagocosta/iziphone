@@ -18,7 +18,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover';
 import { useTeammateAvailability } from '@/hooks/use-teammate-availability';
-import { transferChoiceOf } from '@/lib/telephony/availability';
+import { teammateChoiceOf } from '@/lib/telephony/availability';
 import { CallControlButton } from './CallControlButton';
 
 /**
@@ -72,7 +72,7 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
             </CommandEmpty>
             <CommandGroup>
               {teammates.map((teammate) => {
-                const choice = transferChoiceOf(
+                const choice = teammateChoiceOf(
                   availability.get(teammate.id)?.state,
                 );
                 return (

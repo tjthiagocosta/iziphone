@@ -12,6 +12,7 @@
  */
 
 import type { Page, Route } from '@playwright/test';
+import type { CallControlRefusal } from '@repo/dto';
 import { API_URL, CALL_CONTROLLER_URL, WEB_URL } from '../addresses';
 
 export interface Answer {
@@ -40,6 +41,18 @@ export function failure(
   headers: Record<string, string> = {},
 ): Answer {
   return { status, body: { error: `http_${status}`, message }, headers };
+}
+
+/**
+ * A call control the controller turned down, with the `code` it sends next
+ * to the message so the softphone can word the refusal itself.
+ */
+export function refusal(
+  status: number,
+  code: CallControlRefusal,
+  message: string,
+): Answer {
+  return { status, body: { error: `http_${status}`, message, code } };
 }
 
 /**
@@ -87,6 +100,7 @@ export class FakeApi {
 
   private readonly answers = new Map<string, Answer[]>();
   private readonly asked = new Map<string, number>();
+  private readonly bodies = new Map<string, unknown[]>();
 
   /**
    * Queues what `route` ("GET /api/user/departments", query left out) is
@@ -101,6 +115,11 @@ export class FakeApi {
   /** How many times the page has asked for `route`. */
   timesAsked(route: string): number {
     return this.asked.get(route) ?? 0;
+  }
+
+  /** The JSON bodies the page sent to `route`, oldest first. */
+  bodiesSent(route: string): unknown[] {
+    return [...(this.bodies.get(route) ?? [])];
   }
 
   async serve(page: Page): Promise<void> {
@@ -128,6 +147,16 @@ export class FakeApi {
 
     const key = `${request.method()} ${url.pathname}`;
     this.asked.set(key, this.timesAsked(key) + 1);
+    // Only JSON: an upload's multipart body is not something a test reads.
+    if (
+      request.postData() !== null &&
+      request.headers()['content-type']?.startsWith('application/json')
+    ) {
+      this.bodies.set(key, [
+        ...(this.bodies.get(key) ?? []),
+        request.postDataJSON(),
+      ]);
+    }
 
     const queue = this.answers.get(key);
     const answer = queue && queue.length > 1 ? queue.shift() : queue?.[0];

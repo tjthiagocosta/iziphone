@@ -44,6 +44,7 @@ would otherwise ask "why not the obvious way?".
 | [0029](0029-a-calls-state-and-the-events-that-report-it-are-one-write.md) | A call's state and the events that report it are one write | 2026-12-01 |
 | [0030](0030-the-softphones-status-follows-its-registration.md) | The softphone's status follows its registration, not its last error | 2026-12-01 |
 | [0031](0031-the-agent-on-a-call-can-add-one-more-person.md) | The agent on a call can add one more person | 2026-12-02 |
+| [0032](0032-the-screen-shows-who-is-on-a-call-from-what-the-controller-says.md) | The screen shows who is on a call from what the controller says | 2026-12-02 |
 
 ## Writing one
 

@@ -100,11 +100,12 @@ const UNAVAILABLE_REASON: Record<UnavailableReason, string> = {
 };
 
 /**
- * Whether a teammate can be picked for a transfer, and if not, why. A
- * teammate whose availability is not known yet can be picked: the controller
- * refuses the transfer if they cannot take it, so this only saves a click.
+ * Whether a teammate can be picked to be rung for a call, by a transfer or
+ * an add, and if not, why. A teammate whose availability is not known yet
+ * can be picked: the controller refuses to ring somebody who cannot take
+ * the call, so this only saves a click.
  */
-export function transferChoiceOf(state: AvailabilityState | undefined): {
+export function teammateChoiceOf(state: AvailabilityState | undefined): {
   selectable: boolean;
   reason: string | null;
 } {

@@ -1,8 +1,9 @@
 'use client';
 
 import type { Contact } from '@repo/dto';
-import { Mic, MicOff, Pause, PhoneOff, Play, User } from 'lucide-react';
+import { Mic, MicOff, Pause, PhoneOff, Play, User, Users } from 'lucide-react';
 import { useRef } from 'react';
+import { useAuth } from '@/components/providers/AuthProvider';
 import { useCall } from '@/components/providers/CallProvider';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
@@ -11,11 +12,24 @@ import { avatarColorFor } from '@/lib/avatar-color';
 import { initialsOf } from '@/lib/initials';
 import { formatPhoneNumber } from '@/lib/phone-number';
 import {
+  addedNumberOf,
+  callControls,
+  callWith,
+  type PartyNames,
+  partyBeingAdded,
+  partyName,
+  partyNumber,
+  rosterNoticeText,
+  showsPeople,
+} from '@/lib/telephony/call-roster';
+import {
   type CallStatusTone,
   callStatusLine,
 } from '@/lib/telephony/call-status-line';
 import { cn } from '@/lib/utils';
+import { AddPartyPicker } from './AddPartyPicker';
 import { CallControlButton } from './CallControlButton';
+import { CallPeoplePopover } from './CallPeoplePopover';
 import { KeypadPopover } from './KeypadPopover';
 import { TransferPicker } from './TransferPicker';
 
@@ -25,6 +39,7 @@ const TONE_CLASS: Record<CallStatusTone, string> = {
   connected: 'text-green-500',
   held: 'text-yellow-500',
   transferring: 'text-blue-500',
+  adding: 'text-blue-500',
   ending: 'text-orange-500',
   over: 'text-muted-foreground',
 };
@@ -32,8 +47,11 @@ const TONE_CLASS: Record<CallStatusTone, string> = {
 /**
  * The call on screen, docked along the bottom of the app: who it is with and
  * how it stands on the left, the controls in the middle, End on the right.
+ * With a third person on the call, the left side names everybody the user
+ * is talking to and opens the list of the people on it.
  */
 export function ActiveCallBar() {
+  const { user } = useAuth();
   const {
     callStatus,
     otherParty,
@@ -43,6 +61,13 @@ export function ActiveCallBar() {
     isHoldPending,
     transfer,
     notice,
+    roster,
+    addition,
+    isRemovingParty,
+    rosterNotice,
+    callRole,
+    peopleOnCall: people,
+    teammates,
     endReason,
     callError,
     isEndingCall,
@@ -50,23 +75,60 @@ export function ActiveCallBar() {
     toggleMute,
     toggleHold,
     cancelTransfer,
+    removeParty,
   } = useCall();
   const contact = useCallContact(otherParty);
+  const beingAdded = partyBeingAdded(roster, addition);
+  const addedContact = useCallContact(
+    addedNumberOf(people, beingAdded, rosterNotice),
+  );
   const bar = useRef<HTMLElement>(null);
 
+  const names: PartyNames = {
+    userId: user?.id,
+    teammates,
+    customerName: contact?.name ?? null,
+    addedNumberName: addedContact?.name ?? null,
+  };
   const number = otherParty ? formatPhoneNumber(otherParty) : null;
   const name = contact?.name ?? null;
   const statusLine = callStatusLine(
-    { callStatus, isOnHold, transfer, endReason },
+    {
+      callStatus,
+      isOnHold,
+      transfer,
+      endReason,
+      adding: beingAdded ? partyName(beingAdded, names) : null,
+    },
     callDuration,
   );
   const isConnected = callStatus === 'connected';
-  // While a transfer holds the call, hold and a second transfer are refused.
-  const canControlCall = isConnected && !transfer;
+  const isHost = callRole === 'host';
+  const controls = callControls({
+    isConnected,
+    isOnHold,
+    isHoldPending,
+    isTransferring: transfer !== null,
+    roster,
+    addition,
+    isRemovingParty,
+  });
   // Not before the controller confirms the ring: until then it may not have
   // a transfer to cancel yet.
   const canCancelTransfer = transfer?.status === 'ringing';
-  const message = callError ?? notice;
+  const message =
+    callError ??
+    notice ??
+    (rosterNotice ? rosterNoticeText(rosterNotice, names) : null);
+
+  const listed = people !== null && showsPeople(people) ? people : null;
+  const talkingTo = listed ? callWith(listed, user?.id) : [];
+  // The customer alone is shown as on any call, with their contact's name.
+  const namesEveryone =
+    talkingTo.length > 1 ||
+    (talkingTo.length === 1 && talkingTo[0]?.role !== 'customer');
+  const onlyOther = talkingTo.length === 1 ? talkingTo[0] : undefined;
+  const otherNumber = onlyOther ? partyNumber(onlyOther) : null;
 
   return (
     <section
@@ -83,11 +145,32 @@ export function ActiveCallBar() {
         </p>
       )}
       {/* On a phone the call's party takes a row of its own, above the controls. */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 py-2 sm:flex-nowrap sm:gap-4">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-2 sm:flex-nowrap sm:gap-4 sm:px-4">
         <div className="flex min-w-0 basis-full items-center gap-3 sm:flex-1 sm:basis-0">
-          <CallPartyAvatar number={otherParty} contact={contact} />
+          {namesEveryone ? (
+            <Avatar className="hidden h-10 w-10 sm:flex">
+              <AvatarFallback className="bg-muted text-muted-foreground">
+                <Users className="h-5 w-5" />
+              </AvatarFallback>
+            </Avatar>
+          ) : (
+            <CallPartyAvatar number={otherParty} contact={contact} />
+          )}
           <div className="min-w-0">
-            {name ? (
+            {namesEveryone ? (
+              <>
+                <p className="truncate text-sm font-semibold">
+                  {talkingTo
+                    .map((party) => partyName(party, names))
+                    .join(' and ')}
+                </p>
+                {onlyOther && otherNumber !== partyName(onlyOther, names) && (
+                  <p className="truncate text-xs text-muted-foreground">
+                    {otherNumber}
+                  </p>
+                )}
+              </>
+            ) : name ? (
               <>
                 <p className="truncate text-sm font-semibold">{name}</p>
                 <p className="truncate text-xs text-muted-foreground">
@@ -117,6 +200,29 @@ export function ActiveCallBar() {
                   Cancel
                 </Button>
               )}
+              {isHost && beingAdded && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-6 shrink-0 px-2 text-xs"
+                  onClick={removeParty}
+                  disabled={!controls.canRemoveParty}
+                >
+                  Cancel
+                </Button>
+              )}
+              {listed && (
+                <CallPeoplePopover
+                  people={listed}
+                  names={names}
+                  canRemove={{
+                    shown: isHost,
+                    enabled: controls.canRemoveParty,
+                  }}
+                  onRemove={removeParty}
+                />
+              )}
             </div>
           </div>
         </div>
@@ -129,14 +235,20 @@ export function ActiveCallBar() {
             onClick={toggleMute}
             disabled={!isConnected}
           />
-          <CallControlButton
-            icon={isOnHold ? Play : Pause}
-            word={isOnHold ? 'Resume' : 'Hold'}
-            isOn={isOnHold}
-            onClick={toggleHold}
-            disabled={!canControlCall || isHoldPending}
-          />
-          <TransferPicker disabled={!canControlCall || isHoldPending} />
+          {/* Somebody added to the call controls none of it but themselves. */}
+          {isHost && (
+            <>
+              <CallControlButton
+                icon={isOnHold ? Play : Pause}
+                word={isOnHold ? 'Resume' : 'Hold'}
+                isOn={isOnHold}
+                onClick={toggleHold}
+                disabled={!controls.canHold}
+              />
+              <TransferPicker disabled={!controls.canTransfer} />
+              <AddPartyPicker disabled={!controls.canAdd} />
+            </>
+          )}
           <KeypadPopover disabled={!isConnected} bar={bar} />
         </div>
 

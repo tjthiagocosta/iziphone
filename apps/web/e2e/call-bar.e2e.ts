@@ -199,10 +199,9 @@ test.describe('the controls', () => {
     await softphoneOnline(softphone);
     await answerCall({ page, softphone }, callController);
 
-    for (const word of ['Mute', 'Hold', 'Transfer', 'Keypad', 'End']) {
+    for (const word of ['Mute', 'Hold', 'Transfer', 'Add', 'Keypad', 'End']) {
       await expect(control(page, word)).toBeVisible();
     }
-    await expect(page.getByRole('button', { name: /^Add/ })).toHaveCount(0);
 
     await control(page, 'Mute').click();
     await expect(control(page, 'Unmute')).toBeVisible();

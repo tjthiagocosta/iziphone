@@ -1,4 +1,5 @@
 import {
+  type AddCallParty,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupResponseSchema,
   type DoNotDisturb,
@@ -9,6 +10,7 @@ import {
   OwnAvailabilityResponseSchema,
   type TransferCall,
   type UserAvailability,
+  VoiceCallPartyResponseSchema,
   VoiceHangupResponseSchema,
   VoiceHoldResponseSchema,
   VoiceTokenResponseSchema,
@@ -117,6 +119,38 @@ export async function requestTransferCancel(
     `/api/voice/calls/${encodeURIComponent(legSid)}/transfer/cancel`,
     realtimeToken,
     { method: 'POST', schema: VoiceTransferCancelResponseSchema },
+  );
+}
+
+/**
+ * Adds a teammate or a number to the call. Resolves once they ring; who is
+ * on the call from then on arrives as `call_parties` on the socket.
+ */
+export async function requestAddParty(
+  realtimeToken: string,
+  legSid: string,
+  party: AddCallParty,
+): Promise<void> {
+  await requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/party`,
+    realtimeToken,
+    {
+      method: 'POST',
+      body: party,
+      schema: VoiceCallPartyResponseSchema,
+    },
+  );
+}
+
+/** Takes the added party off the call, or stops ringing them. */
+export async function requestRemoveParty(
+  realtimeToken: string,
+  legSid: string,
+): Promise<void> {
+  await requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/party/remove`,
+    realtimeToken,
+    { method: 'POST', schema: VoiceCallPartyResponseSchema },
   );
 }
 

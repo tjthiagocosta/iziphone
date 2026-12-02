@@ -61,7 +61,7 @@ to steer:
 
 | Fixture | Stands in for | A test uses it to |
 | --- | --- | --- |
-| `api` | The API, and the call controller's HTTP routes | Say what a route answers: `api.answer('GET /api/user/departments', failure(503, '…'))`. Several answers are given in order and the last one repeats. `api.timesAsked(route)` counts the requests. |
+| `api` | The API, and the call controller's HTTP routes | Say what a route answers: `api.answer('GET /api/user/departments', failure(503, '…'))`. Several answers are given in order and the last one repeats. `refusal(409, 'target-busy', '…')` answers as the controller does when it turns a call control down, with its `code`. `api.timesAsked(route)` counts the requests, and `api.bodiesSent(route)` gives the JSON bodies the page sent to it. |
 | `callController` | The call controller's socket | Say what the controller would: `await callController.send('incoming_call', {…})`, which waits for the page's socket first. `callController.received` is what the softphone sent back, such as `call_reject`. |
 | `softphone` | Twilio | Have Twilio deliver an invite, refuse the token, never finish a registration, or hang up the other side; and read the softphone's status. These fail when there is no device or call to act on, so wait for the softphone to be online first. |
 

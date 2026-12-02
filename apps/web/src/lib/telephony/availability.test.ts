@@ -7,7 +7,7 @@ import {
   indicatorStatus,
   mergeTeammateAvailability,
   type OwnAvailability,
-  transferChoiceOf,
+  teammateChoiceOf,
 } from './availability';
 
 const known: OwnAvailability = { doNotDisturb: false, revision: 5 };
@@ -127,7 +127,7 @@ describe('mergeTeammateAvailability', () => {
   });
 });
 
-describe('transferChoiceOf', () => {
+describe('teammateChoiceOf', () => {
   test.each([
     ['busy', 'On a call'],
     ['dnd', 'Do not disturb'],
@@ -135,19 +135,19 @@ describe('transferChoiceOf', () => {
   ] as const)(
     'a teammate who is %s cannot be picked, and says why',
     (state, reason) => {
-      expect(transferChoiceOf(state)).toEqual({ selectable: false, reason });
+      expect(teammateChoiceOf(state)).toEqual({ selectable: false, reason });
     },
   );
 
   test('an available teammate can be picked', () => {
-    expect(transferChoiceOf('available')).toEqual({
+    expect(teammateChoiceOf('available')).toEqual({
       selectable: true,
       reason: null,
     });
   });
 
   test('a teammate not known yet can be picked; the controller has the last word', () => {
-    expect(transferChoiceOf(undefined)).toEqual({
+    expect(teammateChoiceOf(undefined)).toEqual({
       selectable: true,
       reason: null,
     });

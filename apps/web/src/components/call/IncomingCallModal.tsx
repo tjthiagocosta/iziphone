@@ -21,7 +21,7 @@ export function IncomingCallModal() {
   const {
     incomingCall,
     earlyAnswer,
-    incomingCallTransferredBy,
+    incomingCallIntroduction,
     answerIncoming,
     rejectIncoming,
   } = useCall();
@@ -72,9 +72,7 @@ export function IncomingCallModal() {
             >
               {earlyAnswer
                 ? EARLY_ANSWER_TEXT[earlyAnswer]
-                : incomingCallTransferredBy
-                  ? `Transferred by ${incomingCallTransferredBy}`
-                  : 'Incoming Call'}
+                : (incomingCallIntroduction ?? 'Incoming Call')}
             </p>
             <p id="incoming-call-caller" className="text-2xl font-semibold">
               {formatPhoneNumber(incomingCall.from)}

@@ -1,18 +1,32 @@
 /*
  * The softphone's state machine over a Twilio Voice device: registering the
  * browser, ringing, answering, dialing, muting, holding, handing a call to a
- * teammate and hanging up. It decides what the UI shows; the hook that owns
- * it wires it to React and to the SDK, so everything here runs and is tested
- * without a browser.
+ * teammate, adding one more person to it and hanging up. It decides what the
+ * UI shows; the hook that owns it wires it to React and to the SDK, so
+ * everything here runs and is tested without a browser.
  */
 
 import {
+  type AddCallParty,
   type CallControlRefusal,
   CallControlRefusalSchema,
+  type CallParties,
   type CallTransferOutcome,
-  type TransferFailureReason,
 } from '@repo/dto';
 import { canPassByRetrying, retryDelay } from '../api/retry';
+import {
+  type AddProgress,
+  type AddTarget,
+  addedPartyOf,
+  addRequestOf,
+  type CallControls,
+  callControls,
+  newerRoster,
+  notJoinedText,
+  type RosterNotice,
+  rosterNoticeOf,
+  withoutAddedParty,
+} from './call-roster';
 
 export type DeviceStatus = 'offline' | 'connecting' | 'ready' | 'error';
 
@@ -65,6 +79,21 @@ export interface TelephonyState {
   transfer: TransferProgress | null;
   /** Why the last transfer did not go through, until the next hold or transfer. */
   notice: string | null;
+  /**
+   * Who is on the call, as the latest roster for it says; null on an
+   * ordinary call, which never gets one. See `call-roster`.
+   */
+  roster: CallParties | null;
+  /** The add this user asked for, until a roster answers it. */
+  addition: AddProgress | null;
+  /** Taking the added party off, or calling their ring off, is in flight. */
+  isRemovingParty: boolean;
+  /**
+   * What the latest roster changed that the user should hear about. The
+   * call bar words it, since it has the names. It and `notice` take each
+   * other's place.
+   */
+  rosterNotice: RosterNotice | null;
   /** A hangup is in flight; the button stays disabled until the call drops. */
   isEndingCall: boolean;
   /** How the call that just finished ended; read while it shows as disconnected. */
@@ -89,6 +118,10 @@ export const INITIAL_TELEPHONY_STATE: TelephonyState = {
   isHoldPending: false,
   transfer: null,
   notice: null,
+  roster: null,
+  addition: null,
+  isRemovingParty: false,
+  rosterNotice: null,
   isEndingCall: false,
   endReason: 'ended',
   phoneError: null,
@@ -157,6 +190,13 @@ export interface TelephonySessionDeps {
   ): Promise<{ conversationUuid: string }>;
   /** Asks the controller to stop ringing the teammate and give the call back. */
   requestTransferCancel(legSid: string): Promise<void>;
+  /**
+   * Asks the controller to add a teammate or a number to this leg's call.
+   * Resolves once they ring; who is on the call arrives as a roster.
+   */
+  requestAddParty(legSid: string, party: AddCallParty): Promise<void>;
+  /** Asks the controller to take the added party off, ringing or on the call. */
+  requestRemoveParty(legSid: string): Promise<void>;
 }
 
 /** How long "Call ended" stays on screen before the call UI goes away. */
@@ -223,6 +263,17 @@ export class TelephonySession {
   private pendingAnswer: PendingAnswer | null = null;
   private transferAttempt: TransferAttempt | null = null;
   private transferAttemptCount = 0;
+  /**
+   * The add asked for on this call, until its answer or a roster settles
+   * it; an answer that finds another one here is about an add already
+   * settled.
+   */
+  private addAttempt: { call: VoiceCall } | null = null;
+  /**
+   * The user asked to take the added party off. The roster that says they
+   * are gone can come after the controller's answer, and then says nothing.
+   */
+  private removalAsked = false;
   /** The call a teammate took over, until Twilio drops this device's leg. */
   private handedOverCall: VoiceCall | null = null;
   /** The call "Call ended" is on screen for. */
@@ -466,6 +517,7 @@ export class TelephonySession {
     this.activeCall = null;
     this.incomingCall = null;
     this.transferAttempt = null;
+    this.addAttempt = null;
     this.handedOverCall = null;
     this.lastEndedCall = null;
   }
@@ -649,10 +701,15 @@ export class TelephonySession {
   async toggleHold(): Promise<void> {
     const call = this.controllableCall();
     const legSid = getCallSid(call);
-    if (!call || !legSid) return;
+    if (!call || !legSid || !this.controls().canHold) return;
 
     const hold = !this.state.isOnHold;
-    this.update({ isHoldPending: true, notice: null, callError: null });
+    this.update({
+      isHoldPending: true,
+      notice: null,
+      rosterNotice: null,
+      callError: null,
+    });
 
     try {
       const held = await this.deps.requestHold(legSid, hold);
@@ -680,7 +737,7 @@ export class TelephonySession {
   async transferTo(target: TransferTarget): Promise<void> {
     const call = this.controllableCall();
     const legSid = getCallSid(call);
-    if (!call || !legSid) return;
+    if (!call || !legSid || !this.controls().canTransfer) return;
 
     this.transferAttemptCount += 1;
     const attempt: TransferAttempt = {
@@ -697,6 +754,7 @@ export class TelephonySession {
         status: 'requesting',
       },
       notice: null,
+      rosterNotice: null,
       callError: null,
     });
 
@@ -721,7 +779,7 @@ export class TelephonySession {
     } catch (error) {
       if (this.transferAttempt?.id !== attempt.id) return;
 
-      const refusal = transferRefusalOf(error);
+      const refusal = refusalOf(error);
       if (refusal === null && !wasTurnedDown(error)) {
         // No answer, or one that does not say: the controller may be
         // ringing the teammate all the same, with the other party on hold.
@@ -748,8 +806,9 @@ export class TelephonySession {
       this.update({
         transfer: null,
         notice: settledMeanwhile
-          ? transferFailureNotice(undefined, target.name)
-          : transferRefusalNotice(error, target.name),
+          ? notJoinedText(undefined, target.name)
+          : (teammateRefusalText(error, target.name) ??
+            messageOf(error, 'The call could not be transferred')),
         ...(refusal !== null && HOLD_ENDING_REFUSALS.has(refusal)
           ? { isOnHold: false }
           : {}),
@@ -853,10 +912,176 @@ export class TelephonySession {
       transfer: null,
       // The controller takes the other party off hold when a transfer fails.
       isOnHold: false,
-      notice: transferFailureNotice(outcome.reason, attempt.target.name),
+      notice: notJoinedText(outcome.reason, attempt.target.name),
       // What is left there is about the transfer this settles, a cancel that
       // did not get through, say, and it would hide the notice.
       callError: null,
+    });
+  }
+
+  /**
+   * Adds a teammate or a number to the call; nobody is held while they
+   * ring. The controller's answer only says they ring: who is on the call
+   * comes in rosters (`applyCallParties`), and the first one after the
+   * request takes over from it.
+   */
+  async addParty(target: AddTarget): Promise<void> {
+    const call = this.activeCall;
+    const legSid = getCallSid(call);
+    if (!call || !legSid || !this.controls().canAdd) return;
+
+    const attempt = { call };
+    this.addAttempt = attempt;
+    this.removalAsked = false;
+    this.update({
+      addition: { target, status: 'requesting' },
+      notice: null,
+      rosterNotice: null,
+      callError: null,
+    });
+
+    try {
+      await this.deps.requestAddParty(legSid, addRequestOf(target));
+      if (this.addAttempt !== attempt || this.activeCall !== call) return;
+      this.update({ addition: { target, status: 'ringing' } });
+    } catch (error) {
+      if (this.addAttempt !== attempt || this.activeCall !== call) return;
+
+      if (refusalOf(error) === null && !wasTurnedDown(error)) {
+        // No answer, or one that does not say: the controller may be ringing
+        // them all the same. The add stays where it can be called off, and
+        // a roster, if one comes, shows what became of it.
+        this.update({
+          addition: { target, status: 'ringing' },
+          callError: unconfirmedAddText(target.name),
+        });
+        return;
+      }
+
+      this.addAttempt = null;
+      this.update({
+        addition: null,
+        callError:
+          (target.kind === 'teammate'
+            ? teammateRefusalText(error, target.name)
+            : null) ?? messageOf(error, `${target.name} could not be added`),
+      });
+    }
+  }
+
+  /**
+   * Takes the added party off the call, or calls their ring off. A party
+   * already gone is no failure: there was nobody left to take off.
+   */
+  async removeParty(): Promise<void> {
+    const call = this.activeCall;
+    const legSid = getCallSid(call);
+    if (!call || !legSid || !this.controls().canRemoveParty) return;
+
+    const wasOnCall = addedPartyOf(this.state.roster)?.status === 'on-call';
+    this.removalAsked = true;
+    this.update({ isRemovingParty: true, callError: null });
+
+    try {
+      await this.deps.requestRemoveParty(legSid);
+      if (this.activeCall !== call) return;
+      this.addAttempt = null;
+      this.update({ isRemovingParty: false, addition: null });
+    } catch (error) {
+      if (this.activeCall !== call) return;
+      const refusal = refusalOf(error);
+      if (refusal === 'no-party') {
+        // Nobody is added, whatever the roster shown says: the one that took
+        // them off was missed.
+        this.addAttempt = null;
+        this.removalAsked = false;
+        this.update({
+          isRemovingParty: false,
+          addition: null,
+          roster: withoutAddedParty(this.state.roster),
+        });
+        return;
+      }
+      // A removal the controller turned down did not happen. One it did not
+      // answer may have, and the roster saying so must not read as them
+      // leaving by themselves.
+      if (refusal !== null || wasTurnedDown(error)) {
+        this.removalAsked = false;
+      }
+      this.update({
+        isRemovingParty: false,
+        callError: messageOf(
+          error,
+          wasOnCall
+            ? 'They could not be taken off the call'
+            : 'The add could not be called off',
+        ),
+      });
+    }
+  }
+
+  /**
+   * Who is on a call, as the controller says whenever it changes. Only a
+   * roster for the call on screen, newer than the one shown, counts. A call
+   * this device placed is the conversation of its own leg; any other is the
+   * conversation of the offer it rang for, which only the offer names, so
+   * the caller passes it in.
+   */
+  applyCallParties(
+    roster: CallParties,
+    offeredConversationUuid: string | null,
+  ): void {
+    const call = this.activeCall;
+    const status = this.state.callStatus;
+    if (
+      !call ||
+      (status !== 'connecting' &&
+        status !== 'connected' &&
+        status !== 'disconnecting')
+    ) {
+      return;
+    }
+    const conversationUuid =
+      this.state.dialedNumber !== null
+        ? getCallSid(call)
+        : offeredConversationUuid;
+    const shown = this.state.roster;
+    if (newerRoster(shown, roster, conversationUuid) === null) return;
+
+    const asked = this.state.addition;
+    const rosterNotice = rosterNoticeOf({
+      before: shown,
+      after: roster,
+      asked: asked?.target ?? null,
+      removalAsked: this.removalAsked,
+    });
+    // A removal whose answer was lost is settled by the roster without them.
+    const removalSettled = this.removalAsked && addedPartyOf(roster) === null;
+    if (addedPartyOf(roster) === null) {
+      this.removalAsked = false;
+    }
+    // The roster says what became of the add, so the answer to the request
+    // has nothing left to say, and a doubt about that answer is settled.
+    this.addAttempt = null;
+    this.update({
+      roster,
+      addition: null,
+      rosterNotice,
+      ...(rosterNotice !== null ? { notice: null } : {}),
+      ...(asked !== null || removalSettled ? { callError: null } : {}),
+    });
+  }
+
+  /** What the controls may do, by the rule the call bar draws them with. */
+  private controls(): CallControls {
+    return callControls({
+      isConnected: this.state.callStatus === 'connected',
+      isOnHold: this.state.isOnHold,
+      isHoldPending: this.state.isHoldPending,
+      isTransferring: this.state.transfer !== null,
+      roster: this.state.roster,
+      addition: this.state.addition,
+      isRemovingParty: this.state.isRemovingParty,
     });
   }
 
@@ -958,6 +1183,9 @@ export class TelephonySession {
     this.incomingCall = null;
     this.handedOverCall = null;
     this.lastEndedCall = endedCall;
+    // Who was on the call goes with it: the next one starts as an ordinary call.
+    this.addAttempt = null;
+    this.removalAsked = false;
     this.update({
       callStatus: 'disconnected',
       endReason: wasHandedOver ? 'transferred' : 'ended',
@@ -966,6 +1194,10 @@ export class TelephonySession {
       isHoldPending: false,
       transfer: null,
       notice: null,
+      roster: null,
+      addition: null,
+      isRemovingParty: false,
+      rosterNotice: null,
       isEndingCall: false,
     });
 
@@ -1068,7 +1300,11 @@ function wasTurnedDown(error: unknown): boolean {
 const UNCONFIRMED_TRANSFER_MESSAGE =
   'The transfer could not be confirmed. Cancel it to take the call back.';
 
-function transferRefusalOf(error: unknown): CallControlRefusal | null {
+function unconfirmedAddText(name: string): string {
+  return `Adding ${name} could not be confirmed. Cancel it if they should not ring.`;
+}
+
+function refusalOf(error: unknown): CallControlRefusal | null {
   const parsed = CallControlRefusalSchema.safeParse(refusalCodeOf(error));
   return parsed.success ? parsed.data : null;
 }
@@ -1085,35 +1321,21 @@ const HOLD_ENDING_REFUSALS: ReadonlySet<CallControlRefusal> = new Set([
   'call-gone',
 ]);
 
-/** The controller does not know names; the refusals about the teammate get theirs here. */
-function transferRefusalNotice(error: unknown, targetName: string): string {
+/**
+ * The controller does not know names; the refusals about the teammate a
+ * transfer or an add would ring get theirs here. Null for any other refusal.
+ */
+function teammateRefusalText(error: unknown, name: string): string | null {
   switch (refusalCodeOf(error)) {
     case 'target-offline':
-      return `${targetName} is not online`;
+      return `${name} is not online`;
     case 'target-on-call':
-      return `${targetName} is already on this call`;
+      return `${name} is already on this call`;
     case 'target-busy':
-      return `${targetName} is on another call`;
+      return `${name} is on another call`;
     case 'target-dnd':
-      return `${targetName} does not want to be disturbed`;
+      return `${name} does not want to be disturbed`;
     default:
-      return messageOf(error, 'The call could not be transferred');
-  }
-}
-
-function transferFailureNotice(
-  reason: TransferFailureReason | undefined,
-  targetName: string,
-): string | null {
-  switch (reason) {
-    case 'declined':
-      return `${targetName} declined the call`;
-    case 'no-answer':
-      return `${targetName} did not answer`;
-    case 'cancelled':
-      // Only the user cancels their own transfer; they need no telling.
       return null;
-    default:
-      return `${targetName} could not be reached`;
   }
 }

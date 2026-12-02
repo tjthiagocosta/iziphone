@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import type { CallParties, CallParty, TransferFailureReason } from '@repo/dto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { retryDelay } from '../api/retry';
 import {
@@ -101,6 +102,8 @@ function setup(overrides: Partial<TelephonySessionDeps> = {}) {
     requestHold: vi.fn(async (_legSid: string, hold: boolean) => hold),
     requestTransfer: vi.fn(async () => ({ conversationUuid: 'CAcall1' })),
     requestTransferCancel: vi.fn(async () => {}),
+    requestAddParty: vi.fn(async () => {}),
+    requestRemoveParty: vi.fn(async () => {}),
     ...overrides,
   };
   const states: TelephonyState[] = [];
@@ -2376,6 +2379,588 @@ describe('TelephonySession', () => {
         isOnHold: false,
         transfer: null,
       });
+    });
+  });
+
+  describe('adding somebody to a call', () => {
+    const jordan = {
+      kind: 'teammate',
+      userId: 'user-9',
+      name: 'Jordan Lee',
+    } as const;
+    const outsideNumber = {
+      kind: 'number',
+      phoneNumber: '+15550100142',
+      name: '(555) 010-0142',
+    } as const;
+    const customer = {
+      role: 'customer',
+      phoneNumber: '+15555550123',
+      status: 'on-call',
+    } as const;
+    const host = { role: 'host', userId: 'user-1', status: 'on-call' } as const;
+    const jordanRinging = {
+      role: 'added-teammate',
+      userId: 'user-9',
+      status: 'ringing',
+    } as const;
+    const jordanOnCall = { ...jordanRinging, status: 'on-call' } as const;
+
+    /** A roster for the call this device placed, whose conversation is its leg. */
+    function roster(
+      revision: number,
+      parties: CallParty[],
+      reason?: TransferFailureReason,
+    ): CallParties {
+      return {
+        conversationUuid: 'CAleg1',
+        revision,
+        parties,
+        ...(reason ? { reason } : {}),
+      };
+    }
+
+    async function connectedCall(
+      overrides: Partial<TelephonySessionDeps> = {},
+    ) {
+      const context = await startedSession(overrides);
+      const call = context.device.nextCall;
+      call.parameters = { CallSID: 'CAleg1' };
+      await context.session.makeCall('+15555550123', line);
+      call.accept();
+      return { ...context, call };
+    }
+
+    /** Jordan's softphone rings for the call, as the controller said. */
+    async function addingJordan(overrides: Partial<TelephonySessionDeps> = {}) {
+      const context = await connectedCall(overrides);
+      await context.session.addParty(jordan);
+      context.session.applyCallParties(
+        roster(1, [customer, host, jordanRinging]),
+        null,
+      );
+      return context;
+    }
+
+    /** Jordan answered and is on the call. */
+    async function withJordan(overrides: Partial<TelephonySessionDeps> = {}) {
+      const context = await addingJordan(overrides);
+      context.session.applyCallParties(
+        roster(2, [customer, host, jordanOnCall]),
+        null,
+      );
+      return context;
+    }
+
+    test('asks for the teammate by id and shows them ringing until a roster says', async () => {
+      const answer = deferred<void>();
+      const { session, deps } = await connectedCall({
+        requestAddParty: vi.fn(() => answer.promise),
+      });
+
+      const adding = session.addParty(jordan);
+      expect(deps.requestAddParty).toHaveBeenCalledWith('CAleg1', {
+        userId: 'user-9',
+      });
+      expect(session.getState()).toMatchObject({
+        addition: { target: jordan, status: 'requesting' },
+        isOnHold: false,
+      });
+
+      answer.resolve();
+      await adding;
+      expect(session.getState().addition).toEqual({
+        target: jordan,
+        status: 'ringing',
+      });
+    });
+
+    test('asks for a number by the number', async () => {
+      const { session, deps } = await connectedCall();
+
+      await session.addParty(outsideNumber);
+
+      expect(deps.requestAddParty).toHaveBeenCalledWith('CAleg1', {
+        phoneNumber: '+15550100142',
+      });
+    });
+
+    test('the first roster takes over from the request, whichever arrives first', async () => {
+      const answer = deferred<void>();
+      const { session } = await connectedCall({
+        requestAddParty: vi.fn(() => answer.promise),
+      });
+      const adding = session.addParty(jordan);
+
+      // The controller sends the ringing roster before it answers.
+      const ringing = roster(1, [customer, host, jordanRinging]);
+      session.applyCallParties(ringing, null);
+      answer.resolve();
+      await adding;
+
+      expect(session.getState()).toMatchObject({
+        roster: ringing,
+        addition: null,
+      });
+    });
+
+    test('a teammate who joins is on the roster, and nothing is said', async () => {
+      const { session } = await withJordan();
+
+      expect(session.getState()).toMatchObject({
+        roster: { revision: 2 },
+        addition: null,
+        rosterNotice: null,
+      });
+    });
+
+    test('an older roster, or one for another call, changes nothing', async () => {
+      const { session, states } = await withJordan();
+      const reported = states.length;
+
+      session.applyCallParties(
+        roster(1, [customer, host, jordanRinging]),
+        null,
+      );
+      session.applyCallParties(
+        { ...roster(9, [customer, host]), conversationUuid: 'CAother' },
+        null,
+      );
+
+      expect(states).toHaveLength(reported);
+      expect(session.getState().roster?.revision).toBe(2);
+    });
+
+    test('a roster for a call that rang in is matched by the conversation it was offered under', async () => {
+      const { device, session } = await startedSession();
+      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
+      session.answerIncoming();
+      const incoming = {
+        ...roster(1, [customer, host, jordanRinging]),
+        conversationUuid: 'CAconv1',
+      };
+
+      session.applyCallParties(incoming, 'CAother');
+      expect(session.getState().roster).toBeNull();
+
+      session.applyCallParties(incoming, 'CAconv1');
+      expect(session.getState().roster).toBe(incoming);
+    });
+
+    test.each([
+      ['declined', 'declined'],
+      ['no-answer', 'no-answer'],
+      ['unavailable', 'unavailable'],
+    ] as const)(
+      'an add that ended %s says so, and the call can take another',
+      async (reason, kind) => {
+        const { session } = await addingJordan();
+
+        session.applyCallParties(roster(2, [customer, host], reason), null);
+
+        expect(session.getState()).toMatchObject({
+          addition: null,
+          rosterNotice: { kind, party: jordanRinging },
+        });
+        await session.addParty(outsideNumber);
+        expect(session.getState().addition?.target).toEqual(outsideNumber);
+      },
+    );
+
+    test('the added party leaving by themselves is said', async () => {
+      const { session } = await withJordan();
+
+      session.applyCallParties(roster(3, [customer, host]), null);
+
+      expect(session.getState().rosterNotice).toEqual({
+        kind: 'left',
+        party: jordanOnCall,
+      });
+    });
+
+    test('the customer leaving is said, and the call goes on', async () => {
+      const { session } = await withJordan();
+
+      session.applyCallParties(roster(3, [host, jordanOnCall]), null);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connected',
+        rosterNotice: { kind: 'left', party: customer },
+      });
+    });
+
+    describe('a refused add', () => {
+      test.each([
+        ['target-offline', 'Jordan Lee is not online'],
+        ['target-on-call', 'Jordan Lee is already on this call'],
+        ['target-busy', 'Jordan Lee is on another call'],
+        ['target-dnd', 'Jordan Lee does not want to be disturbed'],
+      ])('as %s names the teammate', async (code, words) => {
+        const { session } = await connectedCall({
+          requestAddParty: vi.fn(async () => {
+            throw refusal(code, 'That teammate cannot take it');
+          }),
+        });
+
+        await session.addParty(jordan);
+
+        expect(session.getState()).toMatchObject({
+          addition: null,
+          callError: words,
+          isOnHold: false,
+        });
+      });
+
+      test('for any other reason says what the controller said', async () => {
+        const { session } = await connectedCall({
+          requestAddParty: vi.fn(async () => {
+            throw refusal('party-on-call', 'Somebody is already added');
+          }),
+        });
+
+        await session.addParty(outsideNumber);
+
+        expect(session.getState()).toMatchObject({
+          addition: null,
+          callError: 'Somebody is already added',
+        });
+      });
+
+      test('with a client error and no words gets words of its own', async () => {
+        const { session } = await connectedCall({
+          requestAddParty: vi.fn(async () => {
+            throw httpError(400, '');
+          }),
+        });
+
+        await session.addParty(outsideNumber);
+
+        expect(session.getState()).toMatchObject({
+          addition: null,
+          callError: '(555) 010-0142 could not be added',
+        });
+      });
+
+      test.each([
+        ['no answer', () => new Error('Failed to fetch')],
+        ['a server error', () => httpError(500, 'Internal Server Error')],
+      ])('with %s stays where it can be called off', async (_kind, failure) => {
+        const { session } = await connectedCall({
+          requestAddParty: vi.fn(async () => {
+            throw failure();
+          }),
+        });
+
+        await session.addParty(jordan);
+
+        expect(session.getState()).toMatchObject({
+          addition: { target: jordan, status: 'ringing' },
+          callError:
+            'Adding Jordan Lee could not be confirmed. Cancel it if they should not ring.',
+        });
+        expect(session.getState()).toMatchObject({ isRemovingParty: false });
+      });
+
+      test('an unconfirmed add is settled by the roster that follows', async () => {
+        const { session } = await connectedCall({
+          requestAddParty: vi.fn(async () => {
+            throw new Error('Failed to fetch');
+          }),
+        });
+        await session.addParty(jordan);
+
+        session.applyCallParties(
+          roster(1, [customer, host, jordanRinging]),
+          null,
+        );
+
+        expect(session.getState()).toMatchObject({
+          addition: null,
+          callError: null,
+          roster: { revision: 1 },
+        });
+      });
+    });
+
+    test('a second press while an add is being asked does nothing', async () => {
+      const answer = deferred<void>();
+      const { session, deps } = await connectedCall({
+        requestAddParty: vi.fn(() => answer.promise),
+      });
+
+      const adding = session.addParty(jordan);
+      await session.addParty(outsideNumber);
+      answer.resolve();
+      await adding;
+
+      expect(deps.requestAddParty).toHaveBeenCalledOnce();
+    });
+
+    test('nobody is added to a call on hold', async () => {
+      const { session, deps } = await connectedCall();
+      await session.toggleHold();
+      await session.addParty(jordan);
+      expect(deps.requestAddParty).not.toHaveBeenCalled();
+    });
+
+    test('while somebody is added, the call is not held or transferred, and nobody else is added', async () => {
+      const { session, deps } = await addingJordan();
+
+      await session.toggleHold();
+      await session.transferTo({ id: 'user-8', name: 'Avery Stone' });
+      await session.addParty(outsideNumber);
+
+      expect(deps.requestHold).not.toHaveBeenCalled();
+      expect(deps.requestTransfer).not.toHaveBeenCalled();
+      expect(deps.requestAddParty).toHaveBeenCalledOnce();
+    });
+
+    test('with the added party on the call, the call can be held but not transferred', async () => {
+      const { session, deps } = await withJordan();
+
+      await session.transferTo({ id: 'user-8', name: 'Avery Stone' });
+      await session.toggleHold();
+
+      expect(deps.requestTransfer).not.toHaveBeenCalled();
+      expect(deps.requestHold).toHaveBeenCalledWith('CAleg1', true);
+    });
+
+    test('the answer to an add for a call that has ended changes nothing', async () => {
+      const answer = deferred<void>();
+      const { session, call } = await connectedCall({
+        requestAddParty: vi.fn(() => answer.promise),
+      });
+      const adding = session.addParty(jordan);
+
+      call.emit('disconnect');
+      answer.resolve();
+      await adding;
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        addition: null,
+        callError: null,
+      });
+    });
+
+    test('a refusal for a call that has ended says nothing', async () => {
+      const answer = deferred<void>();
+      const { session, call } = await connectedCall({
+        requestAddParty: vi.fn(() => answer.promise),
+      });
+      const adding = session.addParty(jordan);
+
+      call.emit('disconnect');
+      answer.reject(refusal('target-busy', 'That teammate is on another call'));
+      await adding;
+
+      expect(session.getState()).toMatchObject({
+        addition: null,
+        callError: null,
+      });
+    });
+
+    describe('taking them off', () => {
+      test('calls off a ring, and the cancel that follows says nothing', async () => {
+        const { session, deps } = await addingJordan();
+
+        await session.removeParty();
+        expect(deps.requestRemoveParty).toHaveBeenCalledWith('CAleg1');
+        session.applyCallParties(
+          roster(2, [customer, host], 'cancelled'),
+          null,
+        );
+
+        expect(session.getState()).toMatchObject({
+          addition: null,
+          isRemovingParty: false,
+          rosterNotice: null,
+        });
+      });
+
+      test('removes them from the call without saying they left', async () => {
+        const { session } = await withJordan();
+
+        await session.removeParty();
+        session.applyCallParties(roster(3, [customer, host]), null);
+
+        expect(session.getState()).toMatchObject({
+          rosterNotice: null,
+          callError: null,
+        });
+      });
+
+      test('a removal asked twice is sent once', async () => {
+        const answer = deferred<void>();
+        const { session, deps } = await withJordan({
+          requestRemoveParty: vi.fn(() => answer.promise),
+        });
+
+        const removing = session.removeParty();
+        expect(session.getState().isRemovingParty).toBe(true);
+        await session.removeParty();
+        answer.resolve();
+        await removing;
+
+        expect(deps.requestRemoveParty).toHaveBeenCalledOnce();
+      });
+
+      test('an add whose answer was lost can be called off before any roster', async () => {
+        const { session, deps } = await connectedCall({
+          requestAddParty: vi.fn(async () => {
+            throw new Error('Failed to fetch');
+          }),
+        });
+        await session.addParty(jordan);
+
+        await session.removeParty();
+
+        expect(deps.requestRemoveParty).toHaveBeenCalledOnce();
+        expect(session.getState().addition).toBeNull();
+      });
+
+      test('somebody already gone is no failure', async () => {
+        const { session } = await addingJordan({
+          requestRemoveParty: vi.fn(async () => {
+            throw refusal('no-party', 'Nobody is added to this call');
+          }),
+        });
+
+        await session.removeParty();
+
+        expect(session.getState()).toMatchObject({
+          isRemovingParty: false,
+          callError: null,
+          addition: null,
+        });
+      });
+
+      test('a removal turned down says so, and they leaving later is said', async () => {
+        const { session } = await withJordan({
+          requestRemoveParty: vi.fn(async () => {
+            throw refusal('not-connected', 'The call is not connected');
+          }),
+        });
+
+        await session.removeParty();
+        expect(session.getState()).toMatchObject({
+          isRemovingParty: false,
+          callError: 'The call is not connected',
+        });
+
+        session.applyCallParties(roster(3, [customer, host]), null);
+        expect(session.getState().rosterNotice).toEqual({
+          kind: 'left',
+          party: jordanOnCall,
+        });
+      });
+
+      test('a removal with no answer gets words of its own, and the roster after it settles them and says nothing', async () => {
+        const { session } = await withJordan({
+          requestRemoveParty: vi.fn(async () => {
+            throw new Error('');
+          }),
+        });
+
+        await session.removeParty();
+        expect(session.getState().callError).toBe(
+          'They could not be taken off the call',
+        );
+
+        session.applyCallParties(roster(3, [customer, host]), null);
+        expect(session.getState()).toMatchObject({
+          rosterNotice: null,
+          callError: null,
+        });
+      });
+
+      test('a party whose leaving was missed is dropped when the controller says nobody is added', async () => {
+        const { session, deps } = await withJordan({
+          requestRemoveParty: vi.fn(async () => {
+            throw refusal('no-party', 'Nobody is added to this call');
+          }),
+        });
+
+        // The roster that took Jordan off never arrived.
+        await session.removeParty();
+
+        const state = session.getState();
+        expect(state).toMatchObject({
+          roster: { conversationUuid: 'CAleg1', revision: 2 },
+          addition: null,
+          isRemovingParty: false,
+          callError: null,
+          rosterNotice: null,
+          notice: null,
+        });
+        expect(state.roster?.parties).toEqual([customer, host]);
+        await session.transferTo({ id: 'user-8', name: 'Avery Stone' });
+        expect(deps.requestTransfer).toHaveBeenCalledOnce();
+      });
+
+      test('after a missed leaving was cleared, a party can be added again', async () => {
+        const { session, deps } = await withJordan({
+          requestRemoveParty: vi.fn(async () => {
+            throw refusal('no-party', 'Nobody is added to this call');
+          }),
+        });
+        await session.removeParty();
+
+        await session.addParty(outsideNumber);
+
+        expect(deps.requestAddParty).toHaveBeenCalledTimes(2);
+        expect(session.getState().addition?.target).toEqual(outsideNumber);
+      });
+
+      test('a ring that could not be called off says so', async () => {
+        const { session } = await addingJordan({
+          requestRemoveParty: vi.fn(async () => {
+            throw httpError(500, '');
+          }),
+        });
+
+        await session.removeParty();
+
+        expect(session.getState().callError).toBe(
+          'The add could not be called off',
+        );
+      });
+    });
+
+    test('who was on the call is forgotten when it ends', async () => {
+      const { session, call, device } = await withJordan();
+      session.applyCallParties(roster(3, [host, jordanOnCall]), null);
+
+      call.emit('disconnect');
+      expect(session.getState()).toMatchObject({
+        roster: null,
+        addition: null,
+        isRemovingParty: false,
+        rosterNotice: null,
+      });
+
+      // The next call from the same leg id starts as an ordinary call.
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
+      const next = new FakeCall({ CallSID: 'CAleg1' });
+      device.nextCall = next;
+      await session.makeCall('+15555550123', line);
+      next.accept();
+      expect(session.getState().roster).toBeNull();
+      session.applyCallParties(
+        roster(1, [customer, host, jordanRinging]),
+        null,
+      );
+      expect(session.getState().roster?.revision).toBe(1);
+    });
+
+    test('a roster that arrives after the call ended changes nothing', async () => {
+      const { session, call, states } = await withJordan();
+      call.emit('disconnect');
+      const reported = states.length;
+
+      session.applyCallParties(roster(3, [customer, host]), null);
+
+      expect(states).toHaveLength(reported);
     });
   });
 

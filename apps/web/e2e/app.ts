@@ -307,5 +307,5 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
   },
 });
 
-export { failure, ok, picture } from './fakes/api';
+export { failure, ok, picture, refusal } from './fakes/api';
 export { expect };

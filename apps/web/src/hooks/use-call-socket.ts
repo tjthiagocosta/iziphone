@@ -3,6 +3,8 @@
 import {
   type CallEnded,
   CallEndedSchema,
+  type CallParties,
+  CallPartiesSchema,
   type CallTransferOutcome,
   CallTransferOutcomeSchema,
   type ClientToServerEvents,
@@ -17,6 +19,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { CALL_CONTROLLER_URL } from '@/lib/api/client';
+import { withdrawsOffer } from '@/lib/telephony/call-roster';
 
 type CallSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -26,6 +29,8 @@ export interface CallSocketOptions {
   getRealtimeToken: () => Promise<string>;
   /** How a transfer this user started, or was rung for, turned out. */
   onTransferOutcome?: (outcome: CallTransferOutcome) => void;
+  /** Who is on a call this user hosts, was added to, or was being added to. */
+  onCallParties?: (roster: CallParties) => void;
   /** Every time the socket connects, the first time and after each drop. */
   onConnected?: () => void;
   /** The user's own availability changed; older news may still arrive late. */
@@ -68,6 +73,7 @@ export function useCallSocket({
   userId,
   getRealtimeToken,
   onTransferOutcome,
+  onCallParties,
   onConnected,
   onAvailability,
 }: CallSocketOptions): CallSocketState {
@@ -88,6 +94,12 @@ export function useCallSocket({
   useEffect(() => {
     onTransferOutcomeRef.current = onTransferOutcome;
   }, [onTransferOutcome]);
+
+  const onCallPartiesRef = useRef(onCallParties);
+
+  useEffect(() => {
+    onCallPartiesRef.current = onCallParties;
+  }, [onCallParties]);
 
   const onConnectedRef = useRef(onConnected);
 
@@ -187,6 +199,21 @@ export function useCallSocket({
         );
       }
       onTransferOutcomeRef.current?.(outcome);
+    });
+
+    socket.on('call_parties', (data) => {
+      const parsed = CallPartiesSchema.safeParse(data);
+      if (!parsed.success) {
+        console.error('Ignored a call roster with an unexpected payload');
+        return;
+      }
+      const roster = parsed.data;
+      // An add called off or rung out no longer rings the teammate it was
+      // offered to, as a failed transfer does not.
+      setIncomingCall((current) =>
+        current && withdrawsOffer(current, roster, userId) ? null : current,
+      );
+      onCallPartiesRef.current?.(roster);
     });
 
     socket.on('message_activity', (data) => {

@@ -1,19 +1,29 @@
 import type { IncomingCall, Teammate } from '@repo/dto';
 
 /**
- * Who is handing the offered call over, or null when it is not a transfer.
- * The controller knows users by id only; the name comes from the list the
- * user picks transfer targets from.
+ * What the offer says above the caller's number when a teammate brings the
+ * user into a call already going: handing it over, or adding them to it as
+ * a third person. Null for any other call. The controller knows users by id
+ * only; the name comes from the list the user picks teammates from.
  */
-export function transferredByName(
+export function offerIntroduction(
   offer: IncomingCall,
   teammates: readonly Teammate[],
 ): string | null {
-  if (!offer.transferredBy) {
-    return null;
+  if (offer.transferredBy) {
+    const name = nameOf(offer.transferredBy.userId, teammates);
+    return `Transferred by ${name ?? 'a teammate'}`;
   }
-  const { userId } = offer.transferredBy;
-  return (
-    teammates.find((teammate) => teammate.id === userId)?.name ?? 'a teammate'
-  );
+  if (offer.addedBy) {
+    const name = nameOf(offer.addedBy.userId, teammates);
+    return `${name ?? 'A teammate'} is adding you to a call`;
+  }
+  return null;
+}
+
+function nameOf(
+  userId: string,
+  teammates: readonly Teammate[],
+): string | undefined {
+  return teammates.find((teammate) => teammate.id === userId)?.name;
 }

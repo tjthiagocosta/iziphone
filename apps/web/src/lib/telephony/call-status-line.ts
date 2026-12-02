@@ -8,6 +8,7 @@ export type CallStatusTone =
   | 'connected'
   | 'held'
   | 'transferring'
+  | 'adding'
   | 'ending'
   | 'over';
 
@@ -19,12 +20,17 @@ export interface CallStatusLine {
 type CallSnapshot = Pick<
   TelephonyState,
   'callStatus' | 'isOnHold' | 'transfer' | 'endReason'
->;
+> & {
+  /** The name of the person being added and still ringing, if anybody is. */
+  adding?: string | null;
+};
 
 /**
  * The one line under the number in the call bar. A transfer outranks the
  * hold it implies, and a hold outranks the timer, so the agent always reads
- * the thing that explains why the other party cannot hear them.
+ * the thing that explains why the other party cannot hear them. Somebody
+ * being added holds nobody and cannot ring during a hold, so saying so
+ * comes before both.
  */
 export function callStatusLine(
   call: CallSnapshot,
@@ -66,6 +72,10 @@ export function callStatusLine(
           tone: 'transferring',
         };
     }
+  }
+
+  if (call.adding) {
+    return { text: `Adding ${call.adding}...`, tone: 'adding' };
   }
 
   if (call.isOnHold) {

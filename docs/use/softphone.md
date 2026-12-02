@@ -68,7 +68,9 @@ stays as it was.
 
 An incoming call fills the screen: who is calling, and two buttons, decline and
 answer. When the call is being handed to you by a teammate, the card says
-"Transferred by {name}" instead of "Incoming Call".
+"Transferred by {name}" instead of "Incoming Call"; when a teammate is
+bringing you into a call they are on, it says "{name} is adding you to a
+call" (see [Adding someone to a call](#adding-someone-to-a-call)).
 
 The incoming call always comes in front. If the dialer is open when it starts
 ringing, the dialer closes and keeps the number you were typing for the next
@@ -101,7 +103,8 @@ in reach during a call. On the left it says who the call is with: the caller's
 number, or the number you dialed, and the contact's name above it when one of
 your contacts has that number. A call a teammate transferred to you shows the
 customer, not the teammate. Under that is the status line: "Connecting...",
-the call's length, "On hold", "Transferring to {name}...", "Call ended".
+the call's length, "On hold", "Transferring to {name}...", "Adding
+{name}...", "Call ended".
 
 The controls are in the middle and End on the right, each with its word under
 its icon:
@@ -109,8 +112,9 @@ its icon:
 | Control | What it does |
 |---|---|
 | Mute | Stops sending your microphone. It then reads **Unmute** |
-| Hold | Puts the other party on hold with hold music; neither of you can hear the other. It then reads **Resume** |
+| Hold | Puts the other party on hold with hold music; neither of you can hear the other. With somebody you added on the call, it holds them too. It then reads **Resume** |
 | Transfer | Hands the call to a teammate |
+| Add | Rings a teammate or a number to join the call while you talk on |
 | Keypad | Opens the keypad above the bar, to send touch tones for phone menus |
 | End | Hangs up |
 
@@ -119,7 +123,9 @@ again, press Escape or click anywhere else. It never covers the bar: Mute, Hold
 and End take one click with it open.
 
 End ends the call for the other party too: you are the only one talking to
-them. Around a [transfer](#transferring) it takes only you off the call.
+them. Around a [transfer](#transferring) it takes only you off the call. With
+somebody you [added](#adding-someone-to-a-call) on the call, it ends the call
+for all of them.
 
 The navbar's "Make a call" still opens the dialer during a call, but a second
 call cannot be placed until this one is over; the bar says so.
@@ -155,6 +161,46 @@ tells you which, and you still have the call.
 
 Transfer goes to a teammate only. Transferring to a department or to an outside
 number, and warm transfer, are not built yet.
+
+## Adding someone to a call
+
+**Add** brings one more person into the call: a teammate, or an outside
+number. It opens the same kind of list as Transfer, with a search field that
+also takes a number; once what you type reads as a phone number, the list
+offers "Call {number}" at the top. Teammates who are on a call, in do not
+disturb or offline are greyed out, as they are for a transfer.
+
+Nobody is put on hold while they ring: you and the other party talk on, and
+the status line says "Adding {name}..." with **Cancel** next to it, which
+stops the ring. If they decline, do not answer or cannot be reached, the bar
+says which and the call goes on as it was. If the add is refused before
+anything rings — the teammate just went on another call, say — the bar says
+why.
+
+Once they answer, the bar names everybody you are talking to, "Morgan Pike
+and Jordan Hale" for example, and a small button with a count, "People on
+this call", opens the list: the other party, the teammate or number you
+added, and you, marked "You". **Remove** on the added person's row takes them
+off the call without ending it for anybody else. The bar does not say they
+left when you removed them; it does when they hang up themselves.
+
+One person at a time: while somebody you added rings or is on the call, Add
+is greyed out, and so is Transfer, which comes back once they are off the
+call. Hold waits until they have answered, and then holds everybody you are
+talking to. Nobody can be added to a call on hold.
+
+If the other party hangs up, the bar says so and you and the person you added
+stay on the call together until one of you leaves.
+
+### When a teammate adds you
+
+The card reads "{name} is adding you to a call". Answer it and you join the
+conversation already under way. Your bar names the other party and the
+teammate who added you, and the list shows the three of you. You can mute,
+use the keypad and end your side of the call; End takes only you off it.
+Hold, Transfer and Add are not there, and nobody can be removed from your
+list: the call stays your teammate's. If they call the add off, or it stops
+ringing before you answer, the card goes away.
 
 ## Related
 

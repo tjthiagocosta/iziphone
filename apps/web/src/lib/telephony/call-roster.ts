@@ -1,0 +1,420 @@
+/*
+ * Who is on a call that has, or had, a third person. The controller says it
+ * in a roster (`call_parties`), the whole list every time, and only for a
+ * call an added party is or was on: an ordinary two-party call never gets
+ * one. The softphone shows what the latest roster for the call on screen
+ * says; its own request to add somebody only covers the moment before the
+ * first roster about it arrives, and never makes anybody joined.
+ *
+ * Everything here decides; the session keeps the roster with its call, and
+ * the call bar only draws what these rules return.
+ */
+
+import type {
+  AddCallParty,
+  CallParties,
+  CallParty,
+  IncomingCall,
+  Teammate,
+  TransferFailureReason,
+} from '@repo/dto';
+import { formatPhoneNumber } from '../phone-number';
+
+/** Who the user is on the call: the agent in charge of it, or the one they added. */
+export type CallRole = 'host' | 'added-teammate';
+
+/** The person the host added: a teammate or an outside number, ringing or on the call. */
+export type AddedParty = Extract<
+  CallParty,
+  { role: 'added-teammate' | 'added-number' }
+>;
+
+/** Whom the host asks the controller to add. */
+export type AddTarget =
+  | { kind: 'teammate'; userId: string; name: string }
+  /** `phoneNumber` is E.164; `name` is how the bar shows it until a roster names it. */
+  | { kind: 'number'; phoneNumber: string; name: string };
+
+/** An add this softphone asked for and no roster has answered yet. */
+export interface AddProgress {
+  target: AddTarget;
+  /**
+   * Being asked of the controller, or ringing as far as this softphone
+   * knows: confirmed, or asked without an answer, since it may be ringing
+   * all the same. Either way it can be called off once it reads as ringing.
+   */
+  status: 'requesting' | 'ringing';
+}
+
+/** Something that happened to the people on the call, said in the bar. */
+export interface RosterNotice {
+  /** Why an add ended without the party joining, or that a party left. */
+  kind: Exclude<TransferFailureReason, 'cancelled'> | 'left';
+  party: CallParty;
+}
+
+/**
+ * The roster to show for the call on screen, or null when this one changes
+ * nothing: it is about another call (or the call is not known yet), or it is
+ * not newer than the one shown. `callConversationUuid` is the call on
+ * screen's conversation, as the controller names it.
+ */
+export function newerRoster(
+  shown: CallParties | null,
+  incoming: CallParties,
+  callConversationUuid: string | null,
+): CallParties | null {
+  if (
+    callConversationUuid === null ||
+    incoming.conversationUuid !== callConversationUuid
+  ) {
+    return null;
+  }
+  if (
+    shown !== null &&
+    shown.conversationUuid === incoming.conversationUuid &&
+    incoming.revision <= shown.revision
+  ) {
+    return null;
+  }
+  return incoming;
+}
+
+export function addedPartyOf(roster: CallParties | null): AddedParty | null {
+  return roster?.parties.find(isAddedParty) ?? null;
+}
+
+function isAddedParty(party: CallParty): party is AddedParty {
+  return party.role === 'added-teammate' || party.role === 'added-number';
+}
+
+/**
+ * The roster shown, less its added party, for when the controller says
+ * nobody is added and the roster that took them off was missed. It keeps
+ * its call and revision, so any newer roster still replaces it.
+ */
+export function withoutAddedParty(
+  roster: CallParties | null,
+): CallParties | null {
+  if (roster === null) return null;
+  return {
+    ...roster,
+    parties: roster.parties.filter((party) => !isAddedParty(party)),
+  };
+}
+
+function customerOf(roster: CallParties | null): CallParty | null {
+  return roster?.parties.find((party) => party.role === 'customer') ?? null;
+}
+
+/** The party an add asked for, as a roster would list them while they ring. */
+export function partyOfTarget(target: AddTarget): AddedParty {
+  return target.kind === 'teammate'
+    ? { role: 'added-teammate', userId: target.userId, status: 'ringing' }
+    : {
+        role: 'added-number',
+        phoneNumber: target.phoneNumber,
+        status: 'ringing',
+      };
+}
+
+/** The body of the request that adds `target`. */
+export function addRequestOf(target: AddTarget): AddCallParty {
+  return target.kind === 'teammate'
+    ? { userId: target.userId }
+    : { phoneNumber: target.phoneNumber };
+}
+
+/**
+ * What a newer roster tells the user, against the one shown before it.
+ * `asked` is the add this softphone is waiting on, which names the party
+ * when no earlier roster did. `removalAsked` is true once the user asked to
+ * take the added party off: they need no telling that it worked.
+ */
+export function rosterNoticeOf({
+  before,
+  after,
+  asked,
+  removalAsked,
+}: {
+  before: CallParties | null;
+  after: CallParties;
+  asked: AddTarget | null;
+  removalAsked: boolean;
+}): RosterNotice | null {
+  const addedBefore = addedPartyOf(before);
+  const addedAfter = addedPartyOf(after);
+
+  if (after.reason !== undefined) {
+    // Only the host cancels an add; they know.
+    if (after.reason === 'cancelled' || addedAfter !== null) return null;
+    const party = addedBefore ?? (asked && partyOfTarget(asked));
+    return party ? { kind: after.reason, party } : null;
+  }
+
+  if (addedBefore?.status === 'on-call' && addedAfter === null) {
+    return removalAsked ? null : { kind: 'left', party: addedBefore };
+  }
+
+  const customerBefore = customerOf(before);
+  if (customerBefore !== null && customerOf(after) === null) {
+    return { kind: 'left', party: customerBefore };
+  }
+  return null;
+}
+
+/**
+ * Who the user is on the call on screen. A roster that names them says;
+ * before one, an offer that said they were being added makes them the added
+ * teammate, and anybody else is the host of their call.
+ */
+export function roleOnCall({
+  roster,
+  offer,
+  userId,
+}: {
+  roster: CallParties | null;
+  offer: IncomingCall | null;
+  userId: string | undefined;
+}): CallRole {
+  const self = roster?.parties.find(
+    (party) => 'userId' in party && party.userId === userId,
+  );
+  if (self?.role === 'host' || self?.role === 'added-teammate') {
+    return self.role;
+  }
+  return offer?.addedBy ? 'added-teammate' : 'host';
+}
+
+/**
+ * The people on the call on screen, as its list shows them, or null for an
+ * ordinary call. The roster when there is one; before it, an added teammate
+ * still knows from their offer who added them to which customer's call.
+ */
+export function peopleOnCall({
+  roster,
+  offer,
+  userId,
+}: {
+  roster: CallParties | null;
+  offer: IncomingCall | null;
+  userId: string | undefined;
+}): readonly CallParty[] | null {
+  if (roster !== null) {
+    return roster.parties;
+  }
+  if (!offer?.addedBy || userId === undefined) {
+    return null;
+  }
+  return [
+    { role: 'customer', phoneNumber: offer.from, status: 'on-call' },
+    { role: 'host', userId: offer.addedBy.userId, status: 'on-call' },
+    { role: 'added-teammate', userId, status: 'on-call' },
+  ];
+}
+
+/**
+ * Whether the bar offers the list of people: while somebody is added,
+ * ringing or on the call, and once the customer has left. A roster that
+ * only says an add did not go through leaves an ordinary call.
+ */
+export function showsPeople(people: readonly CallParty[] | null): boolean {
+  if (people === null) return false;
+  return (
+    people.some(isAddedParty) ||
+    !people.some((party) => party.role === 'customer')
+  );
+}
+
+/**
+ * Who the call is with, as the bar names them: everybody on it but the
+ * user, the customer first. Somebody still ringing is not on it yet.
+ */
+export function callWith(
+  people: readonly CallParty[],
+  userId: string | undefined,
+): CallParty[] {
+  return people.filter(
+    (party) =>
+      party.status === 'on-call' &&
+      !('userId' in party && party.userId === userId),
+  );
+}
+
+/**
+ * The party being added and still ringing: from the roster once one says
+ * so, and from this softphone's request until then.
+ */
+export function partyBeingAdded(
+  roster: CallParties | null,
+  asked: AddProgress | null,
+): AddedParty | null {
+  const added = addedPartyOf(roster);
+  if (added) {
+    return added.status === 'ringing' ? added : null;
+  }
+  return asked && partyOfTarget(asked.target);
+}
+
+/**
+ * The outside number added to the call, on it or ringing, as the people on
+ * it, the add being asked for or the notice about it say; the bar looks its
+ * contact up. The notice keeps the number once the roster has dropped it,
+ * so "declined" and "left" still name the contact.
+ */
+export function addedNumberOf(
+  people: readonly CallParty[] | null,
+  beingAdded: AddedParty | null,
+  notice: RosterNotice | null,
+): string | null {
+  for (const party of [
+    ...(people ?? []),
+    ...(beingAdded ? [beingAdded] : []),
+    ...(notice ? [notice.party] : []),
+  ]) {
+    if (party.role === 'added-number') return party.phoneNumber;
+  }
+  return null;
+}
+
+/** What the controls of the call bar may do now. The controller still decides. */
+export interface CallControls {
+  canHold: boolean;
+  canTransfer: boolean;
+  canAdd: boolean;
+  /** Take the added party off: call off a ring, or remove one on the call. */
+  canRemoveParty: boolean;
+}
+
+export interface CallControlState {
+  isConnected: boolean;
+  isOnHold: boolean;
+  isHoldPending: boolean;
+  isTransferring: boolean;
+  roster: CallParties | null;
+  addition: AddProgress | null;
+  isRemovingParty: boolean;
+}
+
+/**
+ * The host's controls, mirroring what the controller refuses: nothing while
+ * a transfer or a hold is being asked; no hold while an add rings, since
+ * the controller cannot hold somebody who is not there yet; no transfer
+ * while anybody is added; one person added at a time, and nobody added to a
+ * call on hold.
+ */
+export function callControls(state: CallControlState): CallControls {
+  const added = addedPartyOf(state.roster);
+  const isAdding = state.addition !== null || added?.status === 'ringing';
+  const isFree =
+    state.isConnected && !state.isTransferring && !state.isHoldPending;
+
+  return {
+    canHold: isFree && !isAdding,
+    canTransfer: isFree && !isAdding && added === null,
+    canAdd:
+      isFree &&
+      !state.isOnHold &&
+      state.addition === null &&
+      added === null &&
+      !state.isRemovingParty,
+    canRemoveParty:
+      state.isConnected &&
+      !state.isRemovingParty &&
+      (added !== null || state.addition?.status === 'ringing'),
+  };
+}
+
+/**
+ * Whether a roster withdraws the offer of a call the user was being added
+ * to: it is about that call and they are not on it, because the host called
+ * the add off or it rang out.
+ */
+export function withdrawsOffer(
+  offer: IncomingCall,
+  roster: CallParties,
+  userId: string | undefined,
+): boolean {
+  return (
+    offer.addedBy !== undefined &&
+    offer.conversationUuid === roster.conversationUuid &&
+    !roster.parties.some(
+      (party) => 'userId' in party && party.userId === userId,
+    )
+  );
+}
+
+/** What naming the people on a call takes. */
+export interface PartyNames {
+  userId: string | undefined;
+  teammates: readonly Teammate[];
+  /** The customer's contact name, when one of the user's contacts has the number. */
+  customerName: string | null;
+  /** The same for an added number. */
+  addedNumberName: string | null;
+}
+
+/**
+ * A person on the call by name: "You" for the user, a teammate from the
+ * directory ("A teammate" when it does not have them), a number by its
+ * contact's name or, failing that, the number itself.
+ */
+export function partyName(party: CallParty, names: PartyNames): string {
+  switch (party.role) {
+    case 'host':
+    case 'added-teammate':
+      if (party.userId === names.userId) return 'You';
+      return (
+        names.teammates.find((teammate) => teammate.id === party.userId)
+          ?.name ?? 'A teammate'
+      );
+    case 'customer':
+      return names.customerName ?? formatPhoneNumber(party.phoneNumber);
+    case 'added-number':
+      return names.addedNumberName ?? formatPhoneNumber(party.phoneNumber);
+  }
+}
+
+/** The number to show under a person's name; a teammate has none. */
+export function partyNumber(party: CallParty): string | null {
+  return 'phoneNumber' in party ? formatPhoneNumber(party.phoneNumber) : null;
+}
+
+/**
+ * The words of a notice, or null when there is nothing to say: the user is
+ * not told that they themselves left.
+ */
+export function rosterNoticeText(
+  notice: RosterNotice,
+  names: PartyNames,
+): string | null {
+  const { party } = notice;
+  if ('userId' in party && party.userId === names.userId) {
+    return null;
+  }
+  const name = partyName(party, names);
+  return notice.kind === 'left'
+    ? `${name} left the call`
+    : notJoinedText(notice.kind, name);
+}
+
+/**
+ * Why somebody who was rung for a call did not join it, a transfer's
+ * teammate or an added party alike. A reason the controller did not give
+ * reads as not reached; a cancel is the user's own doing and says nothing.
+ */
+export function notJoinedText(
+  reason: TransferFailureReason | undefined,
+  name: string,
+): string | null {
+  switch (reason) {
+    case 'declined':
+      return `${name} declined the call`;
+    case 'no-answer':
+      return `${name} did not answer`;
+    case 'cancelled':
+      return null;
+    default:
+      return `${name} could not be reached`;
+  }
+}

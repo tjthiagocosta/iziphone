@@ -65,6 +65,26 @@ describe('callStatusLine', () => {
     ).toBe('Morgan Reyes answered');
   });
 
+  test('somebody being added is named instead of the timer', () => {
+    expect(callStatusLine({ ...connected, adding: 'Jordan Lee' }, 75)).toEqual({
+      text: 'Adding Jordan Lee...',
+      tone: 'adding',
+    });
+    expect(callStatusLine({ ...connected, adding: null }, 75)).toEqual({
+      text: '1:15',
+      tone: 'connected',
+    });
+  });
+
+  test('a call that is over says so, whoever was being added', () => {
+    expect(
+      callStatusLine(
+        { ...connected, callStatus: 'disconnected', adding: 'Jordan Lee' },
+        0,
+      ).text,
+    ).toBe('Call ended');
+  });
+
   test('a call that was handed over does not read as one that ended', () => {
     expect(
       callStatusLine(
