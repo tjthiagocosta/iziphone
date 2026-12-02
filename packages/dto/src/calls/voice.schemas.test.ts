@@ -15,6 +15,7 @@ import {
   VoiceHoldResponseSchema,
   VoiceTokenResponseSchema,
   VoiceTransferCancelResponseSchema,
+  VoiceTransferCompleteResponseSchema,
   VoiceTransferResponseSchema,
 } from './voice.schemas.js';
 
@@ -170,6 +171,19 @@ describe('call control bodies', () => {
     });
   });
 
+  test('ask the teammate first only when the transfer says so', () => {
+    expect(
+      TransferCallSchema.parse({ targetUserId: 'user-2', askFirst: true }),
+    ).toEqual({ targetUserId: 'user-2', askFirst: true });
+    expect(
+      TransferCallSchema.parse({ targetUserId: 'user-2' }).askFirst,
+    ).toBeUndefined();
+    expect(
+      TransferCallSchema.safeParse({ targetUserId: 'user-2', askFirst: 'yes' })
+        .success,
+    ).toBe(false);
+  });
+
   test('add a teammate by id or a number as typed, and never both', () => {
     expect(AddCallPartySchema.parse({ userId: ' user-2 ' })).toEqual({
       userId: 'user-2',
@@ -228,6 +242,32 @@ describe('call control responses', () => {
         targetUserId: 'user-2',
       }).targetUserId,
     ).toBe('user-2');
+  });
+
+  test('a completion answer names the teammate who has the call now', () => {
+    expect(
+      VoiceTransferCompleteResponseSchema.parse({
+        success: true,
+        conversationUuid: 'conv-1',
+        targetUserId: 'user-2',
+      }),
+    ).toEqual({
+      success: true,
+      conversationUuid: 'conv-1',
+      targetUserId: 'user-2',
+    });
+    expect(
+      VoiceTransferCompleteResponseSchema.safeParse({
+        success: true,
+        conversationUuid: 'conv-1',
+      }).success,
+    ).toBe(false);
+  });
+
+  test('names a completion asked for before the teammate answered', () => {
+    expect(CallControlRefusalSchema.parse('transfer-ringing')).toBe(
+      'transfer-ringing',
+    );
   });
 
   test('a cancel answer is only ever a success', () => {

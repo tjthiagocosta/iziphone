@@ -25,8 +25,14 @@ export const IncomingCallSchema = z.object({
   /**
    * Set when a teammate is handing this call over. `from` is still the
    * customer; the softphone resolves the teammate's name from the directory.
+   * `askFirst` is true when the teammate is asking first: answering joins
+   * a conversation with them while the customer waits on hold, and the call
+   * becomes this user's only when they hand it over (`call_parties` then
+   * names this user the host).
    */
-  transferredBy: z.object({ userId: z.string() }).optional(),
+  transferredBy: z
+    .object({ userId: z.string(), askFirst: z.boolean().optional() })
+    .optional(),
   /**
    * Set when the agent on the call is adding this user to it, as a third
    * person. `from` is still the customer; the agent stays on the call.
@@ -52,6 +58,11 @@ export const TransferFailureReasonSchema = z.enum([
   'unavailable',
   /** The transferring agent took the call back. */
   'cancelled',
+  /**
+   * The teammate an ask was talking to hung up, or their leg dropped,
+   * before the call was handed to them.
+   */
+  'left',
 ]);
 
 /**
@@ -100,17 +111,41 @@ export const CallPartySchema = z.discriminatedUnion('role', [
 ]);
 
 /**
- * Who is on a call now, sent whenever that changes to the agent hosting it
- * and to a teammate added to it. `revision` grows with every change to the
- * call: a softphone drops a roster older than the one it shows. `reason` is
- * set only when a party was being added and the add ended without them
- * joining.
+ * A transfer that asks the teammate first, while it is under way. The agent
+ * who asked is still the call's host, and the customer is on hold the whole
+ * time: they hear neither agent, and neither agent hears them.
+ */
+export const CallTransferAskSchema = z.object({
+  /** The agent who asked, who keeps the call until they hand it over. */
+  askedBy: z.string(),
+  /** The teammate being asked. */
+  userId: z.string(),
+  /** `ringing` until the teammate answers; `on-call` while the two talk. */
+  status: CallPartyStatusSchema,
+});
+
+/**
+ * Who is on a call now, sent whenever that changes to the agent hosting it,
+ * to a teammate added to it, and to a teammate a transfer is asking who has
+ * answered. `revision` grows with every change to the call: a softphone
+ * drops a roster older than the one it shows. `reason` is set only when a
+ * party was being added and the add ended without them joining.
  */
 export const CallPartiesSchema = z.object({
   conversationUuid: z.string(),
   revision: z.number().int().nonnegative(),
   parties: z.array(CallPartySchema),
   reason: TransferFailureReasonSchema.optional(),
+  /**
+   * Present, and true, while everybody the host talks to is on hold: by the
+   * hold button, or by a transfer.
+   */
+  held: z.boolean().optional(),
+  /**
+   * Present while a transfer asks a teammate first; see
+   * `CallTransferAskSchema`.
+   */
+  ask: CallTransferAskSchema.optional(),
 });
 
 export const MessageActivityKindSchema = z.enum([
@@ -202,6 +237,7 @@ export type TransferFailureReason = z.infer<typeof TransferFailureReasonSchema>;
 export type CallTransferOutcome = z.infer<typeof CallTransferOutcomeSchema>;
 export type CallPartyStatus = z.infer<typeof CallPartyStatusSchema>;
 export type CallParty = z.infer<typeof CallPartySchema>;
+export type CallTransferAsk = z.infer<typeof CallTransferAskSchema>;
 export type CallParties = z.infer<typeof CallPartiesSchema>;
 export type MessageActivityKind = z.infer<typeof MessageActivityKindSchema>;
 export type MessageActivity = z.infer<typeof MessageActivitySchema>;

@@ -1,4 +1,10 @@
-import type { OwnAvailabilityResponse, UserAvailability } from '@repo/dto';
+import {
+  type CallParties,
+  CallPartiesSchema,
+  type OwnAvailabilityResponse,
+  type UserAvailability,
+  VoiceTransferCompleteResponseSchema,
+} from '@repo/dto';
 import { signJWT } from '@repo/events';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -6,6 +12,7 @@ import {
   createControllerRouteApp,
   testControllerConfig,
 } from '../test/route-test-helpers.js';
+import { REFUSAL_MESSAGES } from './call-control.js';
 import type {
   CallControlResult,
   HangupOutcome,
@@ -13,6 +20,18 @@ import type {
 } from './call-flow.js';
 import type { LegMetadata } from './call-state.js';
 import { voiceRoutes } from './voice.routes.js';
+
+/** A call user-1 hosts while asking user-2 first, who has answered. */
+const roster: CallParties = {
+  conversationUuid: 'CAcall1',
+  revision: 9,
+  parties: [
+    { role: 'customer', phoneNumber: '+15555550101', status: 'on-call' },
+    { role: 'host', userId: 'user-1', status: 'on-call' },
+  ],
+  held: true,
+  ask: { askedBy: 'user-1', userId: 'user-2', status: 'on-call' },
+};
 
 function buildTelephony() {
   return {
@@ -45,6 +64,16 @@ function buildFlow() {
       ok: true,
       conversationUuid: 'CAcall1',
     })),
+    completeAskedTransfer: vi.fn<
+      () => Promise<CallControlResult<{ targetUserId: string }>>
+    >(async () => ({
+      ok: true,
+      conversationUuid: 'CAcall1',
+      targetUserId: 'user-2',
+    })),
+    readCallParties: vi.fn<
+      () => Promise<CallControlResult<{ roster: CallParties }>>
+    >(async () => ({ ok: true, conversationUuid: 'CAcall1', roster })),
     hangUp: vi.fn<() => Promise<HangupOutcome>>(async () => 'end-call'),
     addParty: vi.fn<() => Promise<CallControlResult>>(async () => ({
       ok: true,
@@ -521,12 +550,36 @@ describe('voiceRoutes', () => {
       expect(flow.transferCall).toHaveBeenCalledWith(
         { userId: 'user-1', legUuid: 'CAleg1' },
         'user-2',
+        false,
+      );
+    });
+
+    test('asks the teammate first when the body says so', async () => {
+      const response = await transfer({
+        targetUserId: 'user-2',
+        askFirst: true,
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+        targetUserId: 'user-2',
+      });
+      expect(flow.transferCall).toHaveBeenCalledWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        'user-2',
+        true,
       );
     });
 
     test.each([
       ['no body', undefined],
       ['an empty target', { targetUserId: '' }],
+      [
+        'an askFirst that is not a boolean',
+        { targetUserId: 'user-2', askFirst: 'yes' },
+      ],
     ])('answers 400 to %s', async (_name, payload) => {
       const response = await transfer(payload);
 
@@ -593,6 +646,102 @@ describe('voiceRoutes', () => {
 
       expect(response.statusCode).toBe(status);
       expect(response.json()).toMatchObject({ code: refusal });
+    });
+  });
+
+  describe('POST /api/voice/calls/:legUuid/transfer/complete', () => {
+    const complete = (headers: Record<string, string> = { authorization }) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/voice/calls/CAleg1/transfer/complete',
+        headers,
+      });
+
+    test('hands the call over for the caller of the request, by their own leg', async () => {
+      const response = await complete();
+
+      expect(response.statusCode).toBe(200);
+      expect(
+        VoiceTransferCompleteResponseSchema.parse(response.json()),
+      ).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+        targetUserId: 'user-2',
+      });
+      expect(flow.completeAskedTransfer).toHaveBeenCalledWith({
+        userId: 'user-1',
+        legUuid: 'CAleg1',
+      });
+    });
+
+    test('requires a bearer token', async () => {
+      const response = await complete({});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.completeAskedTransfer).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['leg-not-found', 404],
+      ['not-on-call', 403],
+      ['not-connected', 409],
+      ['no-transfer-pending', 409],
+      ['transfer-ringing', 409],
+      ['call-gone', 409],
+    ] as const)('refuses with %s as %i', async (refusal, status) => {
+      flow.completeAskedTransfer.mockResolvedValue({ ok: false, refusal });
+
+      const response = await complete();
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toEqual({
+        error: 'Refused',
+        message: REFUSAL_MESSAGES[refusal],
+        code: refusal,
+      });
+    });
+  });
+
+  describe('GET /api/voice/calls/:legUuid/parties', () => {
+    const read = (headers: Record<string, string> = { authorization }) =>
+      app.inject({
+        method: 'GET',
+        url: '/api/voice/calls/CAleg2/parties',
+        headers,
+      });
+
+    test('answers the roster the flow read for the caller of the request, by their own leg', async () => {
+      const response = await read();
+
+      expect(response.statusCode).toBe(200);
+      expect(CallPartiesSchema.parse(response.json())).toEqual(roster);
+      expect(flow.readCallParties).toHaveBeenCalledWith({
+        userId: 'user-1',
+        legUuid: 'CAleg2',
+      });
+    });
+
+    test('requires a bearer token', async () => {
+      const response = await read({});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.readCallParties).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['leg-not-found', 404],
+      ['not-on-call', 403],
+      ['call-gone', 409],
+    ] as const)('refuses with %s as %i', async (refusal, status) => {
+      flow.readCallParties.mockResolvedValue({ ok: false, refusal });
+
+      const response = await read();
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toMatchObject({
+        error: 'Refused',
+        code: refusal,
+      });
     });
   });
 

@@ -65,6 +65,27 @@ describe('IncomingCallSchema', () => {
       IncomingCallSchema.safeParse({ ...offer, transferredBy: {} }).success,
     ).toBe(false);
   });
+
+  test('a teammate asked first is told so; a blind transfer says nothing of it', () => {
+    expect(
+      IncomingCallSchema.parse({
+        ...offer,
+        transferredBy: { userId: 'user-1', askFirst: true },
+      }).transferredBy,
+    ).toEqual({ userId: 'user-1', askFirst: true });
+    expect(
+      IncomingCallSchema.parse({
+        ...offer,
+        transferredBy: { userId: 'user-1' },
+      }).transferredBy?.askFirst,
+    ).toBeUndefined();
+    expect(
+      IncomingCallSchema.safeParse({
+        ...offer,
+        transferredBy: { userId: 'user-1', askFirst: 'yes' },
+      }).success,
+    ).toBe(false);
+  });
 });
 
 describe('IncomingCallSchema addedBy', () => {
@@ -146,6 +167,35 @@ describe('CallPartiesSchema', () => {
       }).success,
     ).toBe(false);
   });
+
+  test('says whether the call is on hold, and leaves it out otherwise', () => {
+    expect(CallPartiesSchema.parse({ ...roster, held: true }).held).toBe(true);
+    expect(CallPartiesSchema.parse(roster).held).toBeUndefined();
+    expect(
+      CallPartiesSchema.safeParse({ ...roster, held: 'yes' }).success,
+    ).toBe(false);
+  });
+
+  test('carries the teammate a transfer asks first beside the parties, not among them', () => {
+    const asking = {
+      ...roster,
+      parties: roster.parties.slice(0, 2),
+      held: true,
+      ask: { askedBy: 'user-1', userId: 'user-2', status: 'on-call' },
+    };
+
+    expect(CallPartiesSchema.parse(asking)).toEqual(asking);
+    expect(CallPartiesSchema.parse(roster).ask).toBeUndefined();
+    for (const ask of [
+      { askedBy: 'user-1', userId: 'user-2', status: 'held' },
+      { askedBy: 'user-1', status: 'ringing' },
+      { userId: 'user-2', status: 'ringing' },
+    ]) {
+      expect(CallPartiesSchema.safeParse({ ...roster, ask }).success).toBe(
+        false,
+      );
+    }
+  });
 });
 
 describe('MessageActivitySchema', () => {
@@ -188,6 +238,16 @@ describe('CallTransferOutcomeSchema', () => {
         reason: 'declined',
       }).reason,
     ).toBe('declined');
+  });
+
+  test('says when the teammate an ask was talking to left before the handover', () => {
+    expect(
+      CallTransferOutcomeSchema.parse({
+        ...outcome,
+        status: 'failed',
+        reason: 'left',
+      }).reason,
+    ).toBe('left');
   });
 
   test('rejects an unknown status or reason', () => {

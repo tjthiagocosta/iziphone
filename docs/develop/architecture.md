@@ -220,16 +220,30 @@ own `STATUS_UNKNOWN_AFTER_MS` because they deploy separately. See
 
 Hold, transfer and adding a party are not commands. The softphone asks the
 call controller for them directly (`POST /api/voice/calls/:legUuid/hold`,
-`/transfer`, `/transfer/cancel`, `/party` and `/party/remove`, with the
-realtime JWT), because only the controller can check the request against the
-live call and answer with what happened. How a transfer ended reaches the
-softphones as the `call_transfer_outcome` socket event. Who is on a call the
-host added somebody to reaches the host's and an added teammate's softphones
-as the `call_parties` socket event: the other party, the host and the added
-party with whether they ring or are on the call, a `revision` that grows with
-every change, and the reason when an add did not go through. A teammate
+`/transfer`, `/transfer/cancel`, `/transfer/complete`, `/party` and
+`/party/remove`, with the realtime JWT), because only the controller can
+check the request against the live call and answer with what happened. How a
+transfer ended reaches the softphones as the `call_transfer_outcome` socket
+event. Who is on a call the host added somebody to reaches the host's and an
+added teammate's softphones as the `call_parties` socket event: the other
+party, the host and the added party with whether they ring or are on the
+call, a `revision` that grows with every change, `held` while the other
+party is on hold, and the reason when an add did not go through. A teammate
 being added is offered the call as `incoming_call` with `addedBy`. See
 [decision 0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md).
+
+A transfer is blind unless its body says `askFirst: true`. Asking first, the
+other party is held, the teammate is offered the call with
+`transferredBy.askFirst` and, once they answer, talks to the host while the
+call stays the host's. `/transfer/complete` hands it over, in the write that
+reports `call:transferred`; `/transfer/cancel`, or the teammate leaving
+(reason `left`), gives the other party back to the host. While the ask goes
+on, `call_parties` reaches the host, and the teammate once they answered,
+with an `ask` beside the parties (who asked, whom, `ringing` or `on-call`).
+`GET /api/voice/calls/:legUuid/parties` reads the same roster back, at the
+same revision, for the host, an added teammate who joined, and a teammate
+an ask is talking to. See
+[decision 0033](../decisions/0033-a-transfer-can-ask-the-teammate-first.md).
 
 An outbound call starts the same way: the softphone asks
 `POST /api/voice/outbound-grants` for a grant to call a number from one of the

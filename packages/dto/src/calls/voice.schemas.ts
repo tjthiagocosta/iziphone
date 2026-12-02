@@ -70,11 +70,21 @@ export const VoiceHoldResponseSchema = z.object({
   held: z.boolean(),
 });
 
+/**
+ * Whom to hand the call to. `askFirst` rings the teammate so that the agent
+ * can talk to them alone, with the other party on hold, before handing the
+ * call over (`/transfer/complete`) or taking it back (`/transfer/cancel`).
+ * Without it the transfer is blind: the teammate who answers has the call.
+ */
 export const TransferCallSchema = z.object({
   targetUserId: EntityIdSchema,
+  askFirst: z.boolean().optional(),
 });
 
-/** The teammate is ringing; how it ends arrives as `call_transfer_outcome`. */
+/**
+ * The teammate is ringing; how it ends arrives as `call_transfer_outcome`,
+ * and how an ask goes as `call_parties`.
+ */
 export const VoiceTransferResponseSchema = z.object({
   success: z.literal(true),
   conversationUuid: z.string(),
@@ -84,6 +94,16 @@ export const VoiceTransferResponseSchema = z.object({
 export const VoiceTransferCancelResponseSchema = z.object({
   success: z.literal(true),
   conversationUuid: z.string(),
+});
+
+/**
+ * The teammate an ask was talking to has the call now. The agent who asked
+ * is told `completed` as `call_transfer_outcome`, and their leg is released.
+ */
+export const VoiceTransferCompleteResponseSchema = z.object({
+  success: z.literal(true),
+  conversationUuid: z.string(),
+  targetUserId: z.string(),
 });
 
 /**
@@ -106,9 +126,10 @@ export const VoiceCallPartyResponseSchema = z.object({
 });
 
 /**
- * Why the controller refused a hold, a transfer, a cancel, or adding or
- * removing a party. Sent as `code` next to a readable `message`, so the
- * softphone can word the ones that name a teammate itself.
+ * Why the controller refused a hold, a transfer, a cancel or completion of
+ * one, adding or removing a party, or reading back who is on a call. Sent as
+ * `code` next to a readable `message`, so the softphone can word the ones
+ * that name a teammate itself.
  */
 export const CallControlRefusalSchema = z.enum([
   'leg-not-found',
@@ -116,6 +137,11 @@ export const CallControlRefusalSchema = z.enum([
   'not-connected',
   'transfer-pending',
   'no-transfer-pending',
+  /**
+   * The teammate a transfer rings has not answered, so there is nothing to
+   * complete.
+   */
+  'transfer-ringing',
   'transfer-to-self',
   'target-on-call',
   /** The teammate is on, or being offered, another call. */
@@ -192,6 +218,9 @@ export type TransferCall = z.infer<typeof TransferCallSchema>;
 export type VoiceTransferResponse = z.infer<typeof VoiceTransferResponseSchema>;
 export type VoiceTransferCancelResponse = z.infer<
   typeof VoiceTransferCancelResponseSchema
+>;
+export type VoiceTransferCompleteResponse = z.infer<
+  typeof VoiceTransferCompleteResponseSchema
 >;
 export type AddCallParty = z.infer<typeof AddCallPartySchema>;
 export type VoiceCallPartyResponse = z.infer<

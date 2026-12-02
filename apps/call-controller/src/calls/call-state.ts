@@ -121,6 +121,14 @@ export interface CallState {
   transferInitiatedBy?: string;
   /** The leg of the agent handing the call over, until they leave. */
   transferOriginLegUuid?: string;
+  /**
+   * The pending transfer asks the teammate first: once they answer they talk
+   * to the agent handing the call over, on a leg of theirs in `agentLegs`
+   * that is neither pending nor `agentLegUuid` (`askedLegOf`), and the call
+   * changes hands only when that agent completes it or leaves. Set and
+   * cleared with `pendingTransferToUserId`.
+   */
+  transferAsksFirst?: boolean;
   /** The party the agent on the call added to it; see `PartyAddition`. */
   addition?: PartyAddition;
   /** A hangup was requested; remaining legs are being torn down. */
@@ -159,6 +167,25 @@ export function addedTeammateOf(state: CallState): string | undefined {
   return state.addition?.party.kind === 'teammate'
     ? state.addition.party.userId
     : undefined;
+}
+
+/**
+ * The leg the teammate a transfer is asking talks to the agent on, once they
+ * have answered: theirs, joined, and not the leg of the agent on the call.
+ * Undefined while they ring, and for a blind transfer.
+ */
+export function askedLegOf(state: CallState): string | undefined {
+  const teammate = state.pendingTransferToUserId;
+  if (!state.transferAsksFirst || !teammate) {
+    return undefined;
+  }
+
+  return Object.keys(state.agentLegs).find(
+    (legUuid) =>
+      state.agentLegs[legUuid] === teammate &&
+      legUuid !== state.agentLegUuid &&
+      !state.pendingAgentLegUuids.includes(legUuid),
+  );
 }
 
 /** Every leg id the state refers to, without duplicates or blanks. */

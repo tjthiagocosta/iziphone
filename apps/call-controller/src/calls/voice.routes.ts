@@ -4,6 +4,7 @@ import {
   AvailabilityLookupQuerySchema,
   type AvailabilityLookupResponse,
   type CallControlRefusal,
+  type CallParties,
   DoNotDisturbSchema,
   HoldCallSchema,
   type OutboundGrantRefusal,
@@ -19,6 +20,7 @@ import {
   type VoiceHoldResponse,
   type VoiceTokenResponse,
   type VoiceTransferCancelResponse,
+  type VoiceTransferCompleteResponse,
   type VoiceTransferResponse,
 } from '@repo/dto';
 import { verifyJWT } from '@repo/events';
@@ -32,8 +34,10 @@ import type { TelephonyService } from './telephony.service.js';
 /*
  * What the softphone calls directly: a Twilio access token to register the
  * browser, the grant to place an outbound call on, and the controls an agent
- * has over a call they are on: hang up, hold, transfer, and add a third
- * person or take them off again; and who can take
+ * has over a call they are on: hang up, hold, transfer (blind, or asking
+ * the teammate first and then handing the call over or taking it back), add
+ * a third person or take them off again, and read back who is on the call;
+ * and who can take
  * a call, with the agent's own do not disturb. Requests carry the realtime
  * JWT the API issued; the controls also name the agent's own leg, so each one
  * is checked against the live call and answered with what actually happened
@@ -77,6 +81,8 @@ export interface VoiceRouteOptions {
     | 'holdCall'
     | 'transferCall'
     | 'cancelTransfer'
+    | 'completeAskedTransfer'
+    | 'readCallParties'
     | 'addParty'
     | 'removeParty'
     | 'hangUp'
@@ -96,6 +102,7 @@ const REFUSAL_STATUS: Record<CallControlRefusal, number> = {
   'not-connected': 409,
   'transfer-pending': 409,
   'no-transfer-pending': 409,
+  'transfer-ringing': 409,
   'transfer-to-self': 409,
   'target-on-call': 409,
   'target-busy': 409,
@@ -292,14 +299,17 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
 
       const body = TransferCallSchema.safeParse(request.body);
       if (!body.success) {
-        return reply
-          .status(400)
-          .send({ error: 'Bad Request', message: 'targetUserId is required' });
+        return reply.status(400).send({
+          error: 'Bad Request',
+          message:
+            'targetUserId is required, and askFirst must be true or false',
+        });
       }
 
       const result = await flow.transferCall(
         { userId: user.id, legUuid },
         body.data.targetUserId,
+        body.data.askFirst ?? false,
       );
       if (!result.ok) {
         return refuse(reply, result.refusal);
@@ -432,6 +442,47 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         success: true,
         conversationUuid: result.conversationUuid,
       } satisfies VoiceTransferCancelResponse;
+    },
+  );
+
+  fastify.post<{ Params: { legUuid: string } }>(
+    '/api/voice/calls/:legUuid/transfer/complete',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { legUuid } = request.params;
+
+      const result = await flow.completeAskedTransfer({
+        userId: user.id,
+        legUuid,
+      });
+      if (!result.ok) {
+        return refuse(reply, result.refusal);
+      }
+
+      return {
+        success: true,
+        conversationUuid: result.conversationUuid,
+        targetUserId: result.targetUserId,
+      } satisfies VoiceTransferCompleteResponse;
+    },
+  );
+
+  // For a softphone that may have missed a `call_parties`: after its socket
+  // reconnects, or when it answers a transfer that asks first.
+  fastify.get<{ Params: { legUuid: string } }>(
+    '/api/voice/calls/:legUuid/parties',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { legUuid } = request.params;
+
+      const result = await flow.readCallParties({ userId: user.id, legUuid });
+      if (!result.ok) {
+        return refuse(reply, result.refusal);
+      }
+
+      return result.roster satisfies CallParties;
     },
   );
 };

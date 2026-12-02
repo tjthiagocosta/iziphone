@@ -9,18 +9,21 @@ import {
   planHangup,
   planTransferFailure,
   REFUSAL_MESSAGES,
+  readRoster,
   refuseAddParty,
   refuseHold,
   refuseRemoveParty,
   refuseTransfer,
   refuseTransferCancel,
+  refuseTransferCompletion,
   remoteLegOf,
+  rosterOf,
   settleHold,
   transferFailureReasonOf,
   transferOfferOf,
   transferRefusalOf,
 } from './call-control.js';
-import type { CallState, LegMetadata } from './call-state.js';
+import { askedLegOf, type CallState, type LegMetadata } from './call-state.js';
 
 const customer = '+15555550123';
 const line = '+15555550100';
@@ -727,6 +730,199 @@ describe('with a party added to the call', () => {
         { role: 'host', userId: 'user-1', status: 'on-call' },
         { role: 'added-teammate', userId: 'user-2', status: 'on-call' },
       ]);
+    });
+  });
+});
+
+describe('a transfer that asks the teammate first', () => {
+  const asking = { ...transferring, transferAsksFirst: true, held: true };
+  /** The teammate answered on CAleg2 and talks to user-1. */
+  const talking = { ...asking, pendingAgentLegUuids: [] };
+  const teammate = { userId: 'user-2', legUuid: 'CAleg2' };
+  const teammateLeg = agentLeg({ participantId: 'user-2' });
+
+  describe('askedLegOf', () => {
+    test('is the teammate’s leg once they answered, and nothing while it rings', () => {
+      expect(askedLegOf(connectedCall(talking))).toBe('CAleg2');
+      expect(askedLegOf(connectedCall(asking))).toBeUndefined();
+    });
+
+    test('is nothing for a blind transfer, or once the teammate has the call', () => {
+      expect(
+        askedLegOf(
+          connectedCall({ ...transferring, pendingAgentLegUuids: [] }),
+        ),
+      ).toBeUndefined();
+      expect(
+        askedLegOf(
+          connectedCall({
+            ...talking,
+            agentLegUuid: 'CAleg2',
+            activeAgentUserId: 'user-2',
+          }),
+        ),
+      ).toBeUndefined();
+    });
+  });
+
+  describe('refuseTransferCompletion', () => {
+    test('allows the agent who asked, once the teammate answered', () => {
+      expect(
+        refuseTransferCompletion(connectedCall(talking), agentLeg(), request),
+      ).toBeNull();
+    });
+
+    test('refuses while the teammate rings, and for a blind transfer', () => {
+      for (const state of [asking, transferring]) {
+        expect(
+          refuseTransferCompletion(connectedCall(state), agentLeg(), request),
+        ).toBe('transfer-ringing');
+      }
+    });
+
+    test('refuses when nothing is pending, or somebody else started it', () => {
+      expect(
+        refuseTransferCompletion(connectedCall(), agentLeg(), request),
+      ).toBe('no-transfer-pending');
+      expect(
+        refuseTransferCompletion(
+          connectedCall({ ...talking, transferInitiatedBy: 'user-3' }),
+          agentLeg(),
+          request,
+        ),
+      ).toBe('no-transfer-pending');
+    });
+
+    test('refuses the teammate', () => {
+      expect(
+        refuseTransferCompletion(connectedCall(talking), teammateLeg, teammate),
+      ).toBe('not-on-call');
+    });
+  });
+
+  describe('planHangup', () => {
+    test('the teammate who answered takes only their own leg off', () => {
+      expect(planHangup(connectedCall(talking), teammate)).toBe('release-leg');
+    });
+
+    test('the teammate still ringing declines, as on a blind transfer', () => {
+      expect(planHangup(connectedCall(asking), teammate)).toBe('decline-offer');
+    });
+
+    test('the agent who asked takes only their own leg off', () => {
+      for (const state of [asking, talking]) {
+        expect(planHangup(connectedCall(state), request)).toBe('release-leg');
+      }
+    });
+  });
+
+  describe('transferOfferOf', () => {
+    test('says the teammate is being asked, and by whom; the caller is still the caller', () => {
+      expect(transferOfferOf(connectedCall(asking), 'user-1')).toMatchObject({
+        from: customer,
+        callerId: customer,
+        transferredBy: { userId: 'user-1', askFirst: true },
+      });
+    });
+  });
+
+  describe('rosterOf', () => {
+    test('names the agent as host, with the ask and the hold beside the parties', () => {
+      expect(rosterOf(connectedCall({ ...talking, version: 7 }))).toEqual({
+        conversationUuid: 'CAcall1',
+        revision: 7,
+        parties: [
+          { role: 'customer', phoneNumber: customer, status: 'on-call' },
+          { role: 'host', userId: 'user-1', status: 'on-call' },
+        ],
+        held: true,
+        ask: { askedBy: 'user-1', userId: 'user-2', status: 'on-call' },
+      });
+      expect(rosterOf(connectedCall(asking)).ask).toEqual({
+        askedBy: 'user-1',
+        userId: 'user-2',
+        status: 'ringing',
+      });
+    });
+
+    test('has no ask for a blind transfer, and no hold for a call nobody is holding', () => {
+      const roster = rosterOf(connectedCall(), 'declined');
+
+      expect(roster).toEqual({
+        conversationUuid: 'CAcall1',
+        revision: 1,
+        parties: [
+          { role: 'customer', phoneNumber: customer, status: 'on-call' },
+          { role: 'host', userId: 'user-1', status: 'on-call' },
+        ],
+        reason: 'declined',
+      });
+      expect('held' in roster).toBe(false);
+      expect('ask' in rosterOf(connectedCall(transferring))).toBe(false);
+    });
+  });
+
+  describe('readRoster', () => {
+    test('the agent and the teammate they talk to read the call’s roster', () => {
+      const state = connectedCall(talking);
+
+      for (const [leg, who] of [
+        [agentLeg(), request],
+        [teammateLeg, teammate],
+      ] as const) {
+        expect(readRoster(state, leg, who)).toEqual({
+          ok: true,
+          roster: rosterOf(state),
+        });
+      }
+    });
+
+    test('a teammate still ringing, one naming somebody else’s leg, and anybody else are refused', () => {
+      const refused = { ok: false, refusal: 'not-on-call' };
+
+      expect(readRoster(connectedCall(asking), teammateLeg, teammate)).toEqual(
+        refused,
+      );
+      expect(
+        readRoster(connectedCall(talking), agentLeg(), {
+          userId: 'user-2',
+          legUuid: 'CAagent1',
+        }),
+      ).toEqual(refused);
+      expect(
+        readRoster(
+          connectedCall(talking),
+          agentLeg({ participantId: 'user-3' }),
+          { userId: 'user-3', legUuid: 'CAleg3' },
+        ),
+      ).toEqual(refused);
+    });
+
+    test('a teammate added to the call reads it once they joined', () => {
+      const added = {
+        id: 'add-1',
+        party: { kind: 'teammate', userId: 'user-2' },
+        addedBy: 'user-1',
+      } as const;
+      const joined = connectedCall({
+        addition: {
+          ...added,
+          stage: 'joined',
+          legUuid: 'CAleg2',
+          joinedAt: '2026-09-08T12:01:00.000Z',
+        },
+      });
+      const ringing = connectedCall({
+        addition: { ...added, stage: 'ringing', legUuid: 'CAleg2' },
+      });
+
+      expect(readRoster(joined, teammateLeg, teammate)).toMatchObject({
+        ok: true,
+      });
+      expect(readRoster(ringing, teammateLeg, teammate)).toEqual({
+        ok: false,
+        refusal: 'not-on-call',
+      });
     });
   });
 });

@@ -701,14 +701,16 @@ export class TelephonyService {
       if (draft.ending) {
         return { result: false };
       }
+      // A teammate a transfer asks first whose answer was recorded before
+      // their ring was has a leg here already, and it is not ringing.
+      const ringing = legs
+        .map((leg) => leg.legUuid)
+        .filter((legUuid) => !(legUuid in draft.agentLegs));
       for (const leg of legs) {
         draft.agentLegs[leg.legUuid] = leg.userId;
       }
       draft.pendingAgentLegUuids = [
-        ...new Set([
-          ...draft.pendingAgentLegUuids,
-          ...legs.map((leg) => leg.legUuid),
-        ]),
+        ...new Set([...draft.pendingAgentLegUuids, ...ringing]),
       ];
       return { result: true };
     });

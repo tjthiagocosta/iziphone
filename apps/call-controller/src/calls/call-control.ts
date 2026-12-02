@@ -1,7 +1,9 @@
 import {
   type CallControlRefusal,
   type CallEndStatus,
+  type CallParties,
   type CallParty,
+  type CallTransferAsk,
   callLine,
   type IncomingCall,
   type TransferFailureReason,
@@ -11,6 +13,7 @@ import {
   type AddedParty,
   addedLegOf,
   addedTeammateOf,
+  askedLegOf,
   type CallState,
   type LegMetadata,
 } from './call-state.js';
@@ -35,6 +38,7 @@ export const REFUSAL_MESSAGES: Record<CallControlRefusal, string> = {
   'not-connected': 'The call is not connected',
   'transfer-pending': 'A transfer is already ringing for this call',
   'no-transfer-pending': 'No transfer is ringing for this call',
+  'transfer-ringing': 'The teammate has not answered yet',
   'transfer-to-self': 'A call cannot be transferred to yourself',
   'target-on-call': 'That teammate is already on this call',
   'target-busy': 'That teammate is on another call',
@@ -311,6 +315,25 @@ export function refuseTransferCancel(
 }
 
 /**
+ * Whether the agent who asked a teammate first may hand them the call now:
+ * only they, from the leg they are talking on, and only once the teammate
+ * has answered. A blind transfer completes on its own when its teammate
+ * answers, so until then it reads as ringing too.
+ */
+export function refuseTransferCompletion(
+  state: CallState,
+  leg: LegMetadata,
+  request: CallControlRequest,
+): CallControlRefusal | null {
+  const refusal = refuseTransferCancel(state, leg, request);
+  if (refusal) {
+    return refusal;
+  }
+
+  return askedLegOf(state) ? null : 'transfer-ringing';
+}
+
+/**
  * The leg a hangup that names only the call is about: the one the user is
  * talking on, else one the call still tracks for them, which is a ring of
  * theirs or the leg of an agent who handed the call over and has not dropped
@@ -347,6 +370,8 @@ export function ownLegOf(state: CallState, userId: string): string | undefined {
  *
  * - while a transfer rings, the agent handing the call over may leave and the
  *   teammate may turn it down, and the other party stays on the line;
+ * - a teammate a transfer asked first who answered takes only their own leg
+ *   off, and its end calls the transfer off;
  * - once it is answered, the agent who handed it over has a leg that is no
  *   longer the call's, and a hangup they sent a moment too late releases
  *   that leg instead of ending the call for the teammate;
@@ -367,6 +392,9 @@ export function planHangup(
   }
 
   if (state.pendingTransferToUserId) {
+    if (askedLegOf(state) === request.legUuid) {
+      return 'release-leg';
+    }
     const isRingingTarget =
       state.pendingTransferToUserId === request.userId &&
       state.agentLegUuid !== request.legUuid;
@@ -401,18 +429,24 @@ export function planHangup(
 export type TransferFailurePlan = 'return-to-agent' | 'voicemail' | 'end-call';
 
 export function planTransferFailure(state: CallState): TransferFailurePlan {
-  // `removeLeg` forgets the origin leg when the transferring agent leaves.
-  const originIsStillTalking =
-    state.transferOriginLegUuid !== undefined &&
-    state.agentLegUuid === state.transferOriginLegUuid;
-
-  if (originIsStillTalking) {
+  if (originIsStillTalking(state)) {
     return 'return-to-agent';
   }
 
   return state.direction === 'inbound' && state.callerLegUuid
     ? 'voicemail'
     : 'end-call';
+}
+
+/**
+ * Whether the agent who started the pending transfer is still on the call.
+ * `removeLeg` forgets the origin leg when they leave.
+ */
+export function originIsStillTalking(state: CallState): boolean {
+  return (
+    state.transferOriginLegUuid !== undefined &&
+    state.agentLegUuid === state.transferOriginLegUuid
+  );
 }
 
 /** Why a teammate who could not be offered a transfer was refused. */
@@ -468,14 +502,19 @@ function offerOfCallInProgress(state: CallState): IncomingCall {
   };
 }
 
-/** What the teammate is shown while a transfer rings: who is handing it over. */
+/**
+ * What the teammate is shown while a transfer rings: who is handing it over,
+ * and whether they are asking first, which makes the call not theirs yet.
+ */
 export function transferOfferOf(
   state: CallState,
   initiatedBy: string,
 ): IncomingCall {
   return {
     ...offerOfCallInProgress(state),
-    transferredBy: { userId: initiatedBy },
+    transferredBy: state.transferAsksFirst
+      ? { userId: initiatedBy, askFirst: true }
+      : { userId: initiatedBy },
   };
 }
 
@@ -522,6 +561,88 @@ export function callPartiesOf(state: CallState): CallParty[] {
   }
 
   return parties;
+}
+
+/**
+ * The transfer asking a teammate first, while it is under way: who asked,
+ * whom, and whether the teammate still rings or talks to them.
+ */
+function transferAskOf(state: CallState): CallTransferAsk | undefined {
+  const { pendingTransferToUserId: userId, transferInitiatedBy: askedBy } =
+    state;
+  if (!state.transferAsksFirst || !userId || !askedBy) {
+    return undefined;
+  }
+  return {
+    askedBy,
+    userId,
+    status: askedLegOf(state) ? 'on-call' : 'ringing',
+  };
+}
+
+/**
+ * The roster of the call as it is now, the `call_parties` a softphone is
+ * sent or reads back: who is on it (`callPartiesOf`), whether they are on
+ * hold, and the transfer asking a teammate first. `reason` belongs to the
+ * change that is being told, never to a roster read back.
+ */
+export function rosterOf(
+  state: CallState,
+  reason?: TransferFailureReason,
+): CallParties {
+  const ask = transferAskOf(state);
+  return {
+    conversationUuid: state.conversationUuid,
+    revision: state.version,
+    parties: callPartiesOf(state),
+    reason,
+    ...(state.held ? { held: true } : {}),
+    ...(ask ? { ask } : {}),
+  };
+}
+
+/**
+ * Who on a call is sent its roster when it changes, and may read it back:
+ * the agent hosting it, a teammate added to it once they joined, and a
+ * teammate a transfer asks once they answered.
+ */
+function mayReadRoster(
+  state: CallState,
+  leg: LegMetadata,
+  request: CallControlRequest,
+): boolean {
+  if (isHost(state, leg, request)) {
+    return true;
+  }
+
+  const ownsLeg =
+    leg.participantType === 'agent' &&
+    leg.participantId === request.userId &&
+    leg.conversationUuid === state.conversationUuid;
+  const isAddedAndJoined =
+    state.addition?.stage === 'joined' &&
+    addedTeammateOf(state) === request.userId &&
+    state.addition.legUuid === request.legUuid;
+  const isAskedAndTalking =
+    state.pendingTransferToUserId === request.userId &&
+    askedLegOf(state) === request.legUuid;
+
+  return ownsLeg && (isAddedAndJoined || isAskedAndTalking);
+}
+
+/**
+ * Who is on the call, read back by a softphone that may have missed a
+ * roster: the same roster, at the same revision, that it would have been
+ * sent. Anybody else is refused, as for any other control.
+ */
+export function readRoster(
+  state: CallState,
+  leg: LegMetadata,
+  request: CallControlRequest,
+): { ok: true; roster: CallParties } | { ok: false; refusal: 'not-on-call' } {
+  return mayReadRoster(state, leg, request)
+    ? { ok: true, roster: rosterOf(state) }
+    : { ok: false, refusal: 'not-on-call' };
 }
 
 /** What Twilio answered for one leg a hold or resume asked about. */
