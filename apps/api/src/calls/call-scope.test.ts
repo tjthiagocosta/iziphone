@@ -38,6 +38,17 @@ describe('buildCallScope', () => {
     });
   });
 
+  test('lets an agent see a call they were added to, however they came to be on it', () => {
+    // A teammate added to a call is a participant like one it was transferred
+    // to; the match names nobody's way of joining, so it finds them as well.
+    const scope = buildCallScope({ id: 'user-2', role: 'AGENT' }, []);
+
+    expect(scope.OR).toContainEqual({
+      participants: { some: { userId: 'user-2' } },
+    });
+    expect(JSON.stringify(scope)).not.toContain('joinedAs');
+  });
+
   test('is one condition, so a lookup can spread it beside another', () => {
     const scope = buildCallScope({ id: 'user-1', role: 'AGENT' }, ['dept-1']);
 

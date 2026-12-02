@@ -27,6 +27,11 @@ export const IncomingCallSchema = z.object({
    * customer; the softphone resolves the teammate's name from the directory.
    */
   transferredBy: z.object({ userId: z.string() }).optional(),
+  /**
+   * Set when the agent on the call is adding this user to it, as a third
+   * person. `from` is still the customer; the agent stays on the call.
+   */
+  addedBy: z.object({ userId: z.string() }).optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -59,6 +64,52 @@ export const CallTransferOutcomeSchema = z.object({
   targetUserId: z.string(),
   status: z.enum(['completed', 'failed']),
   /** Only with `failed`. */
+  reason: TransferFailureReasonSchema.optional(),
+});
+
+/** Whether a person on a call is talking on it or still being rung. */
+export const CallPartyStatusSchema = z.enum(['ringing', 'on-call']);
+
+/**
+ * One person on a call, by role: the customer and the agent hosting the
+ * call, and the one person the host may add, a teammate or an outside
+ * number. Ids and numbers only; the softphone finds a teammate's name in the
+ * directory.
+ */
+export const CallPartySchema = z.discriminatedUnion('role', [
+  z.object({
+    role: z.literal('customer'),
+    phoneNumber: z.string(),
+    status: CallPartyStatusSchema,
+  }),
+  z.object({
+    role: z.literal('host'),
+    userId: z.string(),
+    status: CallPartyStatusSchema,
+  }),
+  z.object({
+    role: z.literal('added-teammate'),
+    userId: z.string(),
+    status: CallPartyStatusSchema,
+  }),
+  z.object({
+    role: z.literal('added-number'),
+    phoneNumber: z.string(),
+    status: CallPartyStatusSchema,
+  }),
+]);
+
+/**
+ * Who is on a call now, sent whenever that changes to the agent hosting it
+ * and to a teammate added to it. `revision` grows with every change to the
+ * call: a softphone drops a roster older than the one it shows. `reason` is
+ * set only when a party was being added and the add ended without them
+ * joining.
+ */
+export const CallPartiesSchema = z.object({
+  conversationUuid: z.string(),
+  revision: z.number().int().nonnegative(),
+  parties: z.array(CallPartySchema),
   reason: TransferFailureReasonSchema.optional(),
 });
 
@@ -149,6 +200,9 @@ export type IncomingCall = z.infer<typeof IncomingCallSchema>;
 export type CallEnded = z.infer<typeof CallEndedSchema>;
 export type TransferFailureReason = z.infer<typeof TransferFailureReasonSchema>;
 export type CallTransferOutcome = z.infer<typeof CallTransferOutcomeSchema>;
+export type CallPartyStatus = z.infer<typeof CallPartyStatusSchema>;
+export type CallParty = z.infer<typeof CallPartySchema>;
+export type CallParties = z.infer<typeof CallPartiesSchema>;
 export type MessageActivityKind = z.infer<typeof MessageActivityKindSchema>;
 export type MessageActivity = z.infer<typeof MessageActivitySchema>;
 export type AvailabilityState = z.infer<typeof AvailabilityStateSchema>;

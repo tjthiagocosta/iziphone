@@ -1,4 +1,5 @@
 import {
+  AddCallPartySchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   type AvailabilityLookupResponse,
@@ -13,6 +14,7 @@ import {
   TransferCallSchema,
   toE164PhoneNumber,
   type UserAvailability,
+  type VoiceCallPartyResponse,
   type VoiceHangupResponse,
   type VoiceHoldResponse,
   type VoiceTokenResponse,
@@ -23,13 +25,15 @@ import { verifyJWT } from '@repo/events';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { REFUSAL_MESSAGES } from './call-control.js';
 import type { CallFlow } from './call-flow.js';
+import type { AddedParty } from './call-state.js';
 import { OUTBOUND_GRANT_REFUSAL_MESSAGES } from './outbound-grant.js';
 import type { TelephonyService } from './telephony.service.js';
 
 /*
  * What the softphone calls directly: a Twilio access token to register the
  * browser, the grant to place an outbound call on, and the controls an agent
- * has over a call they are on: hang up, hold and transfer; and who can take
+ * has over a call they are on: hang up, hold, transfer, and add a third
+ * person or take them off again; and who can take
  * a call, with the agent's own do not disturb. Requests carry the realtime
  * JWT the API issued; the controls also name the agent's own leg, so each one
  * is checked against the live call and answered with what actually happened
@@ -73,6 +77,8 @@ export interface VoiceRouteOptions {
     | 'holdCall'
     | 'transferCall'
     | 'cancelTransfer'
+    | 'addParty'
+    | 'removeParty'
     | 'hangUp'
   >;
   availability: AvailabilityLookup;
@@ -97,6 +103,13 @@ const REFUSAL_STATUS: Record<CallControlRefusal, number> = {
   'target-offline': 409,
   'call-gone': 409,
   'provider-error': 502,
+  'party-ringing': 409,
+  'party-on-call': 409,
+  'call-on-hold': 409,
+  'add-to-self': 409,
+  'number-on-call': 409,
+  'number-is-line': 409,
+  'no-party': 409,
 };
 
 export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
@@ -300,6 +313,52 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
     },
   );
 
+  fastify.post<{ Params: { legUuid: string } }>(
+    '/api/voice/calls/:legUuid/party',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { legUuid } = request.params;
+
+      const party = addedPartyOf(request.body);
+      if (!party) {
+        return reply.status(400).send({
+          error: 'Bad Request',
+          message: 'Name either a userId or a phoneNumber',
+        });
+      }
+
+      const result = await flow.addParty({ userId: user.id, legUuid }, party);
+      if (!result.ok) {
+        return refuse(reply, result.refusal);
+      }
+
+      return {
+        success: true,
+        conversationUuid: result.conversationUuid,
+      } satisfies VoiceCallPartyResponse;
+    },
+  );
+
+  fastify.post<{ Params: { legUuid: string } }>(
+    '/api/voice/calls/:legUuid/party/remove',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { legUuid } = request.params;
+
+      const result = await flow.removeParty({ userId: user.id, legUuid });
+      if (!result.ok) {
+        return refuse(reply, result.refusal);
+      }
+
+      return {
+        success: true,
+        conversationUuid: result.conversationUuid,
+      } satisfies VoiceCallPartyResponse;
+    },
+  );
+
   // What the transfer picker shows. It only informs the choice: a transfer
   // to somebody who cannot take it is refused on its own when it is asked for.
   fastify.get(
@@ -384,6 +443,22 @@ function refuse(reply: FastifyReply, refusal: CallControlRefusal) {
     message: REFUSAL_MESSAGES[refusal],
     code: refusal,
   });
+}
+
+/**
+ * The party an add request names, with a number in E.164 as the provider
+ * dials it, or null when the body names neither or both.
+ */
+function addedPartyOf(body: unknown): AddedParty | null {
+  const parsed = AddCallPartySchema.safeParse(body);
+  if (!parsed.success) {
+    return null;
+  }
+  if ('userId' in parsed.data) {
+    return { kind: 'teammate', userId: parsed.data.userId };
+  }
+  const phoneNumber = toE164PhoneNumber(parsed.data.phoneNumber);
+  return phoneNumber ? { kind: 'number', phoneNumber } : null;
 }
 
 /** Only reachable behind `requireAuth`, which always sets the user. */

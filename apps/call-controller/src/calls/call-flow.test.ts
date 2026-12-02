@@ -115,6 +115,7 @@ function createFakeRealtime(online: Set<string>) {
     }),
     trackCallParticipants: vi.fn(async () => undefined),
     notifyTransferOutcome: vi.fn(async () => undefined),
+    notifyCallParties: vi.fn(async () => undefined),
   };
 
   return {
@@ -148,6 +149,7 @@ function buildFlow(
     callEnded: vi.fn<(event: unknown) => void>(),
     callMissed: vi.fn<(event: unknown) => void>(),
     callTransferred: vi.fn<(event: unknown) => void>(),
+    callPartyAdded: vi.fn<(event: unknown) => void>(),
     callHeld: vi.fn<(event: unknown) => void>(),
     callResumed: vi.fn<(event: unknown) => void>(),
     callParticipantStatus: vi.fn(async (_event: unknown) => undefined),
@@ -164,6 +166,7 @@ function buildFlow(
     'call:ended': events.callEnded,
     'call:missed': events.callMissed,
     'call:transferred': events.callTransferred,
+    'call:party-added': events.callPartyAdded,
     'call:held': events.callHeld,
     'call:resumed': events.callResumed,
     'call:participant-status': events.callParticipantStatus,
@@ -2491,6 +2494,1074 @@ describe('CallFlow', () => {
         );
         await expect(telephony.getCallState('CAagent1')).resolves.toBeNull();
       });
+    });
+  });
+
+  describe('adding a party', () => {
+    const jordan = { kind: 'teammate', userId: 'user-2' } as const;
+    const outsideNumber = '+15555550103';
+    const number = { kind: 'number', phoneNumber: outsideNumber } as const;
+    const added = { userId: 'user-2', legUuid: 'CAleg2' };
+    const addedJoins = {
+      conversationUuid: 'CAcall1',
+      event: 'participant-join',
+      legUuid: 'CAleg2',
+      participantLabel: 'agent|user-2|nonce',
+    } as const;
+    const numberJoins = {
+      ...addedJoins,
+      participantLabel: 'external|%2B15555550103|nonce',
+    } as const;
+    const customerOnCall = {
+      role: 'customer',
+      phoneNumber: caller,
+      status: 'on-call',
+    } as const;
+    const hostOnCall = {
+      role: 'host',
+      userId: 'user-1',
+      status: 'on-call',
+    } as const;
+
+    /** The answered call, with user-2 online and user-1 adding them on CAleg2. */
+    async function addingTeammate() {
+      const context = await answeredCall();
+      context.online.add('user-2');
+      await expect(context.flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+      return context;
+    }
+
+    /** The same call once user-2 has joined it beside user-1. */
+    async function addedTeammateCall() {
+      const context = await addingTeammate();
+      await context.flow.handleConferenceEvent(addedJoins);
+      return context;
+    }
+
+    test('rings the teammate without holding anybody, and offers them the call with who is adding them', async () => {
+      const { events, realtime, twilio, telephony, claimsOf } =
+        await addingTeammate();
+
+      expect(realtime.offerCall).toHaveBeenLastCalledWith(['user-2'], {
+        conversationUuid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+        callerId: caller,
+        routingType: 'DEPARTMENT',
+        departmentId: 'dept-1',
+        departmentName: 'Support',
+        addedBy: { userId: 'user-1' },
+        metadata: { provider: 'twilio' },
+      });
+      expect(twilio.holds()).toEqual([]);
+      expect(events.callHeld).not.toHaveBeenCalled();
+      expect(twilio.created.at(-1)).toMatchObject({
+        to: expect.stringMatching(/^client:user-2\?/),
+        from: businessNumber,
+        timeout: 20,
+      });
+      const state = await telephony.getCallState('CAcall1');
+      expect(state).toMatchObject({
+        activeAgentUserId: 'user-1',
+        agentLegUuid: 'CAleg1',
+        agentLegs: { CAleg1: 'user-1' },
+        addition: {
+          stage: 'ringing',
+          legUuid: 'CAleg2',
+          party: jordan,
+          addedBy: 'user-1',
+        },
+      });
+      expect(state?.held).toBeFalsy();
+      expect(state?.pendingTransferToUserId).toBeUndefined();
+      // The agent sees the ring; the teammate has the offer, not the roster.
+      expect(realtime.notifyCallParties).toHaveBeenCalledTimes(1);
+      expect(realtime.notifyCallParties).toHaveBeenCalledWith(['user-1'], {
+        conversationUuid: 'CAcall1',
+        revision: state?.version,
+        parties: [
+          customerOnCall,
+          hostOnCall,
+          { role: 'added-teammate', userId: 'user-2', status: 'ringing' },
+        ],
+      });
+      expect(claimsOf('user-2')).toEqual(['CAcall1']);
+      expect(events.callPartyAdded).not.toHaveBeenCalled();
+    });
+
+    test('the teammate joins beside the agent, who keeps the call, and the join is reported once in the write that records it', async () => {
+      const { flow, events, realtime, twilio, telephony, callStateWrites } =
+        await addingTeammate();
+
+      await flow.handleConferenceEvent(addedJoins);
+      await flow.handleConferenceEvent(addedJoins);
+
+      const state = await telephony.getCallState('CAcall1');
+      expect(state).toMatchObject({
+        activeAgentUserId: 'user-1',
+        agentLegUuid: 'CAleg1',
+        agentLegs: { CAleg1: 'user-1' },
+        addition: { stage: 'joined', legUuid: 'CAleg2', party: jordan },
+      });
+      expect(events.callPartyAdded).toHaveBeenCalledTimes(1);
+      expect(events.callPartyAdded).toHaveBeenCalledWith({
+        conversationUuid: 'CAcall1',
+        addedBy: 'user-1',
+        legUuid: 'CAleg2',
+        party: jordan,
+      });
+      expect(
+        writesCarrying(callStateWrites(), 'call:party-added'),
+      ).toHaveLength(1);
+      expect(realtime.notifyCallParties).toHaveBeenCalledTimes(2);
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        {
+          conversationUuid: 'CAcall1',
+          revision: state?.version,
+          parties: [
+            customerOnCall,
+            hostOnCall,
+            { role: 'added-teammate', userId: 'user-2', status: 'on-call' },
+          ],
+        },
+      );
+      expect(events.callTransferred).not.toHaveBeenCalled();
+      expect(twilio.holds()).toEqual([]);
+      expect(twilio.hangups()).toEqual([]);
+    });
+
+    test('a decline fails the add only: the agent and the caller talk on, and both softphones hear why', async () => {
+      const { flow, events, realtime, twilio, telephony, claimsOf } =
+        await addingTeammate();
+
+      await flow.declineOfferedCall('CAcall1', 'user-2');
+
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({
+          parties: [customerOnCall, hostOnCall],
+          reason: 'declined',
+        }),
+      );
+      expect(claimsOf('user-2')).toEqual([]);
+
+      // Twilio then reports the leg that was hung up.
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg2',
+        status: 'canceled',
+      });
+
+      expect(realtime.notifyCallParties).toHaveBeenCalledTimes(2);
+      expect(events.callEnded).not.toHaveBeenCalled();
+      const state = await telephony.getCallState('CAcall1');
+      expect(state).toMatchObject({
+        activeAgentUserId: 'user-1',
+        agentLegUuid: 'CAleg1',
+      });
+      expect(state?.held).toBeFalsy();
+      expect(state?.addition).toBeUndefined();
+    });
+
+    test('a teammate who already joined cannot decline their way off the call', async () => {
+      const { flow, twilio, telephony } = await addedTeammateCall();
+
+      await flow.declineOfferedCall('CAcall1', 'user-2');
+
+      expect(twilio.hangups()).toEqual([]);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        addition: { stage: 'joined', legUuid: 'CAleg2' },
+      });
+    });
+
+    test.each([
+      ['no-answer', 'no-answer'],
+      ['busy', 'declined'],
+      ['failed', 'unavailable'],
+    ] as const)(
+      'a ring that ends with %s fails the add as %s, once although Twilio reports it twice',
+      async (status, reason) => {
+        const { flow, events, realtime, telephony, claimsOf } =
+          await addingTeammate();
+
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAleg2',
+          status,
+        });
+        await flow.handleConferenceEvent({
+          ...addedJoins,
+          event: 'participant-leave',
+        });
+
+        expect(realtime.notifyCallParties).toHaveBeenCalledTimes(2);
+        expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+          ['user-1', 'user-2'],
+          expect.objectContaining({
+            parties: [customerOnCall, hostOnCall],
+            reason,
+          }),
+        );
+        expect(events.callEnded).not.toHaveBeenCalled();
+        expect(claimsOf('user-2')).toEqual([]);
+        const state = await telephony.getCallState('CAcall1');
+        expect(state).toMatchObject({ agentLegUuid: 'CAleg1' });
+        expect(state?.addition).toBeUndefined();
+      },
+    );
+
+    test('refuses a teammate who is offline, busy or on do not disturb, without ringing anybody', async () => {
+      const { flow, online, doNotDisturb, occupyElsewhere, realtime, twilio } =
+        await answeredCall();
+
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: false,
+        refusal: 'target-offline',
+      });
+      online.add('user-2');
+      doNotDisturb.add('user-2');
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: false,
+        refusal: 'target-dnd',
+      });
+      doNotDisturb.delete('user-2');
+      occupyElsewhere('user-2');
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: false,
+        refusal: 'target-busy',
+      });
+
+      expect(twilio.created).toHaveLength(1);
+      expect(realtime.notifyCallParties).not.toHaveBeenCalled();
+      // Each refusal took the add back, so the next one was decided afresh.
+      await expect(flow.addParty(agent, number)).resolves.toMatchObject({
+        ok: true,
+      });
+    });
+
+    test('refuses the agent themselves, a teammate already on the call, the caller’s own number and the line', async () => {
+      const { flow, twilio } = await answeredCall();
+
+      await expect(
+        flow.addParty(agent, { kind: 'teammate', userId: 'user-1' }),
+      ).resolves.toEqual({ ok: false, refusal: 'add-to-self' });
+      await expect(
+        flow.addParty(agent, { kind: 'number', phoneNumber: caller }),
+      ).resolves.toEqual({ ok: false, refusal: 'number-on-call' });
+      await expect(
+        flow.addParty(agent, { kind: 'number', phoneNumber: businessNumber }),
+      ).resolves.toEqual({ ok: false, refusal: 'number-is-line' });
+      expect(twilio.created).toHaveLength(1);
+
+      // User-1 handed the call to user-2, and their leg is not gone yet.
+      const handedOver = await transferringCall();
+      await handedOver.flow.handleConferenceEvent(addedJoins);
+      await expect(
+        handedOver.flow.addParty(added, {
+          kind: 'teammate',
+          userId: 'user-1',
+        }),
+      ).resolves.toEqual({ ok: false, refusal: 'target-on-call' });
+    });
+
+    test('refuses an add while a transfer rings or the caller is on hold', async () => {
+      const transferring = await transferringCall();
+      await expect(transferring.flow.addParty(agent, number)).resolves.toEqual({
+        ok: false,
+        refusal: 'transfer-pending',
+      });
+
+      const { flow } = await answeredCall();
+      await flow.holdCall(agent, true);
+      await expect(flow.addParty(agent, number)).resolves.toEqual({
+        ok: false,
+        refusal: 'call-on-hold',
+      });
+    });
+
+    test('while the party rings, the agent cannot hold, transfer or add anybody else', async () => {
+      const { flow, online, twilio } = await addingTeammate();
+      online.add('user-3');
+
+      await expect(flow.holdCall(agent, true)).resolves.toEqual({
+        ok: false,
+        refusal: 'party-ringing',
+      });
+      await expect(flow.transferCall(agent, 'user-3')).resolves.toEqual({
+        ok: false,
+        refusal: 'party-ringing',
+      });
+      await expect(
+        flow.addParty(agent, { kind: 'teammate', userId: 'user-3' }),
+      ).resolves.toEqual({ ok: false, refusal: 'party-ringing' });
+      await expect(flow.addParty(agent, number)).resolves.toEqual({
+        ok: false,
+        refusal: 'party-ringing',
+      });
+
+      expect(twilio.holds()).toEqual([]);
+      expect(twilio.created).toHaveLength(2);
+    });
+
+    test('while the party is on the call, the call cannot be transferred and nobody else is added', async () => {
+      const { flow, online } = await addedTeammateCall();
+      online.add('user-3');
+
+      await expect(flow.transferCall(agent, 'user-3')).resolves.toEqual({
+        ok: false,
+        refusal: 'party-on-call',
+      });
+      await expect(flow.addParty(agent, number)).resolves.toEqual({
+        ok: false,
+        refusal: 'party-on-call',
+      });
+    });
+
+    test('of two adds at once only one rings', async () => {
+      const { flow, online, twilio } = await answeredCall();
+      online.add('user-2');
+
+      const answers = await Promise.all([
+        flow.addParty(agent, jordan),
+        flow.addParty(agent, number),
+      ]);
+
+      expect(answers.filter((answer) => answer.ok)).toHaveLength(1);
+      expect(answers.filter((answer) => !answer.ok)).toEqual([
+        { ok: false, refusal: 'party-ringing' },
+      ]);
+      expect(twilio.created).toHaveLength(2);
+    });
+
+    test('the added teammate is not the call’s agent: they cannot hold, transfer, add or remove', async () => {
+      const { flow, online } = await addedTeammateCall();
+      online.add('user-3');
+
+      await expect(flow.holdCall(added, true)).resolves.toEqual({
+        ok: false,
+        refusal: 'not-on-call',
+      });
+      await expect(flow.transferCall(added, 'user-3')).resolves.toEqual({
+        ok: false,
+        refusal: 'not-on-call',
+      });
+      await expect(flow.addParty(added, number)).resolves.toEqual({
+        ok: false,
+        refusal: 'not-on-call',
+      });
+      await expect(flow.removeParty(added)).resolves.toEqual({
+        ok: false,
+        refusal: 'not-on-call',
+      });
+    });
+
+    test('hold holds the caller and the teammate on the call, and resume brings both back', async () => {
+      const { flow, events, twilio, telephony } = await addedTeammateCall();
+
+      await expect(flow.holdCall(agent, true)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+        held: true,
+      });
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        held: true,
+        addition: { stage: 'joined' },
+      });
+      await expect(flow.holdCall(agent, false)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+        held: false,
+      });
+
+      const asked = twilio.participantUpdates.map(
+        ({ legUuid, params }) => `${legUuid} ${String(params.hold)}`,
+      );
+      expect(asked.slice(0, 2).sort()).toEqual(['CAcall1 true', 'CAleg2 true']);
+      expect(asked.slice(2).sort()).toEqual(['CAcall1 false', 'CAleg2 false']);
+      expect(events.callHeld).toHaveBeenCalledTimes(1);
+      expect(events.callResumed).toHaveBeenCalledTimes(1);
+    });
+
+    const updatesAsked = (
+      updates: Array<{ legUuid: string; params: Record<string, unknown> }>,
+    ) =>
+      updates.map(({ legUuid, params }) => `${legUuid} ${String(params.hold)}`);
+
+    test('a hold overtaken by an add is taken back: the caller is resumed and the agent is refused', async () => {
+      const { flow, online, events, twilio, telephony } = await answeredCall();
+      online.add('user-2');
+      // The add is taken while Twilio is holding the caller.
+      twilio.whileHolding(async () => {
+        twilio.whileHolding(async () => undefined);
+        await expect(flow.addParty(agent, jordan)).resolves.toMatchObject({
+          ok: true,
+        });
+      });
+
+      await expect(flow.holdCall(agent, true)).resolves.toEqual({
+        ok: false,
+        refusal: 'party-ringing',
+      });
+
+      expect(updatesAsked(twilio.participantUpdates)).toEqual([
+        'CAcall1 true',
+        'CAcall1 false',
+      ]);
+      expect(events.callHeld).not.toHaveBeenCalled();
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.held).toBeFalsy();
+      expect(state).toMatchObject({ addition: { stage: 'ringing' } });
+    });
+
+    test('a hold overtaken by an add whose party already joined is taken back for both', async () => {
+      const { flow, online, events, twilio, telephony } = await answeredCall();
+      online.add('user-2');
+      twilio.whileHolding(async () => {
+        twilio.whileHolding(async () => undefined);
+        await flow.addParty(agent, jordan);
+        await flow.handleConferenceEvent(addedJoins);
+      });
+
+      await expect(flow.holdCall(agent, true)).resolves.toEqual({
+        ok: false,
+        refusal: 'party-ringing',
+      });
+
+      const asked = updatesAsked(twilio.participantUpdates);
+      expect(asked[0]).toBe('CAcall1 true');
+      expect(asked.slice(1).sort()).toEqual(['CAcall1 false', 'CAleg2 false']);
+      expect(events.callHeld).not.toHaveBeenCalled();
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.held).toBeFalsy();
+      expect(state).toMatchObject({ addition: { stage: 'joined' } });
+      // With who is on the call settled, the next hold holds them both.
+      await expect(flow.holdCall(agent, true)).resolves.toMatchObject({
+        ok: true,
+        held: true,
+      });
+    });
+
+    test('a hold that reaches only one of them is taken back, and the agent hears it failed', async () => {
+      const { flow, events, twilio, telephony } = await addedTeammateCall();
+      twilio.failHoldOf('CAleg2', new Error('Twilio is unavailable'));
+
+      await expect(flow.holdCall(agent, true)).resolves.toEqual({
+        ok: false,
+        refusal: 'provider-error',
+      });
+
+      expect(
+        twilio.participantUpdates.map(
+          ({ legUuid, params }) => `${legUuid} ${String(params.hold)}`,
+        ),
+      ).toEqual(['CAcall1 true', 'CAcall1 false']);
+      expect(events.callHeld).not.toHaveBeenCalled();
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.held).toBeFalsy();
+    });
+
+    test('a resume that brings back either of them is a resume', async () => {
+      const { flow, twilio, telephony } = await addedTeammateCall();
+      await flow.holdCall(agent, true);
+      twilio.failHoldOf('CAleg2', new Error('Twilio is unavailable'));
+
+      await expect(flow.holdCall(agent, false)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+        held: false,
+      });
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        held: false,
+      });
+
+      // The agent can hold and resume again to bring the other one back.
+      twilio.failHoldOf('CAleg2', undefined);
+      await expect(flow.holdCall(agent, true)).resolves.toMatchObject({
+        ok: true,
+        held: true,
+      });
+    });
+
+    test('the agent can call off a party still ringing, and one who answers too late is released', async () => {
+      const { flow, events, realtime, twilio, telephony, claimsOf } =
+        await addingTeammate();
+
+      await expect(flow.removeParty(agent)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({
+          parties: [customerOnCall, hostOnCall],
+          reason: 'cancelled',
+        }),
+      );
+      expect(claimsOf('user-2')).toEqual([]);
+      await expect(flow.removeParty(agent)).resolves.toEqual({
+        ok: false,
+        refusal: 'no-party',
+      });
+
+      await flow.handleConferenceEvent(addedJoins);
+
+      expect(twilio.hangups()).toEqual(['CAleg2', 'CAleg2']);
+      expect(events.callPartyAdded).not.toHaveBeenCalled();
+      expect(events.callTransferred).not.toHaveBeenCalled();
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        activeAgentUserId: 'user-1',
+        agentLegUuid: 'CAleg1',
+      });
+    });
+
+    test('the agent can take a party on the call off it, and talks on with the caller', async () => {
+      const { flow, events, realtime, twilio, telephony, claimsOf } =
+        await addedTeammateCall();
+
+      await expect(flow.removeParty(agent)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg2',
+        status: 'completed',
+      });
+
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({ parties: [customerOnCall, hostOnCall] }),
+      );
+      expect(claimsOf('user-2')).toEqual([]);
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+      expect(state).toMatchObject({ agentLegUuid: 'CAleg1' });
+    });
+
+    test('the added teammate hanging up takes only them off the call', async () => {
+      const { flow, events, realtime, twilio, telephony, claimsOf } =
+        await addedTeammateCall();
+
+      await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+        'release-leg',
+      );
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg2',
+        status: 'completed',
+      });
+
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({ parties: [customerOnCall, hostOnCall] }),
+      );
+      expect(claimsOf('user-2')).toEqual([]);
+      expect(claimsOf('user-1')).toEqual(['CAcall1']);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        ending: false,
+        agentLegUuid: 'CAleg1',
+      });
+    });
+
+    test('a teammate still ringing who hangs up turns the add down', async () => {
+      const { flow, realtime, twilio } = await addingTeammate();
+
+      await expect(flow.hangUp('CAcall1', 'user-2', 'CAleg2')).resolves.toBe(
+        'decline-offer',
+      );
+
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({ reason: 'declined' }),
+      );
+    });
+
+    test('the agent hanging up ends the call for everybody on it', async () => {
+      const { flow, events, twilio, claimsOf } = await addedTeammateCall();
+
+      await expect(flow.hangUp('CAcall1', 'user-1', 'CAleg1')).resolves.toBe(
+        'end-call',
+      );
+      expect(twilio.hangups().sort()).toEqual(['CAcall1', 'CAleg1', 'CAleg2']);
+
+      for (const legUuid of ['CAcall1', 'CAleg1', 'CAleg2']) {
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid,
+          status: 'completed',
+        });
+      }
+
+      expect(events.callEnded).toHaveBeenCalledTimes(1);
+      expect(claimsOf('user-1')).toEqual([]);
+      expect(claimsOf('user-2')).toEqual([]);
+    });
+
+    test('the caller leaving a party on the call leaves the agent and the party talking, until one of them leaves too', async () => {
+      const { flow, events, realtime, twilio, telephony } =
+        await addedTeammateCall();
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAcall1',
+        status: 'completed',
+      });
+
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(twilio.hangups()).toEqual([]);
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({
+          parties: [
+            hostOnCall,
+            { role: 'added-teammate', userId: 'user-2', status: 'on-call' },
+          ],
+        }),
+      );
+      // The agent still hosts what is left of the call.
+      await expect(flow.holdCall(agent, true)).resolves.toMatchObject({
+        ok: true,
+        held: true,
+      });
+
+      await expect(flow.hangUp('CAcall1', 'user-2')).resolves.toBe(
+        'release-leg',
+      );
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg2',
+        status: 'completed',
+      });
+
+      expect(events.callEnded).toHaveBeenCalledTimes(1);
+      expect(twilio.hangups()).toContain('CAleg1');
+      await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+    });
+
+    test('the caller leaving while the party still rings ends the call and the ring', async () => {
+      const { flow, events, twilio, claimsOf } = await addingTeammate();
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAcall1',
+        status: 'completed',
+      });
+
+      expect(events.callEnded).toHaveBeenCalledTimes(1);
+      expect(twilio.hangups().sort()).toEqual(['CAleg1', 'CAleg2']);
+      expect(claimsOf('user-2')).toEqual([]);
+    });
+
+    test('a failed dial fails the add, tells the agent and the teammate, and lets the teammate go', async () => {
+      const { flow, online, realtime, twilio, telephony, claimsOf } =
+        await answeredCall();
+      online.add('user-2');
+      twilio.whileCreating(async () => {
+        throw new Error('Twilio is unavailable');
+      });
+
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: false,
+        refusal: 'provider-error',
+      });
+
+      expect(realtime.notifyCallParties).toHaveBeenCalledTimes(1);
+      expect(realtime.notifyCallParties).toHaveBeenCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({
+          parties: [customerOnCall, hostOnCall],
+          reason: 'unavailable',
+        }),
+      );
+      expect(claimsOf('user-2')).toEqual([]);
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+      expect(state).toMatchObject({ agentLegUuid: 'CAleg1' });
+      expect(state?.held).toBeFalsy();
+    });
+
+    test('a number is dialed from the line the call is on, and joins beside the agent', async () => {
+      const { flow, events, realtime, twilio, telephony } =
+        await answeredCall();
+      const startsBefore = events.callStarted.mock.calls.length;
+
+      await expect(flow.addParty(agent, number)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+      expect(twilio.created.at(-1)).toMatchObject({
+        to: outsideNumber,
+        from: businessNumber,
+        timeout: 20,
+      });
+      expect(realtime.offerCall).toHaveBeenCalledTimes(1);
+
+      await flow.handleConferenceEvent(numberJoins);
+
+      expect(events.callPartyAdded).toHaveBeenCalledWith({
+        conversationUuid: 'CAcall1',
+        addedBy: 'user-1',
+        legUuid: 'CAleg2',
+        party: number,
+      });
+      expect(events.callStarted).toHaveBeenCalledTimes(startsBefore);
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1'],
+        expect.objectContaining({
+          parties: [
+            customerOnCall,
+            hostOnCall,
+            {
+              role: 'added-number',
+              phoneNumber: outsideNumber,
+              status: 'on-call',
+            },
+          ],
+        }),
+      );
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        callerLegUuid: 'CAcall1',
+        addition: { stage: 'joined', legUuid: 'CAleg2', party: number },
+      });
+    });
+
+    test('a number that cannot be dialed fails the add, and the log names it only in the provider’s own error', async () => {
+      const { flow, realtime, twilio, telephony, log, telephonyLog } =
+        await answeredCall();
+      // Worded the way the provider words it, number included.
+      const providerError = new Error(
+        `The 'To' number ${outsideNumber} is not a valid phone number.`,
+      );
+      twilio.failWith(outsideNumber, providerError);
+
+      await expect(flow.addParty(agent, number)).resolves.toEqual({
+        ok: false,
+        refusal: 'provider-error',
+      });
+
+      expect(realtime.notifyCallParties).toHaveBeenCalledWith(
+        ['user-1'],
+        expect.objectContaining({
+          parties: [customerOnCall, hostOnCall],
+          reason: 'unavailable',
+        }),
+      );
+      // The flow's own fields and words name no number. The error it passes
+      // on as `err` still carries the provider's message, as every dial that
+      // fails does (a known gap, not this feature's).
+      expect(log.warn).toHaveBeenCalledWith(
+        {
+          err: providerError,
+          conversationUuid: 'CAcall1',
+          partyKind: 'number',
+          teammate: undefined,
+        },
+        'Failed to ring the party being added to a call',
+      );
+      for (const logger of [log, telephonyLog]) {
+        const written = [
+          ...logger.warn.mock.calls,
+          ...logger.info.mock.calls,
+          ...logger.error.mock.calls,
+        ].map(([fields, message]) => {
+          const { err: _err, ...rest } = (fields ?? {}) as Record<
+            string,
+            unknown
+          >;
+          return JSON.stringify([rest, message]);
+        });
+        expect(written.join('\n')).not.toContain('5550103');
+      }
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+    });
+
+    test('on a call the agent placed, the number added is never taken for the customer', async () => {
+      const { flow, events, realtime, twilio, telephony } =
+        await answeredOutboundCall();
+      const host = { userId: 'user-1', legUuid: 'CAagent1' };
+      const numberJoinsOutbound = {
+        ...numberJoins,
+        conversationUuid: 'CAagent1',
+      };
+
+      await expect(flow.addParty(host, number)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAagent1',
+      });
+      expect(twilio.created.at(-1)).toMatchObject({
+        to: outsideNumber,
+        from: businessNumber,
+      });
+      await flow.handleConferenceEvent(numberJoinsOutbound);
+
+      await expect(telephony.getCallState('CAagent1')).resolves.toMatchObject({
+        externalLegUuid: 'CAleg1',
+        addition: { stage: 'joined', legUuid: 'CAleg2' },
+      });
+
+      // The customer leaves; the agent and the number talk on.
+      await flow.handleCallStatus({
+        conversationUuid: 'CAagent1',
+        legUuid: 'CAleg1',
+        status: 'completed',
+      });
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1'],
+        expect.objectContaining({
+          parties: [
+            hostOnCall,
+            {
+              role: 'added-number',
+              phoneNumber: outsideNumber,
+              status: 'on-call',
+            },
+          ],
+        }),
+      );
+
+      // Then the number leaves, and the agent is alone.
+      await flow.handleCallStatus({
+        conversationUuid: 'CAagent1',
+        legUuid: 'CAleg2',
+        status: 'completed',
+      });
+      expect(events.callEnded).toHaveBeenCalledTimes(1);
+      expect(twilio.hangups()).toContain('CAagent1');
+    });
+
+    test('a number that answers after its add was called off is released, not taken for the customer', async () => {
+      const { flow, events, twilio, telephony } = await answeredOutboundCall();
+      const host = { userId: 'user-1', legUuid: 'CAagent1' };
+      await flow.addParty(host, number);
+      await expect(flow.removeParty(host)).resolves.toMatchObject({
+        ok: true,
+      });
+
+      await flow.handleConferenceEvent({
+        ...numberJoins,
+        conversationUuid: 'CAagent1',
+      });
+
+      expect(twilio.hangups()).toEqual(['CAleg2', 'CAleg2']);
+      expect(events.callPartyAdded).not.toHaveBeenCalled();
+      await expect(telephony.getCallState('CAagent1')).resolves.toMatchObject({
+        externalLegUuid: 'CAleg1',
+      });
+    });
+
+    test('an outbound call’s number joins on the leg recorded for it, however Twilio spells it back', async () => {
+      const { flow, events, telephony } = buildFlow();
+      await dialOut(flow);
+      await settle();
+
+      await flow.handleConferenceEvent({
+        conversationUuid: 'CAagent1',
+        conferenceSid: 'CFconference1',
+        event: 'participant-join',
+        legUuid: 'CAleg1',
+        participantLabel: 'external|5555550199|nonce',
+      });
+
+      expect(events.callStarted).toHaveBeenCalledTimes(1);
+      await expect(telephony.getCallState('CAagent1')).resolves.toMatchObject({
+        answered: true,
+        externalLegUuid: 'CAleg1',
+      });
+    });
+
+    test('the talk time runs to the end of the call, not to when the caller left it', async () => {
+      const talk = holdTheClock();
+      const { flow, events } = await addedTeammateCall();
+      talk(60);
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAcall1',
+        status: 'completed',
+      });
+      talk(120);
+
+      await flow.hangUp('CAcall1', 'user-2');
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg2',
+        status: 'completed',
+      });
+
+      expect(events.callEnded).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ conversationUuid: 'CAcall1', duration: 180 }),
+      );
+    });
+
+    test('the agent’s leg ending by itself ends the call for everybody, once', async () => {
+      const { flow, events, twilio, telephony, claimsOf } =
+        await addedTeammateCall();
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAleg1',
+        status: 'completed',
+      });
+
+      expect(twilio.hangups().sort()).toEqual(['CAcall1', 'CAleg2']);
+      for (const legUuid of ['CAcall1', 'CAleg2']) {
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid,
+          status: 'completed',
+        });
+      }
+
+      expect(events.callEnded).toHaveBeenCalledTimes(1);
+      expect(claimsOf('user-2')).toEqual([]);
+      await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+    });
+
+    test('reconciling finds a ringing party’s leg gone, and the add fails as if Twilio had said so', async () => {
+      const { flow, events, realtime, twilio, telephony, claimsOf } =
+        await addingTeammate();
+      twilio.reportLeg('CAleg2', 'no-answer');
+
+      await flow.reconcileWithTwilio();
+
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({
+          parties: [customerOnCall, hostOnCall],
+          reason: 'no-answer',
+        }),
+      );
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(claimsOf('user-2')).toEqual([]);
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+      expect(state).toMatchObject({ agentLegUuid: 'CAleg1' });
+    });
+
+    test('reconciling finds a joined party’s leg gone, and the agent talks on with the caller', async () => {
+      const { flow, events, realtime, twilio, telephony, claimsOf } =
+        await addedTeammateCall();
+      twilio.forgetLeg('CAleg2');
+
+      await flow.reconcileWithTwilio();
+
+      expect(realtime.notifyCallParties).toHaveBeenLastCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({ parties: [customerOnCall, hostOnCall] }),
+      );
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(claimsOf('user-2')).toEqual([]);
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+    });
+
+    test('a teammate who declines before the ring is recorded settles the add, and the leg dialed for it is hung up', async () => {
+      const { flow, online, realtime, twilio, telephony, claimsOf } =
+        await answeredCall();
+      online.add('user-2');
+      twilio.whileCreating(() => flow.declineOfferedCall('CAcall1', 'user-2'));
+
+      // The add was taken; how it ended reached the softphones as the roster.
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      expect(realtime.notifyCallParties).toHaveBeenCalledTimes(1);
+      expect(realtime.notifyCallParties).toHaveBeenCalledWith(
+        ['user-1', 'user-2'],
+        expect.objectContaining({ reason: 'declined' }),
+      );
+      expect(claimsOf('user-2')).toEqual([]);
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+    });
+
+    test('an add the agent calls off before its ring is recorded was still accepted', async () => {
+      const { flow, realtime, twilio, telephony } = await answeredCall();
+      twilio.whileCreating(async () => {
+        await expect(flow.removeParty(agent)).resolves.toMatchObject({
+          ok: true,
+        });
+      });
+
+      await expect(flow.addParty(agent, number)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+
+      expect(twilio.hangups()).toEqual(['CAleg2']);
+      expect(realtime.notifyCallParties).toHaveBeenCalledExactlyOnceWith(
+        ['user-1'],
+        expect.objectContaining({
+          parties: [customerOnCall, hostOnCall],
+          reason: 'cancelled',
+        }),
+      );
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.addition).toBeUndefined();
+    });
+
+    test('a teammate who answers before the ring is recorded joins all the same', async () => {
+      const { flow, online, events, twilio, telephony, claimsOf } =
+        await answeredCall();
+      online.add('user-2');
+      twilio.whileCreating(async () => {
+        twilio.whileCreating(async () => undefined);
+        await flow.handleConferenceEvent(addedJoins);
+      });
+
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+
+      expect(events.callPartyAdded).toHaveBeenCalledTimes(1);
+      expect(twilio.hangups()).toEqual([]);
+      expect(claimsOf('user-2')).toEqual(['CAcall1']);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        addition: { stage: 'joined', legUuid: 'CAleg2' },
+      });
+    });
+
+    test('the call ending while the party is dialed hangs up the leg dialed for them', async () => {
+      const { flow, online, twilio, claimsOf } = await answeredCall();
+      online.add('user-2');
+      twilio.whileCreating(async () => {
+        await flow.hangUp('CAcall1', 'user-1', 'CAleg1');
+      });
+
+      await expect(flow.addParty(agent, jordan)).resolves.toEqual({
+        ok: false,
+        refusal: 'call-gone',
+      });
+
+      expect(twilio.hangups()).toContain('CAleg2');
+      expect(claimsOf('user-2')).toEqual([]);
+    });
+
+    test('renewing the claims keeps the added teammate taken', async () => {
+      const { flow, lapseClaims, claimsOf } = await addedTeammateCall();
+      lapseClaims();
+
+      await flow.renewClaims();
+
+      expect(claimsOf('user-2')).toEqual(['CAcall1']);
     });
   });
 

@@ -86,6 +86,25 @@ export const CallTransferredEventSchema = z.object({
 });
 export type CallTransferredEvent = z.infer<typeof CallTransferredEventSchema>;
 
+/**
+ * Who joined a call because the agent on it added them: a teammate, or an
+ * outside number. The agent who added them stays the call's agent; the
+ * party is a third person on it, not a handover.
+ */
+export const CallPartyAddedEventSchema = z.object({
+  conversationUuid: z.string(),
+  /** The agent hosting the call, who added the party. */
+  addedBy: z.string(),
+  /** The party's own leg. */
+  legUuid: z.string(),
+  party: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('teammate'), userId: z.string() }),
+    z.object({ kind: z.literal('number'), phoneNumber: z.string() }),
+  ]),
+  timestamp: IsoDateTimeSchema,
+});
+export type CallPartyAddedEvent = z.infer<typeof CallPartyAddedEventSchema>;
+
 /** The shape of both `call:held` and `call:resumed`. */
 export const CallHoldEventSchema = z.object({
   conversationUuid: z.string(),
@@ -196,6 +215,7 @@ export const EVENT_SCHEMAS = {
   'call:ended': CallEndedEventSchema,
   'call:missed': CallMissedEventSchema,
   'call:transferred': CallTransferredEventSchema,
+  'call:party-added': CallPartyAddedEventSchema,
   'call:held': CallHoldEventSchema,
   'call:resumed': CallHoldEventSchema,
   'call:participant-status': CallParticipantStatusEventSchema,

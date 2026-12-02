@@ -1,18 +1,26 @@
 import {
   type CallControlRefusal,
   type CallEndStatus,
+  type CallParty,
   callLine,
   type IncomingCall,
   type TransferFailureReason,
   type UnavailableReason,
 } from '@repo/dto';
-import type { CallState, LegMetadata } from './call-state.js';
+import {
+  type AddedParty,
+  addedLegOf,
+  addedTeammateOf,
+  type CallState,
+  type LegMetadata,
+} from './call-state.js';
 
 /*
  * The rules behind an agent's controls over a live call: who may hold,
- * transfer or hang up, and what becomes of the call when a transfer falls
- * through. Pure: every answer comes from the state handed in, so the flow
- * that talks to Twilio has no conditions of its own worth getting wrong.
+ * transfer, add a party or hang up, what becomes of the call when a transfer
+ * falls through, and who is on the call to be told. Pure: every answer comes
+ * from the state handed in, so the flow that talks to Twilio has no
+ * conditions of its own worth getting wrong.
  */
 
 /** Who is asking, and the leg of theirs the request is addressed by. */
@@ -34,6 +42,13 @@ export const REFUSAL_MESSAGES: Record<CallControlRefusal, string> = {
   'target-offline': 'That teammate is not online',
   'call-gone': 'The call has already ended',
   'provider-error': 'The phone provider did not accept the request',
+  'party-ringing': 'Someone added to this call is still ringing',
+  'party-on-call': 'Someone has already been added to this call',
+  'call-on-hold': 'Take the call off hold before adding someone',
+  'add-to-self': 'You are already on this call',
+  'number-on-call': 'That number is already on this call',
+  'number-is-line': 'A call cannot add the line it is on',
+  'no-party': 'Nobody added to this call is there to remove',
 };
 
 /**
@@ -48,17 +63,36 @@ export function remoteLegOf(state: CallState): string | undefined {
 }
 
 /**
- * Both checks every control shares: the request comes from the agent who is
- * talking on this call, through the leg they are talking on, and there is a
- * connected party on the other side. A leg that is only ringing, a leg of
- * another call and the leg of an agent who already handed the call over all
- * fail the first one.
+ * The customer's number: the caller of an inbound call, the number dialed on
+ * an outbound one.
  */
-function refuseUnlessOnConnectedCall(
+export function customerNumberOf(state: CallState): string {
+  return state.direction === 'outbound' ? state.to : state.from;
+}
+
+/**
+ * Whom a hold silences: the other party, and a party the agent added once
+ * they are on the call. A party still ringing is not on the call to hear.
+ */
+export function holdableLegsOf(state: CallState): string[] {
+  const joinedParty =
+    state.addition?.stage === 'joined' ? state.addition.legUuid : undefined;
+  return [remoteLegOf(state), joinedParty].filter(
+    (legUuid): legUuid is string => Boolean(legUuid),
+  );
+}
+
+/**
+ * Whether the request comes from the agent who is talking on this call,
+ * through the leg they are talking on. A leg that is only ringing, a leg of
+ * another call, the leg of an agent who already handed the call over and the
+ * leg of a teammate added to the call all fail.
+ */
+function isHost(
   state: CallState,
   leg: LegMetadata,
   request: CallControlRequest,
-): CallControlRefusal | null {
+): boolean {
   const ownsLeg =
     leg.participantType === 'agent' &&
     leg.participantId === request.userId &&
@@ -67,7 +101,20 @@ function refuseUnlessOnConnectedCall(
     state.agentLegUuid === request.legUuid &&
     state.activeAgentUserId === request.userId;
 
-  if (!ownsLeg || !isTalking) {
+  return ownsLeg && isTalking;
+}
+
+/**
+ * Both checks every control shares: the request comes from the agent
+ * hosting the call (`isHost`), and somebody is on the call to talk to: the
+ * other party, or, once the other party has left, a party the agent added.
+ */
+function refuseUnlessOnConnectedCall(
+  state: CallState,
+  leg: LegMetadata,
+  request: CallControlRequest,
+): CallControlRefusal | null {
+  if (!isHost(state, leg, request)) {
     return 'not-on-call';
   }
 
@@ -75,12 +122,61 @@ function refuseUnlessOnConnectedCall(
     !state.answered ||
     state.ending ||
     state.voicemail ||
-    !remoteLegOf(state)
+    holdableLegsOf(state).length === 0
   ) {
     return 'not-connected';
   }
 
   return null;
+}
+
+/**
+ * Why a party being added keeps the call from changing hands: one still
+ * ringing would join a call that is no longer the agent's, and one on the
+ * call is a conversation the agent cannot hand over.
+ */
+function refuseWhileAdding(state: CallState): CallControlRefusal | null {
+  switch (state.addition?.stage) {
+    case undefined:
+      return null;
+    case 'joined':
+      return 'party-on-call';
+    default:
+      return 'party-ringing';
+  }
+}
+
+/**
+ * Whether a teammate is on the call: talking on it, added to it and joined,
+ * or with a leg that joined it and has not dropped yet. A leg that only rang
+ * is not on the call. The ring an agent lost to whoever answered stays in the
+ * state until Twilio reports it gone, and must not keep that agent from being
+ * handed the call, or added to it, in the meantime.
+ */
+function isOnCall(state: CallState, userId: string): boolean {
+  const hasJoined = Object.entries(state.agentLegs).some(
+    ([legUuid, legUserId]) =>
+      legUserId === userId && !state.pendingAgentLegUuids.includes(legUuid),
+  );
+  const isAddedAndJoined =
+    addedTeammateOf(state) === userId && state.addition?.stage === 'joined';
+
+  return state.activeAgentUserId === userId || hasJoined || isAddedAndJoined;
+}
+
+/**
+ * The legs of this teammate's that the call still lists although they are
+ * not the one talking: rings they lost to whoever answered, not reported
+ * gone yet. A call handed or added to them forgets these first, so that the
+ * end of one is not taken for the end of the ring about to start.
+ */
+export function lostRingsOf(state: CallState, userId: string): string[] {
+  return Object.entries(state.agentLegs)
+    .filter(
+      ([legUuid, legUserId]) =>
+        legUserId === userId && legUuid !== state.agentLegUuid,
+    )
+    .map(([legUuid]) => legUuid);
 }
 
 export function refuseHold(
@@ -96,7 +192,16 @@ export function refuseHold(
   // The transfer holds the other party itself and releases them when it
   // settles; a resume in between would let them hear the agent again while
   // the agent's screen still says they are waiting.
-  return state.pendingTransferToUserId ? 'transfer-pending' : null;
+  if (state.pendingTransferToUserId) {
+    return 'transfer-pending';
+  }
+
+  // A party who answers while the call is on hold would hear the music, and
+  // one who answers after a resume walks into a call they were not told
+  // about; only a party on the call is held with it.
+  return state.addition && state.addition.stage !== 'joined'
+    ? 'party-ringing'
+    : null;
 }
 
 export function refuseTransfer(
@@ -114,20 +219,79 @@ export function refuseTransfer(
     return 'transfer-pending';
   }
 
+  const adding = refuseWhileAdding(state);
+  if (adding) {
+    return adding;
+  }
+
   if (targetUserId === request.userId) {
     return 'transfer-to-self';
   }
 
-  // A leg that only rang is not on the call. The ring an agent lost to
-  // whoever answered stays in the state until Twilio reports it gone, and
-  // must not keep that agent from being handed the call in the meantime.
-  const hasJoined = Object.entries(state.agentLegs).some(
-    ([legUuid, userId]) =>
-      userId === targetUserId && !state.pendingAgentLegUuids.includes(legUuid),
-  );
-  const isOnCall = state.activeAgentUserId === targetUserId || hasJoined;
+  return isOnCall(state, targetUserId) ? 'target-on-call' : null;
+}
 
-  return isOnCall ? 'target-on-call' : null;
+/**
+ * Whether the agent on the call may add this party to it now. One party at
+ * a time, so three people at most; never while a transfer rings or the call
+ * is on hold; never the agent themselves, a teammate already on the call,
+ * the other party's own number or the line the call is on. A number comes
+ * in E.164.
+ */
+export function refuseAddParty(
+  state: CallState,
+  leg: LegMetadata,
+  request: CallControlRequest,
+  party: AddedParty,
+): CallControlRefusal | null {
+  const refusal = refuseUnlessOnConnectedCall(state, leg, request);
+  if (refusal) {
+    return refusal;
+  }
+
+  if (state.pendingTransferToUserId) {
+    return 'transfer-pending';
+  }
+
+  const adding = refuseWhileAdding(state);
+  if (adding) {
+    return adding;
+  }
+
+  if (state.held) {
+    return 'call-on-hold';
+  }
+
+  if (party.kind === 'teammate') {
+    if (party.userId === request.userId) {
+      return 'add-to-self';
+    }
+    return isOnCall(state, party.userId) ? 'target-on-call' : null;
+  }
+
+  if (party.phoneNumber === customerNumberOf(state)) {
+    return 'number-on-call';
+  }
+  return party.phoneNumber === callLine(state) ? 'number-is-line' : null;
+}
+
+/**
+ * Whether the agent on the call may take the party they added off it,
+ * ringing or on the call. Not once the call is ending: its legs are being
+ * hung up already, and the last one to go is what ends it.
+ */
+export function refuseRemoveParty(
+  state: CallState,
+  leg: LegMetadata,
+  request: CallControlRequest,
+): CallControlRefusal | null {
+  if (!isHost(state, leg, request)) {
+    return 'not-on-call';
+  }
+  if (state.ending) {
+    return 'not-connected';
+  }
+  return state.addition ? null : 'no-party';
 }
 
 export function refuseTransferCancel(
@@ -158,6 +322,11 @@ export function ownLegOf(state: CallState, userId: string): string | undefined {
     return state.agentLegUuid;
   }
 
+  const addedLegUuid = addedLegOf(state);
+  if (addedLegUuid && addedTeammateOf(state) === userId) {
+    return addedLegUuid;
+  }
+
   // A leg that joined before a ring: after an answer, a ring still listed
   // is one that lost and is already being hung up.
   const ownLegUuids = Object.keys(state.agentLegs).filter(
@@ -182,7 +351,10 @@ export function ownLegOf(state: CallState, userId: string): string | undefined {
  *   longer the call's, and a hangup they sent a moment too late releases
  *   that leg instead of ending the call for the teammate;
  * - before anybody answered, an agent the call is ringing can only turn it
- *   down, as a decline does: the caller goes on ringing everybody else.
+ *   down, as a decline does: the caller goes on ringing everybody else;
+ * - a teammate the agent is adding can only turn it down too, until they
+ *   join; once on the call they take only themselves off, and the agent and
+ *   the other party talk on.
  */
 export type HangupPlan = 'end-call' | 'release-leg' | 'decline-offer';
 
@@ -200,6 +372,14 @@ export function planHangup(
       state.agentLegUuid !== request.legUuid;
 
     return isRingingTarget ? 'decline-offer' : 'release-leg';
+  }
+
+  const isRingingAddition =
+    addedTeammateOf(state) === request.userId &&
+    state.addition?.stage !== 'joined' &&
+    state.agentLegUuid !== request.legUuid;
+  if (isRingingAddition) {
+    return 'decline-offer';
   }
 
   const isTalking =
@@ -268,14 +448,12 @@ export function transferFailureReasonOf(
 }
 
 /**
- * What the teammate is shown while the transfer rings: the customer as the
- * caller, exactly as for a call routed to them, plus who is handing it over.
+ * What a teammate is shown while a call already under way rings them: the
+ * customer as the caller, exactly as for a call routed to them, on the line
+ * the call is on.
  */
-export function transferOfferOf(
-  state: CallState,
-  initiatedBy: string,
-): IncomingCall {
-  const customer = state.direction === 'outbound' ? state.to : state.from;
+function offerOfCallInProgress(state: CallState): IncomingCall {
+  const customer = customerNumberOf(state);
 
   return {
     conversationUuid: state.conversationUuid,
@@ -286,7 +464,126 @@ export function transferOfferOf(
       state.routingType === 'OUTBOUND' ? undefined : state.routingType,
     departmentId: state.departmentId,
     departmentName: state.departmentName,
-    transferredBy: { userId: initiatedBy },
     metadata: { provider: 'twilio' },
   };
+}
+
+/** What the teammate is shown while a transfer rings: who is handing it over. */
+export function transferOfferOf(
+  state: CallState,
+  initiatedBy: string,
+): IncomingCall {
+  return {
+    ...offerOfCallInProgress(state),
+    transferredBy: { userId: initiatedBy },
+  };
+}
+
+/** What a teammate being added is shown: who is adding them. */
+export function addOfferOf(state: CallState, addedBy: string): IncomingCall {
+  return { ...offerOfCallInProgress(state), addedBy: { userId: addedBy } };
+}
+
+/**
+ * Who is on the call now, for the softphones of the agent hosting it and of
+ * a teammate added to it: the other party while their leg is there, the host
+ * while they talk on it, and the added party, ringing until they join.
+ */
+export function callPartiesOf(state: CallState): CallParty[] {
+  const parties: CallParty[] = [];
+
+  if (remoteLegOf(state)) {
+    parties.push({
+      role: 'customer',
+      phoneNumber: customerNumberOf(state),
+      status: 'on-call',
+    });
+  }
+  if (state.agentLegUuid && state.activeAgentUserId) {
+    parties.push({
+      role: 'host',
+      userId: state.activeAgentUserId,
+      status: 'on-call',
+    });
+  }
+
+  const { addition } = state;
+  if (addition) {
+    const status = addition.stage === 'joined' ? 'on-call' : 'ringing';
+    parties.push(
+      addition.party.kind === 'teammate'
+        ? { role: 'added-teammate', userId: addition.party.userId, status }
+        : {
+            role: 'added-number',
+            phoneNumber: addition.party.phoneNumber,
+            status,
+          },
+    );
+  }
+
+  return parties;
+}
+
+/** What Twilio answered for one leg a hold or resume asked about. */
+export type LegHoldAnswer =
+  | { legUuid: string; answer: 'held' | 'resumed' }
+  /** Twilio no longer has the leg in the conference. */
+  | { legUuid: string; answer: 'gone' }
+  | { legUuid: string; answer: 'failed'; error: unknown };
+
+/**
+ * What a hold or resume of everybody on the call came to. `undoLegUuids`
+ * are legs a hold reached although it did not reach everybody, to be taken
+ * off hold again.
+ */
+export type HoldSettlement =
+  /** Nobody was left on the call to hold or resume. */
+  | { kind: 'gone' }
+  | { kind: 'settled'; held: boolean; undoLegUuids: string[] }
+  /** Twilio refused, and nobody was left held who was not before. */
+  | { kind: 'failed'; error: unknown; undoLegUuids: string[] };
+
+/**
+ * A hold or resume of two legs can go through for one and not the other.
+ * The rule that settles it: the agent is never told the call is on hold
+ * while somebody on it can hear them. A hold that did not reach everybody is
+ * undone for the legs it reached, and answered as no hold. A resume that
+ * brought anybody back is answered as a resume, even with a leg still held:
+ * the agent hears that one is missing, and holding and resuming again
+ * brings them back. A leg Twilio no longer has is left out of both.
+ */
+export function settleHold(
+  hold: boolean,
+  answers: readonly LegHoldAnswer[],
+): HoldSettlement {
+  const present = answers.filter(({ answer }) => answer !== 'gone');
+  if (present.length === 0) {
+    return { kind: 'gone' };
+  }
+
+  const failure = present.find(
+    (leg): leg is Extract<LegHoldAnswer, { answer: 'failed' }> =>
+      leg.answer === 'failed',
+  );
+  const legsThatAnswered = (answer: 'held' | 'resumed') =>
+    present
+      .filter((leg) => leg.answer === answer)
+      .map(({ legUuid }) => legUuid);
+
+  if (hold) {
+    const heldLegs = legsThatAnswered('held');
+    if (heldLegs.length === present.length) {
+      return { kind: 'settled', held: true, undoLegUuids: [] };
+    }
+    return failure
+      ? { kind: 'failed', error: failure.error, undoLegUuids: heldLegs }
+      : { kind: 'settled', held: false, undoLegUuids: heldLegs };
+  }
+
+  if (legsThatAnswered('resumed').length > 0) {
+    return { kind: 'settled', held: false, undoLegUuids: [] };
+  }
+  return failure
+    ? { kind: 'failed', error: failure.error, undoLegUuids: [] }
+    : { kind: 'settled', held: true, undoLegUuids: [] };
 }

@@ -23,6 +23,43 @@ export interface LegMetadata extends CallParticipant {
   conversationUuid: string;
 }
 
+/** Who the agent on a call may add to it: a teammate or an outside number. */
+export type AddedParty =
+  | { kind: 'teammate'; userId: string }
+  | { kind: 'number'; phoneNumber: string };
+
+/**
+ * The one party the agent hosting a call has added to it, from the moment
+ * the add is asked for until the party is gone. Each stage holds only what
+ * is true of it: no leg before one is dialed, no join time before a join.
+ *
+ * - `dialing`: the add is taken, so that a second add at the same moment is
+ *   refused and a teammate who turns the offer down finds it; no leg yet.
+ * - `ringing`: the party's leg is out.
+ * - `joined`: the party is on the call, beside the host and the customer.
+ *
+ * An added teammate is not the call's agent: their leg is here and not in
+ * `agentLegs`, and the host keeps `activeAgentUserId` and `agentLegUuid`.
+ */
+export type PartyAddition = AddRequest &
+  (
+    | { stage: 'dialing' }
+    | { stage: 'ringing'; legUuid: string }
+    | { stage: 'joined'; legUuid: string; joinedAt: string }
+  );
+
+/** One request to add a party, the same through every stage of it. */
+export interface AddRequest {
+  /**
+   * Tells this add from a later one of the same party, so that what is
+   * left of one that failed never settles the next.
+   */
+  id: string;
+  party: AddedParty;
+  /** The agent hosting the call, who asked for the add. */
+  addedBy: string;
+}
+
 export interface CallState {
   /**
    * Grows with every write. A change decided on an older version is refused
@@ -84,6 +121,8 @@ export interface CallState {
   transferInitiatedBy?: string;
   /** The leg of the agent handing the call over, until they leave. */
   transferOriginLegUuid?: string;
+  /** The party the agent on the call added to it; see `PartyAddition`. */
+  addition?: PartyAddition;
   /** A hangup was requested; remaining legs are being torn down. */
   ending: boolean;
   endingRequestedAt?: string;
@@ -108,6 +147,20 @@ export function parseConversationName(
   return conversationName.slice(CONFERENCE_NAME_PREFIX.length) || undefined;
 }
 
+/** The added party's leg, once it is dialed. */
+export function addedLegOf(state: CallState): string | undefined {
+  return state.addition && state.addition.stage !== 'dialing'
+    ? state.addition.legUuid
+    : undefined;
+}
+
+/** The teammate the call is adding or has added, at any stage. */
+export function addedTeammateOf(state: CallState): string | undefined {
+  return state.addition?.party.kind === 'teammate'
+    ? state.addition.party.userId
+    : undefined;
+}
+
 /** Every leg id the state refers to, without duplicates or blanks. */
 export function legUuidsOf(state: CallState): string[] {
   const legs = new Set([
@@ -116,6 +169,7 @@ export function legUuidsOf(state: CallState): string[] {
     state.externalLegUuid,
     ...Object.keys(state.agentLegs),
     ...state.pendingAgentLegUuids,
+    addedLegOf(state),
   ]);
 
   return [...legs].filter((legUuid): legUuid is string => Boolean(legUuid));
@@ -172,9 +226,13 @@ export function occupantsOf(state: CallState): string[] {
     ? []
     : state.pendingAgentLegUuids.map((legUuid) => state.agentLegs[legUuid]);
   const users = new Set(
-    [talking, ...joined, ...ringing, state.pendingTransferToUserId].filter(
-      (userId): userId is string => Boolean(userId),
-    ),
+    [
+      talking,
+      ...joined,
+      ...ringing,
+      state.pendingTransferToUserId,
+      addedTeammateOf(state),
+    ].filter((userId): userId is string => Boolean(userId)),
   );
 
   return [...users];
@@ -214,6 +272,7 @@ export function removeLeg(state: CallState, legUuid: string): void {
   if (state.transferOriginLegUuid === legUuid) {
     state.transferOriginLegUuid = undefined;
   }
+  if (addedLegOf(state) === legUuid) state.addition = undefined;
 }
 
 /** Find who a leg belongs to from the state alone. */
@@ -227,6 +286,13 @@ export function participantOfLeg(
 
   if (state.externalLegUuid === legUuid) {
     return { participantType: 'external', participantId: state.to };
+  }
+
+  if (state.addition && addedLegOf(state) === legUuid) {
+    const { party } = state.addition;
+    return party.kind === 'teammate'
+      ? { participantType: 'agent', participantId: party.userId }
+      : { participantType: 'external', participantId: party.phoneNumber };
   }
 
   const agentUserId = state.agentLegs[legUuid];

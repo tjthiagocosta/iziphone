@@ -46,6 +46,14 @@ function buildFlow() {
       conversationUuid: 'CAcall1',
     })),
     hangUp: vi.fn<() => Promise<HangupOutcome>>(async () => 'end-call'),
+    addParty: vi.fn<() => Promise<CallControlResult>>(async () => ({
+      ok: true,
+      conversationUuid: 'CAcall1',
+    })),
+    removeParty: vi.fn<() => Promise<CallControlResult>>(async () => ({
+      ok: true,
+      conversationUuid: 'CAcall1',
+    })),
   };
 }
 
@@ -585,6 +593,146 @@ describe('voiceRoutes', () => {
 
       expect(response.statusCode).toBe(status);
       expect(response.json()).toMatchObject({ code: refusal });
+    });
+  });
+
+  describe('POST /api/voice/calls/:legUuid/party', () => {
+    const add = (payload: unknown, headers = { authorization }) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/voice/calls/CAleg1/party',
+        headers,
+        payload: payload as Record<string, unknown>,
+      });
+
+    test('requires a bearer token', async () => {
+      const response = await add(
+        { userId: 'user-2' },
+        {} as { authorization: string },
+      );
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.addParty).not.toHaveBeenCalled();
+    });
+
+    test('adds a teammate for the caller of the request, by their own leg', async () => {
+      const response = await add({ userId: 'user-2' });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+      });
+      expect(flow.addParty).toHaveBeenCalledWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        { kind: 'teammate', userId: 'user-2' },
+      );
+    });
+
+    test('adds a number as typed, in the form the provider dials', async () => {
+      const response = await add({ phoneNumber: '(555) 555-0103' });
+
+      expect(response.statusCode).toBe(200);
+      expect(flow.addParty).toHaveBeenCalledWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        { kind: 'number', phoneNumber: '+15555550103' },
+      );
+    });
+
+    test.each([
+      ['no body', undefined],
+      [
+        'both a teammate and a number',
+        { userId: 'user-2', phoneNumber: '+15555550103' },
+      ],
+      ['neither', {}],
+      ['an empty teammate', { userId: '' }],
+      ['a number that cannot be dialed', { phoneNumber: '12' }],
+    ])('answers 400 to %s', async (_name, payload) => {
+      const response = await add(payload);
+
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toEqual({
+        error: 'Bad Request',
+        message: 'Name either a userId or a phoneNumber',
+      });
+      expect(flow.addParty).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['leg-not-found', 404],
+      ['not-on-call', 403],
+      ['not-connected', 409],
+      ['transfer-pending', 409],
+      ['party-ringing', 409],
+      ['party-on-call', 409],
+      ['call-on-hold', 409],
+      ['add-to-self', 409],
+      ['target-on-call', 409],
+      ['target-busy', 409],
+      ['target-dnd', 409],
+      ['target-offline', 409],
+      ['number-on-call', 409],
+      ['number-is-line', 409],
+      ['no-party', 409],
+      ['call-gone', 409],
+      ['provider-error', 502],
+    ] as const)('refuses with %s as %i', async (refusal, status) => {
+      flow.addParty.mockResolvedValue({ ok: false, refusal });
+
+      const response = await add({ userId: 'user-2' });
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toMatchObject({
+        error: 'Refused',
+        code: refusal,
+      });
+    });
+  });
+
+  describe('POST /api/voice/calls/:legUuid/party/remove', () => {
+    const remove = (headers: Record<string, string> = { authorization }) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/voice/calls/CAleg1/party/remove',
+        headers,
+      });
+
+    test('requires a bearer token', async () => {
+      const response = await remove({});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.removeParty).not.toHaveBeenCalled();
+    });
+
+    test('takes the party off the call for the caller of the request', async () => {
+      const response = await remove();
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+      });
+      expect(flow.removeParty).toHaveBeenCalledWith({
+        userId: 'user-1',
+        legUuid: 'CAleg1',
+      });
+    });
+
+    test.each([
+      ['not-on-call', 403, 'Only the agent on the call can do that'],
+      ['no-party', 409, undefined],
+      ['call-gone', 409, undefined],
+    ] as const)('refuses with %s as %i', async (refusal, status, message) => {
+      flow.removeParty.mockResolvedValue({ ok: false, refusal });
+
+      const response = await remove();
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toMatchObject({
+        code: refusal,
+        ...(message ? { message } : {}),
+      });
     });
   });
 

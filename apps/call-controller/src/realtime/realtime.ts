@@ -1,5 +1,6 @@
 import type { Server as HttpServer } from 'node:http';
 import type {
+  CallParties,
   CallTransferOutcome,
   IncomingCall,
   OwnAvailabilityResponse,
@@ -14,6 +15,7 @@ import {
   type CallEndedBroadcaster,
   startCallEndedBroadcaster,
 } from './call-ended-broadcaster.js';
+import { createCallNotices } from './call-notices.js';
 import {
   type MessageActivityRelay,
   startMessageActivityRelay,
@@ -61,6 +63,8 @@ export interface Realtime {
     userIds: string[],
     outcome: CallTransferOutcome,
   ): Promise<void>;
+  /** Tell these users' softphones who is on the call now. */
+  notifyCallParties(userIds: string[], parties: CallParties): Promise<void>;
   /**
    * Start listening for the channels whose only audience is the browsers:
    * `call:ended` and `message:activity`. Call once the app is ready.
@@ -91,6 +95,7 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
     io: server.io,
     log: deps.log,
   });
+  const notices = createCallNotices({ io: server.io, presence });
   let broadcaster: CallEndedBroadcaster | null = null;
   let messageActivity: MessageActivityRelay | null = null;
 
@@ -120,12 +125,10 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
       return presence.addCallParticipants(conversationUuid, userIds);
     },
 
-    async notifyTransferOutcome(userIds, outcome) {
-      const sockets = await presence.socketIdsOf(userIds);
-      for (const socketIds of sockets.values()) {
-        server.io.to(socketIds).emit('call_transfer_outcome', outcome);
-      }
-    },
+    notifyTransferOutcome: (userIds, outcome) =>
+      notices.notifyTransferOutcome(userIds, outcome),
+    notifyCallParties: (userIds, parties) =>
+      notices.notifyCallParties(userIds, parties),
 
     async start() {
       broadcaster = await startCallEndedBroadcaster({

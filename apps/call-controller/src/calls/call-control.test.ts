@@ -1,14 +1,21 @@
 import { CallControlRefusalSchema } from '@repo/dto';
 import { describe, expect, test } from 'vitest';
 import {
+  addOfferOf,
+  callPartiesOf,
+  holdableLegsOf,
+  lostRingsOf,
   ownLegOf,
   planHangup,
   planTransferFailure,
   REFUSAL_MESSAGES,
+  refuseAddParty,
   refuseHold,
+  refuseRemoveParty,
   refuseTransfer,
   refuseTransferCancel,
   remoteLegOf,
+  settleHold,
   transferFailureReasonOf,
   transferOfferOf,
   transferRefusalOf,
@@ -435,6 +442,350 @@ describe('transferRefusalOf', () => {
     ['offline', 'target-offline'],
   ] as const)('refuses a teammate who is %s with %s', (reason, refusal) => {
     expect(transferRefusalOf(reason)).toBe(refusal);
+  });
+});
+
+describe('with a party added to the call', () => {
+  const teammate = { kind: 'teammate', userId: 'user-2' } as const;
+  const number = { kind: 'number', phoneNumber: '+15555550103' } as const;
+  const add = { id: 'add-1', addedBy: 'user-1' };
+  const ringing = {
+    ...add,
+    party: teammate,
+    stage: 'ringing',
+    legUuid: 'CAleg2',
+  } as const;
+  const joined = {
+    ...add,
+    party: teammate,
+    stage: 'joined',
+    legUuid: 'CAleg2',
+    joinedAt: '2026-09-08T12:01:00.000Z',
+  } as const;
+  const addedLeg = agentLeg({ participantId: 'user-2' });
+  const addedRequest = { userId: 'user-2', legUuid: 'CAleg2' };
+
+  describe('refuseAddParty', () => {
+    test('allows the agent on a connected call to add a teammate or a number', () => {
+      expect(
+        refuseAddParty(connectedCall(), agentLeg(), request, teammate),
+      ).toBeNull();
+      expect(
+        refuseAddParty(connectedCall(), agentLeg(), request, number),
+      ).toBeNull();
+    });
+
+    test('refuses anybody but the agent talking on the call, and a call nobody answered', () => {
+      expect(
+        refuseAddParty(
+          connectedCall({ addition: joined }),
+          addedLeg,
+          addedRequest,
+          number,
+        ),
+      ).toBe('not-on-call');
+      expect(
+        refuseAddParty(
+          connectedCall({ answered: false }),
+          agentLeg(),
+          request,
+          number,
+        ),
+      ).toBe('not-connected');
+    });
+
+    test.each([
+      ['a transfer rings', { ...transferring }, 'transfer-pending'],
+      ['a party rings', { addition: ringing }, 'party-ringing'],
+      [
+        'a party is dialed',
+        { addition: { ...add, party: number, stage: 'dialing' } },
+        'party-ringing',
+      ],
+      ['a party is on the call', { addition: joined }, 'party-on-call'],
+      ['the caller is on hold', { held: true }, 'call-on-hold'],
+    ] as const)('refuses while %s', (_while, overrides, refusal) => {
+      expect(
+        refuseAddParty(connectedCall(overrides), agentLeg(), request, {
+          kind: 'teammate',
+          userId: 'user-3',
+        }),
+      ).toBe(refusal);
+    });
+
+    test('refuses the agent themselves and a teammate who joined the call', () => {
+      expect(
+        refuseAddParty(connectedCall(), agentLeg(), request, {
+          kind: 'teammate',
+          userId: 'user-1',
+        }),
+      ).toBe('add-to-self');
+      expect(
+        refuseAddParty(
+          connectedCall({ agentLegs: { CAagent1: 'user-1', CAold: 'user-2' } }),
+          agentLeg(),
+          request,
+          teammate,
+        ),
+      ).toBe('target-on-call');
+    });
+
+    test('allows a teammate whose lost ring Twilio has not reported gone yet', () => {
+      expect(
+        refuseAddParty(
+          connectedCall({
+            agentLegs: { CAagent1: 'user-1', CAlost: 'user-2' },
+            pendingAgentLegUuids: ['CAlost'],
+          }),
+          agentLeg(),
+          request,
+          teammate,
+        ),
+      ).toBeNull();
+    });
+
+    test('refuses the number already on the call and the line it is on, on either direction', () => {
+      const inbound = connectedCall();
+      const outbound = connectedCall({
+        direction: 'outbound',
+        from: line,
+        to: customer,
+        callerLegUuid: undefined,
+        externalLegUuid: 'CAexternal1',
+      });
+      for (const call of [inbound, outbound]) {
+        expect(
+          refuseAddParty(call, agentLeg(), request, {
+            kind: 'number',
+            phoneNumber: customer,
+          }),
+        ).toBe('number-on-call');
+        expect(
+          refuseAddParty(call, agentLeg(), request, {
+            kind: 'number',
+            phoneNumber: line,
+          }),
+        ).toBe('number-is-line');
+      }
+    });
+  });
+
+  describe('refuseRemoveParty', () => {
+    test('allows the agent while a party rings or is on the call', () => {
+      for (const addition of [ringing, joined]) {
+        expect(
+          refuseRemoveParty(connectedCall({ addition }), agentLeg(), request),
+        ).toBeNull();
+      }
+    });
+
+    test('refuses the added party, a call with nobody added and a call that is ending', () => {
+      expect(
+        refuseRemoveParty(
+          connectedCall({ addition: joined }),
+          addedLeg,
+          addedRequest,
+        ),
+      ).toBe('not-on-call');
+      expect(refuseRemoveParty(connectedCall(), agentLeg(), request)).toBe(
+        'no-party',
+      );
+      expect(
+        refuseRemoveParty(
+          connectedCall({ addition: joined, ending: true }),
+          agentLeg(),
+          request,
+        ),
+      ).toBe('not-connected');
+    });
+  });
+
+  test('a hold is refused while the party rings and allowed once they are on the call', () => {
+    expect(
+      refuseHold(connectedCall({ addition: ringing }), agentLeg(), request),
+    ).toBe('party-ringing');
+    expect(
+      refuseHold(connectedCall({ addition: joined }), agentLeg(), request),
+    ).toBeNull();
+  });
+
+  test('a hold is allowed with only the added party left on the call', () => {
+    expect(
+      refuseHold(
+        connectedCall({ addition: joined, callerLegUuid: undefined }),
+        agentLeg(),
+        request,
+      ),
+    ).toBeNull();
+  });
+
+  test('a transfer is refused while the party rings or is on the call', () => {
+    expect(
+      refuseTransfer(
+        connectedCall({ addition: ringing }),
+        agentLeg(),
+        request,
+        'user-3',
+      ),
+    ).toBe('party-ringing');
+    expect(
+      refuseTransfer(
+        connectedCall({ addition: joined }),
+        agentLeg(),
+        request,
+        'user-3',
+      ),
+    ).toBe('party-on-call');
+  });
+
+  describe('planHangup and ownLegOf', () => {
+    test('the added teammate’s leg is theirs at every stage', () => {
+      expect(ownLegOf(connectedCall({ addition: ringing }), 'user-2')).toBe(
+        'CAleg2',
+      );
+      expect(ownLegOf(connectedCall({ addition: joined }), 'user-2')).toBe(
+        'CAleg2',
+      );
+    });
+
+    test('a teammate still ringing declines; one on the call leaves alone; the agent ends it', () => {
+      expect(
+        planHangup(connectedCall({ addition: ringing }), addedRequest),
+      ).toBe('decline-offer');
+      expect(
+        planHangup(connectedCall({ addition: joined }), addedRequest),
+      ).toBe('release-leg');
+      expect(planHangup(connectedCall({ addition: joined }), request)).toBe(
+        'end-call',
+      );
+    });
+  });
+
+  test('holdableLegsOf is the other party and a party on the call, never one ringing', () => {
+    expect(holdableLegsOf(connectedCall({ addition: ringing }))).toEqual([
+      'CAcall1',
+    ]);
+    expect(holdableLegsOf(connectedCall({ addition: joined }))).toEqual([
+      'CAcall1',
+      'CAleg2',
+    ]);
+    expect(
+      holdableLegsOf(
+        connectedCall({ addition: joined, callerLegUuid: undefined }),
+      ),
+    ).toEqual(['CAleg2']);
+  });
+
+  test('lostRingsOf names the rings of a teammate that lost, never the leg the agent talks on', () => {
+    const call = connectedCall({
+      agentLegs: { CAagent1: 'user-1', CAlost: 'user-2', CAother: 'user-3' },
+    });
+    expect(lostRingsOf(call, 'user-2')).toEqual(['CAlost']);
+    expect(lostRingsOf(call, 'user-1')).toEqual([]);
+  });
+
+  test('addOfferOf shows the call in progress and who is adding the teammate', () => {
+    expect(addOfferOf(connectedCall(), 'user-1')).toEqual({
+      conversationUuid: 'CAcall1',
+      from: customer,
+      to: line,
+      callerId: customer,
+      routingType: 'DEPARTMENT',
+      departmentId: 'dept-1',
+      departmentName: 'Support',
+      addedBy: { userId: 'user-1' },
+      metadata: { provider: 'twilio' },
+    });
+  });
+
+  describe('callPartiesOf', () => {
+    test('names the customer, the agent hosting the call and the party, ringing until they join', () => {
+      expect(callPartiesOf(connectedCall({ addition: ringing }))).toEqual([
+        { role: 'customer', phoneNumber: customer, status: 'on-call' },
+        { role: 'host', userId: 'user-1', status: 'on-call' },
+        { role: 'added-teammate', userId: 'user-2', status: 'ringing' },
+      ]);
+      expect(
+        callPartiesOf(
+          connectedCall({
+            addition: { ...joined, party: number },
+          }),
+        ),
+      ).toContainEqual({
+        role: 'added-number',
+        phoneNumber: '+15555550103',
+        status: 'on-call',
+      });
+    });
+
+    test('leaves out the customer once they have left', () => {
+      expect(
+        callPartiesOf(
+          connectedCall({ addition: joined, callerLegUuid: undefined }),
+        ),
+      ).toEqual([
+        { role: 'host', userId: 'user-1', status: 'on-call' },
+        { role: 'added-teammate', userId: 'user-2', status: 'on-call' },
+      ]);
+    });
+  });
+});
+
+describe('settleHold', () => {
+  const error = new Error('Twilio is unavailable');
+
+  test('a hold that reached everybody is a hold', () => {
+    expect(
+      settleHold(true, [
+        { legUuid: 'CAcall1', answer: 'held' },
+        { legUuid: 'CAleg2', answer: 'held' },
+      ]),
+    ).toEqual({ kind: 'settled', held: true, undoLegUuids: [] });
+  });
+
+  test('a hold that reached only some is undone for them and fails', () => {
+    expect(
+      settleHold(true, [
+        { legUuid: 'CAcall1', answer: 'held' },
+        { legUuid: 'CAleg2', answer: 'failed', error },
+      ]),
+    ).toEqual({ kind: 'failed', error, undoLegUuids: ['CAcall1'] });
+  });
+
+  test('a hold Twilio answered as no hold for one leg is undone for the other', () => {
+    expect(
+      settleHold(true, [
+        { legUuid: 'CAcall1', answer: 'held' },
+        { legUuid: 'CAleg2', answer: 'resumed' },
+      ]),
+    ).toEqual({ kind: 'settled', held: false, undoLegUuids: ['CAcall1'] });
+  });
+
+  test('a resume that brought anybody back is a resume', () => {
+    expect(
+      settleHold(false, [
+        { legUuid: 'CAcall1', answer: 'resumed' },
+        { legUuid: 'CAleg2', answer: 'failed', error },
+      ]),
+    ).toEqual({ kind: 'settled', held: false, undoLegUuids: [] });
+  });
+
+  test('a resume that brought nobody back fails', () => {
+    expect(
+      settleHold(false, [{ legUuid: 'CAcall1', answer: 'failed', error }]),
+    ).toEqual({ kind: 'failed', error, undoLegUuids: [] });
+  });
+
+  test('a leg Twilio no longer has is left out, and nobody left means the call is gone', () => {
+    expect(
+      settleHold(true, [
+        { legUuid: 'CAcall1', answer: 'gone' },
+        { legUuid: 'CAleg2', answer: 'held' },
+      ]),
+    ).toEqual({ kind: 'settled', held: true, undoLegUuids: [] });
+    expect(settleHold(true, [{ legUuid: 'CAcall1', answer: 'gone' }])).toEqual({
+      kind: 'gone',
+    });
   });
 });
 

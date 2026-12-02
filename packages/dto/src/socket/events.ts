@@ -4,6 +4,7 @@ import type {
   AuthRefreshed,
   CallAccepted,
   CallEnded,
+  CallParties,
   CallRejected,
   CallTransferOutcome,
   IncomingCall,
@@ -23,6 +24,7 @@ export interface ServerToClientEvents {
   incoming_call: (data: IncomingCall) => void;
   call_ended: (data: CallEnded) => void;
   call_transfer_outcome: (data: CallTransferOutcome) => void;
+  call_parties: (data: CallParties) => void;
   message_activity: (data: MessageActivity) => void;
   user_availability: (data: UserAvailability) => void;
   'auth:refreshed': (data: AuthRefreshed) => void;

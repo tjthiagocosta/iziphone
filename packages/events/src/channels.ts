@@ -12,9 +12,9 @@
  * browsers it holds sockets for and never acts on what they say. A channel is
  * never used in both directions.
  *
- * Hold and transfer are not commands: an agent asks the call controller for
- * them directly, because only it can check the request against the live call
- * and answer with what happened.
+ * Hold, transfer and adding a party are not commands: an agent asks the call
+ * controller for them directly, because only it can check the request
+ * against the live call and answer with what happened.
  */
 
 export const CHANNELS = {
@@ -28,6 +28,8 @@ export const CHANNELS = {
   CALL_MISSED: 'call:missed',
   /** A transfer completed. */
   CALL_TRANSFERRED: 'call:transferred',
+  /** A party the agent on the call added to it joined. */
+  CALL_PARTY_ADDED: 'call:party-added',
   /** The other party was put on hold. */
   CALL_HELD: 'call:held',
   /** The other party was taken off hold. */
@@ -57,6 +59,7 @@ export const EVENT_CHANNELS = [
   CHANNELS.CALL_ENDED,
   CHANNELS.CALL_MISSED,
   CHANNELS.CALL_TRANSFERRED,
+  CHANNELS.CALL_PARTY_ADDED,
   CHANNELS.CALL_HELD,
   CHANNELS.CALL_RESUMED,
   CHANNELS.CALL_PARTICIPANT_STATUS,

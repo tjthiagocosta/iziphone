@@ -5,6 +5,7 @@ import {
   CallHoldEventSchema,
   CallIncomingEventSchema,
   CallMissedEventSchema,
+  CallPartyAddedEventSchema,
   CallRecordingReadyEventSchema,
   CallStartedEventSchema,
   CHANNEL_SCHEMAS,
@@ -178,5 +179,52 @@ describe('CallHoldEventSchema', () => {
       CallHoldEventSchema.parse({ ...base, userId: 'user-1', legUuid: 'CA1' })
         .userId,
     ).toBe('user-1');
+  });
+});
+
+describe('CallPartyAddedEventSchema', () => {
+  const base = {
+    conversationUuid: 'conv-1',
+    addedBy: 'user-1',
+    legUuid: 'CA2',
+    timestamp: '2026-04-21T12:00:00.000Z',
+  };
+
+  test('names a teammate by id, or an outside number', () => {
+    expect(
+      CallPartyAddedEventSchema.parse({
+        ...base,
+        party: { kind: 'teammate', userId: 'user-2' },
+      }).party,
+    ).toEqual({ kind: 'teammate', userId: 'user-2' });
+    expect(
+      CallPartyAddedEventSchema.parse({
+        ...base,
+        party: { kind: 'number', phoneNumber: '+15555550142' },
+      }).party,
+    ).toEqual({ kind: 'number', phoneNumber: '+15555550142' });
+  });
+
+  test('refuses a party that is neither, and an add with no leg or nobody adding', () => {
+    expect(
+      CallPartyAddedEventSchema.safeParse({
+        ...base,
+        party: { kind: 'teammate', phoneNumber: '+15555550142' },
+      }).success,
+    ).toBe(false);
+    const { legUuid: _leg, ...withoutLeg } = base;
+    expect(
+      CallPartyAddedEventSchema.safeParse({
+        ...withoutLeg,
+        party: { kind: 'teammate', userId: 'user-2' },
+      }).success,
+    ).toBe(false);
+    const { addedBy: _by, ...withoutHost } = base;
+    expect(
+      CallPartyAddedEventSchema.safeParse({
+        ...withoutHost,
+        party: { kind: 'teammate', userId: 'user-2' },
+      }).success,
+    ).toBe(false);
   });
 });

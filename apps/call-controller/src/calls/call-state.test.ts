@@ -33,6 +33,64 @@ function buildState(overrides: Partial<CallState> = {}): CallState {
   };
 }
 
+describe('a party added to the call', () => {
+  const add = { id: 'add-1', addedBy: 'user-1' };
+  const teammate = { kind: 'teammate', userId: 'user-3' } as const;
+  const number = { kind: 'number', phoneNumber: '+15555550103' } as const;
+
+  test('their leg is one of the call’s, and whose it is is known', () => {
+    const withTeammate = buildState({
+      addition: {
+        ...add,
+        party: teammate,
+        stage: 'ringing',
+        legUuid: 'CAleg3',
+      },
+    });
+    const withNumber = buildState({
+      addition: { ...add, party: number, stage: 'ringing', legUuid: 'CAleg3' },
+    });
+
+    expect(legUuidsOf(withTeammate)).toContain('CAleg3');
+    expect(participantOfLeg(withTeammate, 'CAleg3')).toEqual({
+      participantType: 'agent',
+      participantId: 'user-3',
+    });
+    expect(participantOfLeg(withNumber, 'CAleg3')).toEqual({
+      participantType: 'external',
+      participantId: '+15555550103',
+    });
+  });
+
+  test('a teammate is occupied from the moment the add is taken, before any leg', () => {
+    const dialing = buildState({
+      activeAgentUserId: 'user-1',
+      addition: { ...add, party: teammate, stage: 'dialing' },
+    });
+
+    expect(occupantsOf(dialing)).toEqual(['user-1', 'user-3']);
+    expect(usersLetGo(dialing, { ...dialing, addition: undefined })).toEqual([
+      'user-3',
+    ]);
+  });
+
+  test('removing their leg forgets the add', () => {
+    const state = buildState({
+      addition: {
+        ...add,
+        party: teammate,
+        stage: 'joined',
+        legUuid: 'CAleg3',
+        joinedAt: '2026-09-08T12:01:00.000Z',
+      },
+    });
+
+    removeLeg(state, 'CAleg3');
+
+    expect(state.addition).toBeUndefined();
+  });
+});
+
 describe('conversation names', () => {
   test('round-trip through the Twilio friendly name', () => {
     expect(conversationNameFor('CAcall1')).toBe('call-CAcall1');

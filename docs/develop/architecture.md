@@ -115,7 +115,8 @@ Channel names live in `packages/events`:
 | `call:ended` | call-controller | Call finished. Its duration is talk time from the first answer, on the controller's clock; 0 when nobody answered |
 | `call:missed` | call-controller | Nobody answered: the caller was sent to voicemail, or hung up while it rang. Stays missed whatever `call:ended` says |
 | `call:transferred` | call-controller | Transfer completed. The teammate is added to the call's participants; the call's `userId` stays as it was ([0026](../decisions/0026-a-call-names-every-agent-who-handled-it.md)) |
-| `call:held`, `call:resumed` | call-controller | The other party was put on hold, or taken off it |
+| `call:party-added` | call-controller | A teammate or an outside number the host added joined the call. An added teammate is added to the call's participants as `ADDED`; both kinds go on the timeline; the call's `userId` and agent leg stay the host's ([0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md)) |
+| `call:held`, `call:resumed` | call-controller | The other party was put on hold, or taken off it (with an added party on the call, both are) |
 | `call:participant-status` | call-controller | Participant joined, left, muted, held |
 | `call:recording-ready` | call-controller | Recording available |
 | `call:transcription-ready` | call-controller | Transcript available |
@@ -217,12 +218,18 @@ is ten minutes old, and the API sweeps from the same age. Each side keeps its
 own `STATUS_UNKNOWN_AFTER_MS` because they deploy separately. See
 [decision 0023](../decisions/0023-a-text-that-did-not-arrive-says-so.md).
 
-Hold and transfer are not commands. The softphone asks the call controller for
-them directly (`POST /api/voice/calls/:legUuid/hold`, `/transfer` and
-`/transfer/cancel`, with the realtime JWT), because only the controller can
-check the request against the live call and answer with what happened. How a
-transfer ended reaches the softphones as the `call_transfer_outcome` socket
-event.
+Hold, transfer and adding a party are not commands. The softphone asks the
+call controller for them directly (`POST /api/voice/calls/:legUuid/hold`,
+`/transfer`, `/transfer/cancel`, `/party` and `/party/remove`, with the
+realtime JWT), because only the controller can check the request against the
+live call and answer with what happened. How a transfer ended reaches the
+softphones as the `call_transfer_outcome` socket event. Who is on a call the
+host added somebody to reaches the host's and an added teammate's softphones
+as the `call_parties` socket event: the other party, the host and the added
+party with whether they ring or are on the call, a `revision` that grows with
+every change, and the reason when an add did not go through. A teammate
+being added is offered the call as `incoming_call` with `addedBy`. See
+[decision 0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md).
 
 An outbound call starts the same way: the softphone asks
 `POST /api/voice/outbound-grants` for a grant to call a number from one of the

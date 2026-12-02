@@ -148,12 +148,18 @@ export const CallRecordingSummarySchema = z.object({
 });
 
 /** How an agent came to be on a call. */
-export const CallJoinedAsSchema = z.enum(['ANSWERED', 'TRANSFERRED', 'PLACED']);
+export const CallJoinedAsSchema = z.enum([
+  'ANSWERED',
+  'TRANSFERRED',
+  'PLACED',
+  'ADDED',
+]);
 
 /**
- * An agent who was on a call: who answered it, who placed it, and each
- * teammate it was transferred to. `name` is what colleagues know them by,
- * their email when they have no name, and stays after they are deleted.
+ * An agent who was on a call: who answered it, who placed it, each
+ * teammate it was transferred to, and a teammate added to it. `name` is what
+ * colleagues know them by, their email when they have no name, and stays
+ * after they are deleted.
  */
 export const CallParticipantSummarySchema = z.object({
   userId: z.string(),

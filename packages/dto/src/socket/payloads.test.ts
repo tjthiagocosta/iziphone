@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   CallEndedSchema,
+  CallPartiesSchema,
   CallTransferOutcomeSchema,
   IncomingCallSchema,
   MessageActivitySchema,
@@ -62,6 +63,87 @@ describe('IncomingCallSchema', () => {
     ).toEqual({ userId: 'user-1' });
     expect(
       IncomingCallSchema.safeParse({ ...offer, transferredBy: {} }).success,
+    ).toBe(false);
+  });
+});
+
+describe('IncomingCallSchema addedBy', () => {
+  const offer = {
+    conversationUuid: 'conv-1',
+    from: '+15555550123',
+    to: '+15555550100',
+  };
+
+  test('an offer to join a call names the agent adding the teammate by id', () => {
+    const parsed = IncomingCallSchema.parse({
+      ...offer,
+      addedBy: { userId: 'user-1' },
+    });
+    expect(parsed.addedBy).toEqual({ userId: 'user-1' });
+    expect(parsed.transferredBy).toBeUndefined();
+    expect(IncomingCallSchema.parse(offer).addedBy).toBeUndefined();
+    expect(
+      IncomingCallSchema.safeParse({ ...offer, addedBy: {} }).success,
+    ).toBe(false);
+  });
+});
+
+describe('CallPartiesSchema', () => {
+  const roster = {
+    conversationUuid: 'conv-1',
+    revision: 7,
+    parties: [
+      { role: 'customer', phoneNumber: '+15555550123', status: 'on-call' },
+      { role: 'host', userId: 'user-1', status: 'on-call' },
+      { role: 'added-teammate', userId: 'user-2', status: 'ringing' },
+    ],
+  };
+
+  test('lists everybody on the call by role, with ids and numbers only', () => {
+    expect(CallPartiesSchema.parse(roster)).toEqual(roster);
+    expect(
+      CallPartiesSchema.parse({
+        ...roster,
+        parties: [
+          { role: 'host', userId: 'user-1', status: 'on-call' },
+          {
+            role: 'added-number',
+            phoneNumber: '+15555550142',
+            status: 'on-call',
+            name: 'Someone',
+          },
+        ],
+      }).parties[1],
+    ).toEqual({
+      role: 'added-number',
+      phoneNumber: '+15555550142',
+      status: 'on-call',
+    });
+  });
+
+  test('says why an add ended without the party joining, with the transfer reasons', () => {
+    expect(
+      CallPartiesSchema.parse({ ...roster, reason: 'declined' }).reason,
+    ).toBe('declined');
+    expect(
+      CallPartiesSchema.safeParse({ ...roster, reason: 'hung-up' }).success,
+    ).toBe(false);
+  });
+
+  test('refuses a party with the wrong kind of id for its role, or an unknown status', () => {
+    expect(
+      CallPartiesSchema.safeParse({
+        ...roster,
+        parties: [
+          { role: 'host', phoneNumber: '+15555550123', status: 'on-call' },
+        ],
+      }).success,
+    ).toBe(false);
+    expect(
+      CallPartiesSchema.safeParse({
+        ...roster,
+        parties: [{ role: 'host', userId: 'user-1', status: 'held' }],
+      }).success,
     ).toBe(false);
   });
 });

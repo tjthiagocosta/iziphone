@@ -49,11 +49,12 @@ enum TelephonyProvider {
 }
 
 /// How an agent came to be on a call: they answered it ringing, a teammate
-/// transferred it to them, or they placed it.
+/// transferred it to them, they placed it, or the agent on it added them.
 enum CallJoinedAs {
   ANSWERED
   TRANSFERRED
   PLACED
+  ADDED
 }
 
 enum MessageDirection {

@@ -87,9 +87,28 @@ export const VoiceTransferCancelResponseSchema = z.object({
 });
 
 /**
- * Why the controller refused a hold, a transfer or a cancel. Sent as `code`
- * next to a readable `message`, so the softphone can word the ones that name
- * a teammate itself.
+ * Who the agent on a call adds to it: a teammate, by user id, or an outside
+ * number, as a person types it. One or the other, never both: an object with
+ * both keys, or with neither, is refused.
+ */
+export const AddCallPartySchema = z.union([
+  z.strictObject({ userId: EntityIdSchema }),
+  z.strictObject({ phoneNumber: PhoneNumberInputSchema }),
+]);
+
+/**
+ * The added party is ringing, or the one on the call is off it. Who is on
+ * the call from then on arrives as `call_parties`.
+ */
+export const VoiceCallPartyResponseSchema = z.object({
+  success: z.literal(true),
+  conversationUuid: z.string(),
+});
+
+/**
+ * Why the controller refused a hold, a transfer, a cancel, or adding or
+ * removing a party. Sent as `code` next to a readable `message`, so the
+ * softphone can word the ones that name a teammate itself.
  */
 export const CallControlRefusalSchema = z.enum([
   'leg-not-found',
@@ -106,6 +125,19 @@ export const CallControlRefusalSchema = z.enum([
   'target-offline',
   'call-gone',
   'provider-error',
+  /** A party added to the call is still ringing. */
+  'party-ringing',
+  /** A party added to the call is on it. */
+  'party-on-call',
+  /** The call is on hold; nobody is added to a call nobody can hear. */
+  'call-on-hold',
+  'add-to-self',
+  /** The number to add is the other party's own. */
+  'number-on-call',
+  /** The number to add is the line the call is on. */
+  'number-is-line',
+  /** Nobody added to the call is there to remove. */
+  'no-party',
 ]);
 
 /** Most teammates one availability request may ask about. */
@@ -160,6 +192,10 @@ export type TransferCall = z.infer<typeof TransferCallSchema>;
 export type VoiceTransferResponse = z.infer<typeof VoiceTransferResponseSchema>;
 export type VoiceTransferCancelResponse = z.infer<
   typeof VoiceTransferCancelResponseSchema
+>;
+export type AddCallParty = z.infer<typeof AddCallPartySchema>;
+export type VoiceCallPartyResponse = z.infer<
+  typeof VoiceCallPartyResponseSchema
 >;
 export type CallControlRefusal = z.infer<typeof CallControlRefusalSchema>;
 export type AvailabilityLookupQuery = z.infer<

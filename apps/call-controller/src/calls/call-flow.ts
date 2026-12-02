@@ -1,11 +1,14 @@
-import type {
-  CallControlRefusal,
-  CallEndStatus,
-  CallTransferOutcome,
-  IncomingCall,
-  OutboundGrantRefusal,
-  TransferFailureReason,
-  UnavailableReason,
+import { randomUUID } from 'node:crypto';
+import {
+  type CallControlRefusal,
+  type CallEndStatus,
+  type CallParties,
+  type CallTransferOutcome,
+  callLine,
+  type IncomingCall,
+  type OutboundGrantRefusal,
+  type TransferFailureReason,
+  type UnavailableReason,
 } from '@repo/dto';
 import {
   type CallEndedEvent,
@@ -23,12 +26,17 @@ import {
   type VoicemailReason,
 } from '../routing/index.js';
 import {
+  addOfferOf,
   type CallControlRequest,
+  callPartiesOf,
   type HangupPlan,
+  lostRingsOf,
   ownLegOf,
   planHangup,
   planTransferFailure,
+  refuseAddParty,
   refuseHold,
+  refuseRemoveParty,
   refuseTransfer,
   refuseTransferCancel,
   remoteLegOf,
@@ -38,6 +46,9 @@ import {
 } from './call-control.js';
 import type { CallEvent, CallEventPublisher } from './call-events.js';
 import {
+  type AddedParty,
+  addedLegOf,
+  addedTeammateOf,
   type CallParticipant,
   type CallState,
   conversationNameFor,
@@ -45,6 +56,7 @@ import {
   type LegMetadata,
   legUuidsOf,
   occupantsOf,
+  type PartyAddition,
   participantOfLeg,
   removeLeg,
   talkTimeOf,
@@ -133,6 +145,8 @@ export interface CallRealtime {
     userIds: string[],
     outcome: CallTransferOutcome,
   ): Promise<void>;
+  /** Tell these users' softphones who is on the call now. */
+  notifyCallParties(userIds: string[], parties: CallParties): Promise<void>;
 }
 
 export type CallFlowTelephony = Pick<
@@ -149,6 +163,7 @@ export type CallFlowTelephony = Pick<
   | 'createAgentLeg'
   | 'ringAgents'
   | 'createExternalLeg'
+  | 'dialAddedParty'
   | 'issueOutboundGrant'
   | 'takeOutboundGrant'
   | 'hangupConversation'
@@ -866,6 +881,12 @@ export class CallFlow {
         draft.pendingTransferToUserId = undefined;
         draft.transferInitiatedBy = undefined;
         draft.transferOriginLegUuid = undefined;
+        // An add with no leg yet is called off, and its leg is hung up when
+        // it is dialed; a party ringing or on the call keeps their leg in the
+        // state until it is gone, like everybody else's.
+        if (draft.addition?.stage === 'dialing') {
+          draft.addition = undefined;
+        }
       }
       return { result: undefined };
     });
@@ -895,7 +916,20 @@ export class CallFlow {
 
     const { conversationUuid } = call.state;
     try {
-      const held = await this.setHold(conversationUuid, hold, request.userId);
+      // A hold is decided on who is on the call; an add taken while Twilio
+      // holds would bring in somebody the hold missed.
+      const decidedOn = hold
+        ? { additionId: call.state.addition?.id ?? null }
+        : undefined;
+      const held = await this.setHold(
+        conversationUuid,
+        hold,
+        request.userId,
+        decidedOn,
+      );
+      if (held === 'parties-changed') {
+        return { ok: false, refusal: 'party-ringing' };
+      }
       return held === null
         ? { ok: false, refusal: 'call-gone' }
         : { ok: true, conversationUuid, held };
@@ -942,9 +976,7 @@ export class CallFlow {
       // A ring the teammate lost when this call was answered may not have
       // been reported gone yet. It is forgotten first, so that its end is
       // not taken for the end of the ring this transfer is about to start.
-      const lostRingLegUuids = Object.entries(draft.agentLegs)
-        .filter(([, userId]) => userId === targetUserId)
-        .map(([legUuid]) => legUuid);
+      const lostRingLegUuids = lostRingsOf(draft, targetUserId);
       for (const legUuid of lostRingLegUuids) {
         removeLeg(draft, legUuid);
       }
@@ -1087,6 +1119,194 @@ export class CallFlow {
   }
 
   /**
+   * The agent on the call adds a third person to it: a teammate, offered the
+   * call the way a transfer offers it, or an outside number, dialed from the
+   * line the call is on. Nobody is held while they ring, and the agent stays
+   * the call's agent. Resolves once they ring. Who is on the call reaches
+   * the softphones as it changes (`call_parties`), with the reason when the
+   * party does not join. A teammate who is offline, busy or on do not
+   * disturb is refused here, whatever the softphone showed.
+   */
+  async addParty(
+    request: CallControlRequest,
+    party: AddedParty,
+  ): Promise<CallControlResult> {
+    const { telephony, realtime, log } = this.deps;
+
+    const call = await this.loadControlledCall(request);
+    if (!call.ok) {
+      return call;
+    }
+
+    // Checked and taken in one write, so that of two adds at once only one
+    // finds the call free, and a decline that comes straight back from the
+    // offer finds the add it belongs to.
+    const { conversationUuid } = call.state;
+    const id = randomUUID();
+    const taken = await this.changeCall<{
+      refusal: CallControlRefusal | null;
+      lostRingLegUuids: string[];
+    }>(conversationUuid, (draft) => {
+      const refusal = refuseAddParty(draft, call.leg, request, party);
+      if (refusal) {
+        return { result: { refusal, lostRingLegUuids: [] } };
+      }
+
+      // As for a transfer: a ring the teammate lost when the call was
+      // answered must not be taken for the ring about to start.
+      const lostRingLegUuids =
+        party.kind === 'teammate' ? lostRingsOf(draft, party.userId) : [];
+      for (const legUuid of lostRingLegUuids) {
+        removeLeg(draft, legUuid);
+      }
+
+      draft.addition = { id, party, addedBy: request.userId, stage: 'dialing' };
+      return { result: { refusal: null, lostRingLegUuids } };
+    });
+    if (!taken?.after) {
+      return { ok: false, refusal: 'call-gone' };
+    }
+    if (taken.result.refusal) {
+      return { ok: false, refusal: taken.result.refusal };
+    }
+
+    await Promise.all(
+      taken.result.lostRingLegUuids.map((legUuid) =>
+        telephony.safeHangup(legUuid),
+      ),
+    );
+
+    // The offer claims the teammate before their leg exists. The add counts
+    // them as occupied from the moment it is taken, so whichever change
+    // settles it lets them go; a claim that lands after such a change is
+    // let go here, as for a transfer.
+    const teammate = party.kind === 'teammate' ? party.userId : undefined;
+    let offered = false;
+    let ringRecorded = false;
+    try {
+      if (teammate) {
+        const offer = await realtime.offerCall(
+          [teammate],
+          addOfferOf(taken.after, request.userId),
+        );
+        offered = offer.offered.length > 0;
+        if (!offered) {
+          // Nobody was rung or told, so nobody needs to hear of it.
+          await this.failAddition(conversationUuid, id, null);
+          return {
+            ok: false,
+            refusal: transferRefusalOf(offer.refused[0]?.reason ?? 'offline'),
+          };
+        }
+      }
+
+      const legUuid = await telephony.dialAddedParty(conversationUuid, party, {
+        fromNumber: callLine(taken.after),
+      });
+
+      const ring = await this.changeCall(conversationUuid, (draft) =>
+        decideAddRinging(draft, id, legUuid),
+      );
+      ringRecorded =
+        ring?.result === 'ringing' || ring?.result === 'answered-already';
+      if (!ring || !ringRecorded) {
+        // Called off, turned down or ended while it was being dialed:
+        // whoever did has settled the add, and the leg is all that is left.
+        // The add itself was taken, and how it ended has reached the
+        // softphones as `call_parties`; only a call that ended refuses.
+        await telephony.safeHangup(legUuid);
+        const callGoesOn = Boolean(ring?.after && !ring.after.ending);
+        return callGoesOn
+          ? { ok: true, conversationUuid }
+          : { ok: false, refusal: 'call-gone' };
+      }
+
+      if (ring.result === 'ringing') {
+        await this.tellParties(ring.before, ring.after);
+      }
+    } catch (error) {
+      log.warn(
+        { err: error, conversationUuid, partyKind: party.kind, teammate },
+        'Failed to ring the party being added to a call',
+      );
+      const failed = await this.failAddition(
+        conversationUuid,
+        id,
+        'unavailable',
+      );
+      return { ok: false, refusal: failed ? 'provider-error' : 'call-gone' };
+    } finally {
+      if (teammate && offered && !ringRecorded) {
+        await this.letGo(conversationUuid, [teammate]);
+      }
+    }
+
+    log.info(
+      {
+        conversationUuid,
+        partyKind: party.kind,
+        teammate,
+        addedBy: request.userId,
+      },
+      'A party being added to a call is ringing',
+    );
+    return { ok: true, conversationUuid };
+  }
+
+  /**
+   * The agent on the call takes the party they added off it. One still
+   * ringing is called off at once and told why; one on the call is hung up,
+   * and their leg's end does the rest, as when they leave by themselves:
+   * the call goes on, or ends when the agent is left alone on it.
+   */
+  async removeParty(request: CallControlRequest): Promise<CallControlResult> {
+    const { telephony, log } = this.deps;
+
+    const call = await this.loadControlledCall(request);
+    if (!call.ok) {
+      return call;
+    }
+
+    const { conversationUuid } = call.state;
+    const update = await this.changeCall<
+      | { refusal: CallControlRefusal }
+      | { refusal: null; removed: PartyAddition }
+    >(conversationUuid, (draft) => {
+      const refusal = refuseRemoveParty(draft, call.leg, request);
+      if (refusal || !draft.addition) {
+        return { result: { refusal: refusal ?? 'no-party' } };
+      }
+
+      const removed = draft.addition;
+      if (removed.stage !== 'joined') {
+        draft.addition = undefined;
+      }
+      return { result: { refusal: null, removed } };
+    });
+    if (!update?.after) {
+      return { ok: false, refusal: 'call-gone' };
+    }
+    const outcome = update.result;
+    if (outcome.refusal !== null) {
+      return { ok: false, refusal: outcome.refusal };
+    }
+
+    const { removed } = outcome;
+    if (removed.stage !== 'dialing') {
+      await telephony.safeHangup(removed.legUuid);
+    }
+    if (removed.stage !== 'joined') {
+      await this.tellParties(update.before, update.after, 'cancelled');
+    }
+
+    log.info(
+      { conversationUuid, userId: request.userId, stage: removed.stage },
+      'Agent removed the party they added to the call',
+    );
+    return { ok: true, conversationUuid };
+  }
+
+  /**
    * A softphone turned down a call it was offered. Turning down a transfer
    * sends the other party back to the agent who is handing them over. Any
    * other offer means "stop ringing me" and nothing more: only the legs
@@ -1110,6 +1330,19 @@ export class CallFlow {
 
     if (state.pendingTransferToUserId === userId) {
       await this.failPendingTransfer(conversationUuid, userId, 'declined');
+      return;
+    }
+
+    // Turning down an add fails that add and nothing else: the agent and the
+    // other party talk on as they were.
+    if (state.addition && addedTeammateOf(state) === userId) {
+      if (state.addition.stage !== 'joined') {
+        await this.failAddition(
+          conversationUuid,
+          state.addition.id,
+          'declined',
+        );
+      }
       return;
     }
 
@@ -1201,7 +1434,8 @@ export class CallFlow {
     conversationUuid: string,
     hold: boolean,
     userId?: string,
-  ): Promise<boolean | null> {
+    decidedOn?: HoldDecidedOn,
+  ): Promise<boolean | null | 'parties-changed'> {
     const held = await this.deps.telephony.holdConversation(
       conversationUuid,
       hold,
@@ -1214,39 +1448,81 @@ export class CallFlow {
     // it down fails: an agent told the hold did not happen would talk to
     // someone who hears music. The timeline misses the entry, and the flag
     // is put right by the next hold or resume.
+    let recorded: HoldRecord = 'recorded';
     try {
-      await this.recordHold(conversationUuid, held, userId);
+      recorded = await this.recordHold(
+        conversationUuid,
+        held,
+        userId,
+        decidedOn,
+      );
     } catch (error) {
       this.deps.log.error(
         { err: error, conversationUuid, held },
         'Failed to record a hold that Twilio has applied',
       );
     }
+    if (recorded === 'recorded') {
+      return held;
+    }
 
-    return held;
+    // An add was taken while Twilio was holding, so the hold missed the
+    // party it brings: it is taken back rather than leave the agent told
+    // the call waits while somebody on it can hear them.
+    try {
+      await this.deps.telephony.holdConversation(conversationUuid, false);
+    } catch (error) {
+      this.deps.log.error(
+        { err: error, conversationUuid },
+        'Failed to take back a hold that an add overtook',
+      );
+    }
+    return 'parties-changed';
   }
 
-  /** Only the write that changes the flag tells the timeline. */
+  /**
+   * Only the write that changes the flag tells the timeline. A hold decided
+   * on who was on the call is not recorded once that has changed.
+   */
   private async recordHold(
     conversationUuid: string,
     held: boolean,
     userId?: string,
-  ): Promise<void> {
-    await this.changeCall(conversationUuid, (draft) => {
-      if (draft.ending || Boolean(draft.held) === held) {
-        return { result: undefined };
-      }
-      draft.held = held;
-      const event = { conversationUuid, userId, legUuid: remoteLegOf(draft) };
-      return {
-        result: undefined,
-        events: [
-          held
-            ? { channel: CHANNELS.CALL_HELD, event }
-            : { channel: CHANNELS.CALL_RESUMED, event },
-        ],
-      };
-    });
+    decidedOn?: HoldDecidedOn,
+  ): Promise<HoldRecord> {
+    const update = await this.changeCall<HoldRecord>(
+      conversationUuid,
+      (draft) => {
+        if (draft.ending) {
+          return { result: 'recorded' };
+        }
+        if (
+          held &&
+          decidedOn &&
+          (draft.addition?.id ?? null) !== decidedOn.additionId
+        ) {
+          return { result: 'parties-changed' };
+        }
+        if (Boolean(draft.held) === held) {
+          return { result: 'recorded' };
+        }
+        draft.held = held;
+        const event = {
+          conversationUuid,
+          userId,
+          legUuid: remoteLegOf(draft),
+        };
+        return {
+          result: 'recorded',
+          events: [
+            held
+              ? { channel: CHANNELS.CALL_HELD, event }
+              : { channel: CHANNELS.CALL_RESUMED, event },
+          ],
+        };
+      },
+    );
+    return update?.result ?? 'recorded';
   }
 
   /**
@@ -1361,6 +1637,98 @@ export class CallFlow {
   }
 
   /**
+   * This add is off before the party joined: they turned it down, or could
+   * not be rung. The call goes on as it was; a leg already ringing is hung
+   * up, and the change lets a teammate go. Resolves to false when the add
+   * was settled already, or when the call is ending, whose legs are being
+   * hung up and whose last leg to go must still be in the state to end it.
+   * A `null` reason is for an add nobody was told of.
+   */
+  private async failAddition(
+    conversationUuid: string,
+    id: string,
+    reason: TransferFailureReason | null,
+  ): Promise<boolean> {
+    const update = await this.changeCall(conversationUuid, (draft) => {
+      const { addition } = draft;
+      if (draft.ending || addition?.id !== id || addition.stage === 'joined') {
+        return { result: null };
+      }
+      draft.addition = undefined;
+      return { result: addition };
+    });
+    const failed = update?.result;
+    if (!update || !failed) {
+      return false;
+    }
+
+    if (failed.stage === 'ringing') {
+      await this.deps.telephony.safeHangup(failed.legUuid);
+    }
+    if (reason) {
+      await this.tellParties(update.before, update.after, reason);
+    }
+
+    this.deps.log.info(
+      { conversationUuid, partyKind: failed.party.kind, reason },
+      'A party being added to a call did not join',
+    );
+    return true;
+  }
+
+  /**
+   * Tell the softphones who is on the call after this change: the agent
+   * hosting it, a teammate on it before or after, and a teammate whose add
+   * ended without them joining, so that their offer goes. A teammate still
+   * ringing hears nothing until they join. Nothing is sent for a change
+   * that ended the call: `call_ended` says so. A softphone that misses this
+   * still has its call; it only shows who is on it late.
+   */
+  private async tellParties(
+    before: CallState,
+    after: CallState | null,
+    reason?: TransferFailureReason,
+  ): Promise<void> {
+    if (!after) {
+      return;
+    }
+
+    const stillRinging =
+      after.addition && after.addition.stage !== 'joined'
+        ? addedTeammateOf(after)
+        : undefined;
+    const recipients = [
+      ...new Set(
+        [
+          after.activeAgentUserId,
+          addedTeammateOf(before),
+          addedTeammateOf(after),
+        ].filter(
+          (userId): userId is string =>
+            userId !== undefined && userId !== stillRinging,
+        ),
+      ),
+    ];
+    if (recipients.length === 0) {
+      return;
+    }
+
+    try {
+      await this.deps.realtime.notifyCallParties(recipients, {
+        conversationUuid: after.conversationUuid,
+        revision: after.version,
+        parties: callPartiesOf(after),
+        reason,
+      });
+    } catch (error) {
+      this.deps.log.warn(
+        { err: error, conversationUuid: after.conversationUuid },
+        'Failed to tell the softphones who is on a call',
+      );
+    }
+  }
+
+  /**
    * The teammate answered, and the write that made them the agent reported
    * the transfer. The other party comes off hold to talk to them, and only
    * then is the agent who handed the call over released: told first, because
@@ -1461,6 +1829,9 @@ export class CallFlow {
           plan.targetUserId,
           plan.reason,
         );
+        return;
+      case 'parties-changed':
+        await this.tellParties(update.before, update.after, plan.reason);
         return;
     }
   }
@@ -1744,57 +2115,117 @@ export class CallFlow {
         return;
       }
 
-      case 'agent': {
-        const agentUserId = participant.participantId;
+      case 'agent':
+      case 'external': {
         const update = await this.changeCall(conversationUuid, (draft) => {
-          const change = decideAgentJoined(
+          const change = decidePartyJoined(
             draft,
-            agentUserId,
+            participant,
             legUuid,
             joinedAt,
           );
           return { ...change, events: [answered, ...(change.events ?? [])] };
         });
-        const joined = update?.result;
-        if (!joined) {
+        const party = update?.result;
+        if (!update || !party) {
           return;
         }
 
-        if (joined.kind === 'intruder') {
-          this.deps.log.info(
-            { conversationUuid, legUuid, agentUserId },
-            'Released an agent who joined a call that was not theirs to take',
-          );
-          await telephony.safeHangup(legUuid);
-          return;
+        switch (party.kind) {
+          case 'added':
+            await this.onAddedPartyJoined(
+              update,
+              legUuid,
+              party.join,
+              participant,
+            );
+            return;
+          case 'agent':
+            await this.onAgentJoined(
+              conversationUuid,
+              legUuid,
+              participant.participantId,
+              party.join,
+            );
+            return;
+          case 'external':
+            if (party.join === 'unreported') {
+              this.deps.log.warn(
+                { conversationUuid },
+                'An outbound call was answered with no agent on it; the start is not reported',
+              );
+            }
+            if (party.join === 'stray') {
+              this.deps.log.info(
+                { conversationUuid, legUuid },
+                'Released an outside number that joined a call it is no party of',
+              );
+              await telephony.safeHangup(legUuid);
+            }
+            return;
         }
-
-        if (joined.firstAnswer) {
-          // First to answer wins; stop ringing everyone else.
-          await Promise.all(
-            joined.losingLegUuids.map((other) => telephony.safeHangup(other)),
-          );
-        }
-
-        if (joined.transfer) {
-          await this.completeTransfer(conversationUuid, joined.transfer);
-        }
-        return;
       }
+    }
+  }
 
-      case 'external': {
-        const update = await this.changeCall(conversationUuid, (draft) => {
-          const change = decideExternalJoined(draft, legUuid, joinedAt);
-          return { ...change, events: [answered, ...(change.events ?? [])] };
-        });
-        if (update?.result === 'unreported') {
-          this.deps.log.warn(
-            { conversationUuid },
-            'An outbound call was answered with no agent on it; the start is not reported',
-          );
-        }
+  /**
+   * The party the agent added joined, as the write that recorded it
+   * reported, or joined too late: the call is ending, and their leg goes
+   * with everybody else's.
+   */
+  private async onAddedPartyJoined(
+    update: CallStateUpdate<unknown>,
+    legUuid: string,
+    join: AddedPartyJoin,
+    participant: CallParticipant,
+  ): Promise<void> {
+    const { conversationUuid } = update.before;
+    switch (join) {
+      case 'joined':
+        await this.tellParties(update.before, update.after);
+        this.deps.log.info(
+          {
+            conversationUuid,
+            legUuid,
+            participantType: participant.participantType,
+          },
+          'A party added to a call joined it',
+        );
         return;
-      }
+      case 'too-late':
+        await this.deps.telephony.safeHangup(legUuid);
+        return;
+      case 'repeated':
+        return;
+    }
+  }
+
+  private async onAgentJoined(
+    conversationUuid: string,
+    legUuid: string,
+    agentUserId: string,
+    joined: AgentJoin,
+  ): Promise<void> {
+    const { telephony } = this.deps;
+
+    if (joined.kind === 'intruder') {
+      this.deps.log.info(
+        { conversationUuid, legUuid, agentUserId },
+        'Released an agent who joined a call that was not theirs to take',
+      );
+      await telephony.safeHangup(legUuid);
+      return;
+    }
+
+    if (joined.firstAnswer) {
+      // First to answer wins; stop ringing everyone else.
+      await Promise.all(
+        joined.losingLegUuids.map((other) => telephony.safeHangup(other)),
+      );
+    }
+
+    if (joined.transfer) {
+      await this.completeTransfer(conversationUuid, joined.transfer);
     }
   }
 
@@ -2019,15 +2450,192 @@ function decideAgentJoined(
 }
 
 /**
+ * Who was on the call when the agent's hold was decided: the id of the party
+ * they had added, or null for none. A transfer's own hold needs none, since
+ * a transfer and an add are never under way together.
+ */
+interface HoldDecidedOn {
+  additionId: string | null;
+}
+
+/** `parties-changed`: an add was taken since the hold was decided. */
+type HoldRecord = 'recorded' | 'parties-changed';
+
+type AddedPartyJoin =
+  /** The party is on the call now. */
+  | 'joined'
+  /** Twilio reported the same join again. */
+  | 'repeated'
+  /** The call is ending: the leg is hung up with the others. */
+  | 'too-late';
+
+type PartyJoin =
+  | { kind: 'added'; join: AddedPartyJoin }
+  | { kind: 'agent'; join: AgentJoin }
+  | { kind: 'external'; join: ExternalJoin };
+
+/**
+ * A teammate's or an outside number's leg joined the conference. The party
+ * the agent added is told apart first, by their leg once it is recorded, or
+ * by who they are while it is still being dialed, because neither is the
+ * call's agent nor its other party. Changes `draft` to match.
+ */
+function decidePartyJoined(
+  draft: CallState,
+  participant: CallParticipant,
+  legUuid: string,
+  joinedAt: string,
+): CallStateChange<PartyJoin> {
+  const added = decideAddedPartyJoined(draft, participant, legUuid, joinedAt);
+  if (added) {
+    return { ...added, result: { kind: 'added', join: added.result } };
+  }
+
+  if (participant.participantType === 'agent') {
+    const change = decideAgentJoined(
+      draft,
+      participant.participantId,
+      legUuid,
+      joinedAt,
+    );
+    return { ...change, result: { kind: 'agent', join: change.result } };
+  }
+
+  const change = decideExternalJoined(
+    draft,
+    participant.participantId,
+    legUuid,
+    joinedAt,
+  );
+  return { ...change, result: { kind: 'external', join: change.result } };
+}
+
+/**
+ * The added party's leg joined, or null when the leg is not theirs. A join
+ * reported again changes nothing, and is not reported twice.
+ */
+function decideAddedPartyJoined(
+  draft: CallState,
+  participant: CallParticipant,
+  legUuid: string,
+  joinedAt: string,
+): CallStateChange<AddedPartyJoin> | null {
+  const { addition } = draft;
+  if (!addition) {
+    return null;
+  }
+
+  const { party } = addition;
+  const isTheParty =
+    party.kind === 'teammate'
+      ? participant.participantType === 'agent' &&
+        participant.participantId === party.userId
+      : participant.participantType === 'external' &&
+        participant.participantId === party.phoneNumber;
+  // Twilio can report the join before the flow has recorded the ring.
+  const answersTheDial =
+    addition.stage === 'dialing' &&
+    isTheParty &&
+    !legUuidsOf(draft).includes(legUuid);
+  if (addedLegOf(draft) !== legUuid && !answersTheDial) {
+    return null;
+  }
+
+  if (draft.ending) {
+    return { result: 'too-late' };
+  }
+  if (addition.stage === 'joined') {
+    return { result: 'repeated' };
+  }
+
+  draft.addition = {
+    id: addition.id,
+    party,
+    addedBy: addition.addedBy,
+    stage: 'joined',
+    legUuid,
+    joinedAt,
+  };
+  return {
+    result: 'joined',
+    events: [
+      {
+        channel: CHANNELS.CALL_PARTY_ADDED,
+        event: {
+          conversationUuid: draft.conversationUuid,
+          addedBy: addition.addedBy,
+          legUuid,
+          party,
+        },
+      },
+    ],
+  };
+}
+
+/**
+ * The leg dialed for this add is out: it rings, unless the add was called
+ * off, turned down or ended meanwhile, or the party already answered on it.
+ */
+function decideAddRinging(
+  draft: CallState,
+  id: string,
+  legUuid: string,
+): CallStateChange<'ringing' | 'answered-already' | 'gone'> {
+  const { addition } = draft;
+  if (draft.ending || addition?.id !== id) {
+    return { result: 'gone' };
+  }
+  if (addition.stage !== 'dialing') {
+    return {
+      result: addition.legUuid === legUuid ? 'answered-already' : 'gone',
+    };
+  }
+
+  draft.addition = {
+    id: addition.id,
+    party: addition.party,
+    addedBy: addition.addedBy,
+    stage: 'ringing',
+    legUuid,
+  };
+  return { result: 'ringing' };
+}
+
+/**
+ * `unreported` is an outbound call's first answer with no agent on it, whose
+ * start is not reported; `stray` is an outside number that is not the
+ * call's other party.
+ */
+type ExternalJoin = 'started' | 'unreported' | 'answered-before' | 'stray';
+
+/**
  * The outside number's leg joined the conference: the call is answered, if
- * it was not yet. Changes `draft` to match. `unreported` is an outbound
- * call's first answer with no agent on it, whose start is not reported.
+ * it was not yet. Changes `draft` to match.
  */
 function decideExternalJoined(
   draft: CallState,
+  phoneNumber: string,
   legUuid: string,
   joinedAt: string,
-): CallStateChange<'started' | 'unreported' | 'answered-before'> {
+): CallStateChange<ExternalJoin> {
+  // A number added to the call that answers after its add was called off is
+  // nobody's leg, and must never be taken for the other party. On an
+  // outbound call the leg decides first: the one recorded for the number the
+  // agent dialed, or any while none is recorded yet (the join can come
+  // before the record), so an ordinary answer never hangs on how Twilio
+  // echoes the label back; the number decides only when another leg is
+  // recorded. An inbound call has an outside leg only when it was
+  // forwarded, with no agent on it.
+  const isOtherParty =
+    draft.direction === 'outbound'
+      ? draft.externalLegUuid === undefined ||
+        draft.externalLegUuid === legUuid ||
+        phoneNumber === draft.to
+      : draft.activeAgentUserId === undefined;
+  if (!isOtherParty) {
+    return { result: 'stray' };
+  }
+
   const firstAnswer = !draft.answered;
   if (firstAnswer) {
     draft.answeredAt = joinedAt;
@@ -2176,7 +2784,13 @@ type LegEndPlan =
       kind: 'transfer-fell-through';
       targetUserId: string;
       reason: TransferFailureReason;
-    };
+    }
+  /**
+   * Somebody left a call with a party added to it, and it goes on with who
+   * is left: the added party (`reason` when they never joined), or the
+   * other party while the added one talks on with the agent.
+   */
+  | { kind: 'parties-changed'; reason?: TransferFailureReason };
 
 /**
  * A leg is gone: forget it, and decide what becomes of the call. Changes
@@ -2206,6 +2820,45 @@ function decideLegEnded(
           },
           remove: true,
         };
+  }
+
+  // The added party leaving takes only themselves off, unless the agent is
+  // then alone on the call.
+  const { addition } = draft;
+  if (addition && addedLegOf(draft) === legUuid) {
+    removeLeg(draft, legUuid);
+    if (!remoteLegOf(draft)) {
+      return {
+        result: {
+          kind: 'ended',
+          final: draft,
+          hangUpLegUuids: legUuidsOf(draft),
+          callerGaveUp: false,
+        },
+        remove: true,
+      };
+    }
+    return {
+      result: {
+        kind: 'parties-changed',
+        reason:
+          addition.stage === 'joined'
+            ? undefined
+            : transferFailureReasonOf(status),
+      },
+    };
+  }
+
+  // The other party leaving a call the added party is on leaves the agent
+  // and the added party talking. While the added party only rings, nobody
+  // is left to talk to, and the call ends with their ring.
+  const isOtherParty =
+    participant.participantType === 'caller' ||
+    (participant.participantType === 'external' &&
+      draft.direction === 'outbound');
+  if (isOtherParty && addition?.stage === 'joined') {
+    removeLeg(draft, legUuid);
+    return { result: { kind: 'parties-changed' } };
   }
 
   // The caller hanging up ends the call as it stood, their leg included.

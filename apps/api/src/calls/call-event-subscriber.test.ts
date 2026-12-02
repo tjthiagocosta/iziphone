@@ -1070,6 +1070,132 @@ describe('CallEventSubscriberService', () => {
       ]);
     });
 
+    const addedAt = '2026-03-20T10:03:05.000Z';
+    const jordanAdded = {
+      conversationUuid: 'conv-1',
+      addedBy: 'user-alex',
+      legUuid: 'jordan-leg',
+      party: { kind: 'teammate', userId: 'user-jordan' },
+      timestamp: addedAt,
+    } satisfies ChannelInput<'call:party-added'>;
+
+    test('a teammate added to the call is named beside the agent, who keeps the call and its leg', async () => {
+      const call = await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+        [CHANNELS.CALL_ENDED, ended],
+      ]);
+
+      expect(call).toMatchObject({
+        userId: 'user-alex',
+        agentLegUuid: 'alex-leg',
+        status: 'completed',
+      });
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED user-jordan jordan-leg ${addedAt}`,
+      ]);
+      expect(harness.db.callEvent.create).toHaveBeenCalledWith({
+        data: {
+          callId: 'call-1',
+          timestamp: new Date(addedAt),
+          eventType: 'DIAL_ANSWERED',
+          actorType: 'AGENT',
+          actorId: 'user-alex',
+          description: 'Another agent joined the call',
+          metadata: {
+            addedBy: 'user-alex',
+            legUuid: 'jordan-leg',
+            kind: 'teammate',
+            userId: 'user-jordan',
+          },
+        },
+      });
+    });
+
+    test('an add appended after the end of the call still names the teammate', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_ENDED, ended],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED user-jordan jordan-leg ${addedAt}`,
+      ]);
+    });
+
+    test('an add appended twice names the teammate once', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED user-jordan jordan-leg ${addedAt}`,
+      ]);
+    });
+
+    test('an outside number added to the call is on its timeline, and names no agent', async () => {
+      const call = await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [
+          CHANNELS.CALL_PARTY_ADDED,
+          {
+            ...jordanAdded,
+            legUuid: 'number-leg',
+            party: { kind: 'number', phoneNumber: '+15555550103' },
+          } satisfies ChannelInput<'call:party-added'>,
+        ],
+      ]);
+
+      expect(call).toMatchObject({
+        userId: 'user-alex',
+        agentLegUuid: 'alex-leg',
+      });
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+      ]);
+      expect(harness.db.callEvent.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          eventType: 'DIAL_ANSWERED',
+          actorId: 'user-alex',
+          description: 'An outside number joined the call',
+          metadata: {
+            addedBy: 'user-alex',
+            legUuid: 'number-leg',
+            kind: 'number',
+            phoneNumber: '+15555550103',
+          },
+        }),
+      });
+    });
+
+    test('a teammate added and then a transfer name all three, in order', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+        [
+          CHANNELS.CALL_TRANSFERRED,
+          transfer('user-alex', 'user-sam', 'sam-leg', toSam),
+        ],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED user-jordan jordan-leg ${addedAt}`,
+        `TRANSFERRED user-sam sam-leg ${toSam}`,
+      ]);
+    });
+
     test('an outbound call names the agent who placed it when it is dialled, and nobody more when the number answers', async () => {
       const line = '+15555550102';
       const customer = '+15555550199';

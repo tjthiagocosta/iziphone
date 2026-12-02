@@ -296,6 +296,7 @@ export function createFakeTwilioClient() {
   let beforeCreate: (() => Promise<void>) | undefined;
   let beforeHold: (() => Promise<void>) | undefined;
   let holdFailure: unknown;
+  const legHoldFailures = new Map<string, unknown>();
   let holdAnswer: boolean | undefined;
   let conferenceSids = ['CFconference1'];
 
@@ -344,6 +345,9 @@ export function createFakeTwilioClient() {
             update: async (params: Record<string, unknown>) => {
               await beforeHold?.();
               if (holdFailure) throw holdFailure;
+              if (legHoldFailures.has(legUuid)) {
+                throw legHoldFailures.get(legUuid);
+              }
               participantUpdates.push({ conferenceSid, legUuid, params });
               return {
                 callSid: legUuid,
@@ -386,6 +390,17 @@ export function createFakeTwilioClient() {
     /** Make holding and resuming throw, or work again with `undefined`. */
     failHoldWith(error: unknown) {
       holdFailure = error;
+    },
+    /**
+     * Make holding and resuming this one participant throw, while the
+     * others are held and resumed as asked; `undefined` makes it work again.
+     */
+    failHoldOf(legUuid: string, error: unknown) {
+      if (error === undefined) {
+        legHoldFailures.delete(legUuid);
+      } else {
+        legHoldFailures.set(legUuid, error);
+      }
     },
     /** Make Twilio answer every hold and resume with this flag, whatever was asked. */
     answerHoldsWith(hold: boolean) {

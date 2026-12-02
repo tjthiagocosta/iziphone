@@ -11,7 +11,7 @@ import { department, expect, ok, test } from './app';
 /*
  * Who handled a call, as its card in the thread and its row in the inbox say:
  * the agent who answered or placed it, then each teammate it was transferred
- * to, in order.
+ * to or who was added to it, in order.
  */
 
 const CONVERSATION = '/api/user/message-conversations/conversation-1';
@@ -130,7 +130,7 @@ async function openThreadWith({ page, api }: Desk, theCall: CallRecord) {
 }
 
 /** Any line on a card that names who handled the call. */
-const AGENT_LINE = /^(Answered by|Placed by|Transferred to) /;
+const AGENT_LINE = /^(Answered by|Placed by|Transferred to|Joined by) /;
 
 test('a call one agent answered says who answered it', async ({
   page,
@@ -190,6 +190,31 @@ test('an outbound call that was transferred says who placed it and who took it',
   await expect(page.getByText('Main line called Morgan Pike')).toBeVisible();
   await expect(
     page.getByText('Placed by Alex Rivera, transferred to Jordan Hale', {
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test('a call a teammate was added to names them as joining it, and its inbox row leaves them out', async ({
+  page,
+  api,
+}) => {
+  const jordanAdded: CallParticipantSummary = { ...jordan, joinedAs: 'ADDED' };
+  await openThreadWith(
+    { page, api },
+    call({ participants: [alex, jordanAdded, sam] }),
+  );
+
+  await expect(
+    page.getByText(
+      'Answered by Alex Rivera, joined by Jordan Hale, transferred to Sam Okafor',
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  await page.goto('/app/inbox');
+  await expect(
+    page.getByText('Inbound · 2:31 · Alex Rivera → Sam Okafor', {
       exact: true,
     }),
   ).toBeVisible();

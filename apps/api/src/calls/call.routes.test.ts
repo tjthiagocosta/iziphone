@@ -286,6 +286,45 @@ describe('callRoutes', () => {
     ]);
   });
 
+  test('names a teammate added to a call as added', async () => {
+    findMany.mockResolvedValue([
+      {
+        ...storedCall,
+        participants: [
+          {
+            joinedAs: 'ANSWERED',
+            joinedAt: new Date('2026-03-20T00:00:05.000Z'),
+            user: {
+              id: 'user-7',
+              name: 'Agent Seven',
+              email: 'agent@example.com',
+            },
+          },
+          {
+            joinedAs: 'ADDED',
+            joinedAt: new Date('2026-03-20T00:01:10.000Z'),
+            user: {
+              id: 'user-2',
+              name: 'Jordan Example',
+              email: 'jordan@example.com',
+            },
+          },
+        ],
+      },
+    ]);
+    count.mockResolvedValue(1);
+
+    const response = await app.inject({ method: 'GET', url: '/api/calls' });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().calls[0].participants).toContainEqual({
+      userId: 'user-2',
+      name: 'Jordan Example',
+      joinedAs: 'ADDED',
+      joinedAt: '2026-03-20T00:01:10.000Z',
+    });
+  });
+
   test('rejects a page size above the maximum', async () => {
     const response = await app.inject({
       method: 'GET',

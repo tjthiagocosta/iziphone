@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import {
+  AddCallPartySchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   CallControlRefusalSchema,
@@ -9,6 +10,7 @@ import {
   OutboundGrantRequestSchema,
   OutboundGrantResponseSchema,
   TransferCallSchema,
+  VoiceCallPartyResponseSchema,
   VoiceHangupResponseSchema,
   VoiceHoldResponseSchema,
   VoiceTokenResponseSchema,
@@ -96,6 +98,35 @@ describe('outbound grant', () => {
     ).toBe(false);
   });
 
+  test('an add or a removal answers with the call only', () => {
+    expect(
+      VoiceCallPartyResponseSchema.parse({
+        success: true,
+        conversationUuid: 'conv-1',
+      }),
+    ).toEqual({ success: true, conversationUuid: 'conv-1' });
+    expect(
+      VoiceCallPartyResponseSchema.safeParse({
+        success: false,
+        conversationUuid: 'conv-1',
+      }).success,
+    ).toBe(false);
+  });
+
+  test('names why a party cannot be added or removed', () => {
+    for (const code of [
+      'party-ringing',
+      'party-on-call',
+      'call-on-hold',
+      'add-to-self',
+      'number-on-call',
+      'number-is-line',
+      'no-party',
+    ]) {
+      expect(CallControlRefusalSchema.safeParse(code).success).toBe(true);
+    }
+  });
+
   test('refusal codes are a closed set', () => {
     expect(OutboundGrantRefusalSchema.parse('line-not-allowed')).toBe(
       'line-not-allowed',
@@ -137,6 +168,26 @@ describe('call control bodies', () => {
     expect(TransferCallSchema.parse({ targetUserId: ' user-2 ' })).toEqual({
       targetUserId: 'user-2',
     });
+  });
+
+  test('add a teammate by id or a number as typed, and never both', () => {
+    expect(AddCallPartySchema.parse({ userId: ' user-2 ' })).toEqual({
+      userId: 'user-2',
+    });
+    expect(AddCallPartySchema.parse({ phoneNumber: '(555) 555-0142' })).toEqual(
+      { phoneNumber: '(555) 555-0142' },
+    );
+    expect(
+      AddCallPartySchema.safeParse({
+        userId: 'user-2',
+        phoneNumber: '+15555550142',
+      }).success,
+    ).toBe(false);
+    expect(AddCallPartySchema.safeParse({}).success).toBe(false);
+    expect(AddCallPartySchema.safeParse({ userId: '  ' }).success).toBe(false);
+    expect(
+      AddCallPartySchema.safeParse({ phoneNumber: 'call me' }).success,
+    ).toBe(false);
   });
 
   test('require a boolean hold flag', () => {
@@ -186,6 +237,35 @@ describe('call control responses', () => {
         conversationUuid: 'conv-1',
       }).success,
     ).toBe(false);
+  });
+
+  test('an add or a removal answers with the call only', () => {
+    expect(
+      VoiceCallPartyResponseSchema.parse({
+        success: true,
+        conversationUuid: 'conv-1',
+      }),
+    ).toEqual({ success: true, conversationUuid: 'conv-1' });
+    expect(
+      VoiceCallPartyResponseSchema.safeParse({
+        success: false,
+        conversationUuid: 'conv-1',
+      }).success,
+    ).toBe(false);
+  });
+
+  test('names why a party cannot be added or removed', () => {
+    for (const code of [
+      'party-ringing',
+      'party-on-call',
+      'call-on-hold',
+      'add-to-self',
+      'number-on-call',
+      'number-is-line',
+      'no-party',
+    ]) {
+      expect(CallControlRefusalSchema.safeParse(code).success).toBe(true);
+    }
   });
 
   test('refusal codes are a closed set', () => {

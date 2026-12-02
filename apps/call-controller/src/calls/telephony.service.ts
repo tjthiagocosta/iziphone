@@ -19,9 +19,14 @@ import {
   type VoicemailGreeting,
   type VoicemailReason,
 } from '../routing/index.js';
-import { remoteLegOf } from './call-control.js';
+import {
+  holdableLegsOf,
+  type LegHoldAnswer,
+  settleHold,
+} from './call-control.js';
 import { type CallEvent, encodeForWrite } from './call-events.js';
 import {
+  type AddedParty,
   type CallParticipant,
   type CallState,
   type LegMetadata,
@@ -728,6 +733,53 @@ export class TelephonyService {
       );
     }
 
+    const legUuid = await this.dialNumber(state, phoneNumber, options);
+
+    const update = await this.updateCallState(conversationUuid, (draft) => {
+      if (draft.ending) {
+        return { result: false };
+      }
+      draft.externalLegUuid = legUuid;
+      return { result: true };
+    });
+    if (!update?.result) {
+      await this.safeHangup(legUuid);
+    }
+
+    return legUuid;
+  }
+
+  /**
+   * Dial the party the agent on a call is adding to it: a teammate's
+   * softphone or an outside number, from the line the call is on. Resolves
+   * to the new leg id once Twilio has it. The call state is not written:
+   * the flow took the add before asking for the leg and records the ring
+   * itself, or hangs the leg up when the add is gone by then.
+   */
+  async dialAddedParty(
+    conversationUuid: string,
+    party: AddedParty,
+    options: RingOptions,
+  ): Promise<string> {
+    const state = await this.requireCallState(conversationUuid);
+    if (state.ending) {
+      throw new Error(
+        `Cannot add a party while call ${conversationUuid} is ending`,
+      );
+    }
+
+    if (party.kind === 'teammate') {
+      const leg = await this.dialAgent(state, party.userId, options);
+      return leg.legUuid;
+    }
+    return this.dialNumber(state, party.phoneNumber, options);
+  }
+
+  private async dialNumber(
+    state: CallState,
+    phoneNumber: string,
+    options: RingOptions,
+  ): Promise<string> {
     const to = normalizePhoneNumber(phoneNumber);
     if (!to) {
       throw new Error(
@@ -747,19 +799,10 @@ export class TelephonyService {
         options.ringingTimer ?? state.ringDuration ?? DEFAULT_RING_SECONDS,
     });
 
-    await this.setLegMetadata(legUuid, { conversationUuid, ...participant });
-
-    const update = await this.updateCallState(conversationUuid, (draft) => {
-      if (draft.ending) {
-        return { result: false };
-      }
-      draft.externalLegUuid = legUuid;
-      return { result: true };
+    await this.setLegMetadata(legUuid, {
+      conversationUuid: state.conversationUuid,
+      ...participant,
     });
-    if (!update?.result) {
-      await this.safeHangup(legUuid);
-    }
-
     return legUuid;
   }
 
@@ -776,19 +819,21 @@ export class TelephonyService {
   }
 
   /**
-   * Hold or resume the remote party (the caller, or the number we dialed).
-   * Resolves to whether they are on hold now, as Twilio answered, or to null
-   * when the call or the party is no longer there to be held.
+   * Hold or resume everybody the agent is talking to: the remote party (the
+   * caller, or the number we dialed) and a party the agent added who is on
+   * the call. Resolves to whether they are on hold now, as Twilio answered
+   * and `settleHold` reads it when it answered differently for each, or to
+   * null when nobody is there to be held any more. Rejects when Twilio
+   * refused, with anybody this hold reached taken off hold again.
    */
   async holdConversation(
     conversationUuid: string,
     hold: boolean,
   ): Promise<boolean | null> {
-    const { config, client } = this.requireVoice();
     const state = await this.getCallState(conversationUuid);
-    const heldLegUuid = state ? remoteLegOf(state) : undefined;
+    const legUuids = state ? holdableLegsOf(state) : [];
 
-    if (!state || !heldLegUuid) {
+    if (!state || legUuids.length === 0) {
       return null;
     }
 
@@ -797,23 +842,66 @@ export class TelephonyService {
       return null;
     }
 
+    const answers = await Promise.all(
+      legUuids.map((legUuid) => this.holdLeg(conferenceSid, legUuid, hold)),
+    );
+    const settlement = settleHold(hold, answers);
+    if (settlement.kind !== 'gone' && settlement.undoLegUuids.length > 0) {
+      const undone = await Promise.all(
+        settlement.undoLegUuids.map((legUuid) =>
+          this.holdLeg(conferenceSid, legUuid, false),
+        ),
+      );
+      for (const leg of undone) {
+        if (leg.answer === 'failed' || leg.answer === 'held') {
+          this.deps.log.error(
+            {
+              err: leg.answer === 'failed' ? leg.error : undefined,
+              conversationUuid,
+              legUuid: leg.legUuid,
+            },
+            'Failed to take a leg off a hold that did not reach everybody',
+          );
+        }
+      }
+    }
+
+    switch (settlement.kind) {
+      case 'gone':
+        return null;
+      case 'failed':
+        throw settlement.error;
+      case 'settled':
+        return settlement.held;
+    }
+  }
+
+  private async holdLeg(
+    conferenceSid: string,
+    legUuid: string,
+    hold: boolean,
+  ): Promise<LegHoldAnswer> {
+    const { config, client } = this.requireVoice();
+
     try {
       const participant = await client
         .conferences(conferenceSid)
-        .participants(heldLegUuid)
+        .participants(legUuid)
         .update({
           hold,
           holdUrl: hold ? config.holdAudioUrl : undefined,
           holdMethod: hold ? 'GET' : undefined,
         });
 
-      return typeof participant.hold === 'boolean' ? participant.hold : hold;
+      const held =
+        typeof participant.hold === 'boolean' ? participant.hold : hold;
+      return { legUuid, answer: held ? 'held' : 'resumed' };
     } catch (error) {
       // Twilio only manages participants who are still in the conference.
       if (responseStatus(error) === 404) {
-        return null;
+        return { legUuid, answer: 'gone' };
       }
-      throw error;
+      return { legUuid, answer: 'failed', error };
     }
   }
 

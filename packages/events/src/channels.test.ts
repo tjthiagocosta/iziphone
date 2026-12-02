@@ -23,10 +23,11 @@ describe('channels', () => {
     expect(COMMAND_CHANNELS).not.toContain('message:activity');
   });
 
-  test('hold and transfer are not commands: the softphone asks the controller', () => {
+  test('hold, transfer and adding a party are not commands: the softphone asks the controller', () => {
     expect(COMMAND_CHANNELS).toEqual(['call:hangup']);
     expect(Object.values(CHANNELS)).not.toContain('call:hold');
     expect(Object.values(CHANNELS)).not.toContain('call:transfer');
+    expect(EVENT_CHANNELS).toContain('call:party-added');
   });
 
   test('channel names are unique', () => {

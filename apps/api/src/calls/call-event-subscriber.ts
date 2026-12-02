@@ -13,6 +13,7 @@ import {
   type CallIncomingEvent,
   type CallMissedEvent,
   type CallParticipantStatusEvent,
+  type CallPartyAddedEvent,
   type CallRecordingReadyEvent,
   type CallStartedEvent,
   type CallTranscriptionReadyEvent,
@@ -115,7 +116,8 @@ function missedEntry(
 /**
  * Persists the call history the call controller appends to the call event
  * stream: one `Call` row per conversation, the agents who were on it (who
- * placed or answered it, and each teammate it was transferred to), a
+ * placed or answered it, each teammate it was transferred to, and a
+ * teammate added to it), a
  * `CallEvent` timeline, and the recordings Twilio announces, which
  * `recordings` copies into the media store once the entry has committed.
  * Each entry is applied once, in its own transaction, by the consumer in
@@ -209,6 +211,9 @@ export class CallEventSubscriberService {
         return undefined;
       case CHANNELS.CALL_TRANSFERRED:
         await this.onCallTransferred(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_PARTY_ADDED:
+        await this.onPartyAdded(store, entry.event);
         return undefined;
       case CHANNELS.CALL_HELD:
         await this.onHoldChanged(store, entry.event, true);
@@ -477,6 +482,52 @@ export class CallEventSubscriberService {
         fromUserId: event.fromUserId,
         toUserId: event.toUserId,
         agentLegUuid: event.agentLegUuid,
+      },
+    });
+  }
+
+  /**
+   * The agent on the call added somebody to it, and they joined. A teammate
+   * becomes one of the agents on the call, so the call is theirs to see; an
+   * outside number is on the timeline only. The call keeps its agent and
+   * its leg: the agent who added the party still hosts it.
+   */
+  private async onPartyAdded(
+    store: CallStore,
+    event: CallPartyAddedEvent,
+  ): Promise<void> {
+    const existing = await this.findCall(store, event.conversationUuid);
+    if (!existing) return;
+
+    const at = new Date(event.timestamp);
+    const { party } = event;
+
+    // Stored whenever the add lands, after the call's end included, as for
+    // a transfer.
+    if (party.kind === 'teammate') {
+      await this.addParticipant(store, {
+        callId: existing.id,
+        userId: party.userId,
+        legUuid: event.legUuid,
+        joinedAs: 'ADDED',
+        at,
+      });
+    }
+
+    await this.addTimelineEntry(store, {
+      callId: existing.id,
+      at,
+      eventType: 'DIAL_ANSWERED',
+      actorType: 'AGENT',
+      actorId: event.addedBy,
+      description:
+        party.kind === 'teammate'
+          ? 'Another agent joined the call'
+          : 'An outside number joined the call',
+      metadata: {
+        addedBy: event.addedBy,
+        legUuid: event.legUuid,
+        ...party,
       },
     });
   }
