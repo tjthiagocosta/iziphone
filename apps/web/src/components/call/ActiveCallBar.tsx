@@ -1,7 +1,16 @@
 'use client';
 
 import type { Contact } from '@repo/dto';
-import { Mic, MicOff, Pause, PhoneOff, Play, User, Users } from 'lucide-react';
+import {
+  Check,
+  Mic,
+  MicOff,
+  Pause,
+  PhoneOff,
+  Play,
+  User,
+  Users,
+} from 'lucide-react';
 import { useRef } from 'react';
 import { useAuth } from '@/components/providers/AuthProvider';
 import { useCall } from '@/components/providers/CallProvider';
@@ -13,7 +22,6 @@ import { initialsOf } from '@/lib/initials';
 import { formatPhoneNumber } from '@/lib/phone-number';
 import {
   addedNumberOf,
-  callControls,
   callWith,
   type PartyNames,
   partyBeingAdded,
@@ -58,14 +66,14 @@ export function ActiveCallBar() {
     callDuration,
     isMuted,
     isOnHold,
-    isHoldPending,
     transfer,
     notice,
     roster,
     addition,
-    isRemovingParty,
     rosterNotice,
     callRole,
+    talkingToOnHold,
+    controls,
     peopleOnCall: people,
     teammates,
     endReason,
@@ -75,6 +83,7 @@ export function ActiveCallBar() {
     toggleMute,
     toggleHold,
     cancelTransfer,
+    completeTransfer,
     removeParty,
   } = useCall();
   const contact = useCallContact(otherParty);
@@ -99,23 +108,12 @@ export function ActiveCallBar() {
       transfer,
       endReason,
       adding: beingAdded ? partyName(beingAdded, names) : null,
+      talkingTo: talkingToOnHold,
     },
     callDuration,
   );
   const isConnected = callStatus === 'connected';
   const isHost = callRole === 'host';
-  const controls = callControls({
-    isConnected,
-    isOnHold,
-    isHoldPending,
-    isTransferring: transfer !== null,
-    roster,
-    addition,
-    isRemovingParty,
-  });
-  // Not before the controller confirms the ring: until then it may not have
-  // a transfer to cancel yet.
-  const canCancelTransfer = transfer?.status === 'ringing';
   const message =
     callError ??
     notice ??
@@ -195,7 +193,7 @@ export function ActiveCallBar() {
                   size="sm"
                   className="h-6 shrink-0 px-2 text-xs"
                   onClick={cancelTransfer}
-                  disabled={!canCancelTransfer}
+                  disabled={!controls.canCancelTransfer}
                 >
                   Cancel
                 </Button>
@@ -245,7 +243,17 @@ export function ActiveCallBar() {
                 onClick={toggleHold}
                 disabled={!controls.canHold}
               />
-              <TransferPicker disabled={!controls.canTransfer} />
+              {/* Once an ask has the teammate on the line, it is handed over from here. */}
+              {controls.offersComplete ? (
+                <CallControlButton
+                  icon={Check}
+                  word="Complete"
+                  onClick={completeTransfer}
+                  disabled={!controls.canCompleteTransfer}
+                />
+              ) : (
+                <TransferPicker disabled={!controls.canTransfer} />
+              )}
               <AddPartyPicker disabled={!controls.canAdd} />
             </>
           )}

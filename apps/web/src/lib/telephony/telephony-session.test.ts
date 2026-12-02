@@ -3,10 +3,12 @@ import type { CallParties, CallParty, TransferFailureReason } from '@repo/dto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { retryDelay } from '../api/retry';
 import {
+  callControlsOf,
   ENDED_DISPLAY_MS,
   getCallSid,
   PENDING_ANSWER_TTL_MS,
   REGISTRATION_BOUND_MS,
+  readsRosterBack,
   STEADY_REGISTRATION_MS,
   TelephonySession,
   type TelephonySessionDeps,
@@ -17,6 +19,9 @@ import {
 
 /** The number of the user's the test calls leave from. */
 const line = '+15550100102';
+
+/** The signed-in user, the host of the calls they place. */
+const USER_ID = 'user-1';
 
 /** The waits between start attempts, as the shared retry rule sets them. */
 const FIRST_WAIT_MS = retryDelay(1);
@@ -102,12 +107,20 @@ function setup(overrides: Partial<TelephonySessionDeps> = {}) {
     requestHold: vi.fn(async (_legSid: string, hold: boolean) => hold),
     requestTransfer: vi.fn(async () => ({ conversationUuid: 'CAcall1' })),
     requestTransferCancel: vi.fn(async () => {}),
+    requestTransferComplete: vi.fn(async () => {}),
+    requestCallParties: vi.fn(async () => {
+      throw refusal('not-on-call', 'You are not on this call');
+    }),
     requestAddParty: vi.fn(async () => {}),
     requestRemoveParty: vi.fn(async () => {}),
     ...overrides,
   };
   const states: TelephonyState[] = [];
-  const session = new TelephonySession(deps, (state) => states.push(state));
+  const session = new TelephonySession(
+    deps,
+    (state) => states.push(state),
+    USER_ID,
+  );
 
   return {
     deps,
@@ -169,6 +182,62 @@ describe('getCallSid', () => {
   test('has none before Twilio assigned one', () => {
     expect(getCallSid({ parameters: {} } as unknown as VoiceCall)).toBeNull();
     expect(getCallSid(null)).toBeNull();
+  });
+});
+
+describe('readsRosterBack', () => {
+  const offer = {
+    conversationUuid: 'CAconv1',
+    from: '+15550100123',
+    to: line,
+  };
+
+  test('after the socket connects, for a call connecting or on', () => {
+    for (const callStatus of ['connecting', 'connected'] as const) {
+      expect(
+        readsRosterBack({ cause: 'socket-connected', callStatus, offer: null }),
+      ).toBe(true);
+    }
+    for (const callStatus of [
+      'idle',
+      'ringing',
+      'ringing-out',
+      'disconnecting',
+      'disconnected',
+    ] as const) {
+      expect(
+        readsRosterBack({ cause: 'socket-connected', callStatus, offer: null }),
+      ).toBe(false);
+    }
+  });
+
+  test('once a call connects, only for one a teammate added the user to or asked them first about', () => {
+    const connects = (rung: typeof offer | null) =>
+      readsRosterBack({
+        cause: 'call-connected',
+        callStatus: 'connected',
+        offer: rung,
+      });
+
+    expect(connects({ ...offer, addedBy: { userId: 'user-8' } })).toBe(true);
+    expect(
+      connects({
+        ...offer,
+        transferredBy: { userId: 'user-8', askFirst: true },
+      }),
+    ).toBe(true);
+    expect(connects({ ...offer, transferredBy: { userId: 'user-8' } })).toBe(
+      false,
+    );
+    expect(connects(offer)).toBe(false);
+    expect(connects(null)).toBe(false);
+    expect(
+      readsRosterBack({
+        cause: 'call-connected',
+        callStatus: 'connecting',
+        offer: { ...offer, addedBy: { userId: 'user-8' } },
+      }),
+    ).toBe(false);
   });
 });
 
@@ -1740,13 +1809,18 @@ describe('TelephonySession', () => {
       });
 
       const transferring = session.transferTo(morgan);
-      expect(deps.requestTransfer).toHaveBeenCalledWith('CAleg1', 'user-9');
+      expect(deps.requestTransfer).toHaveBeenCalledWith(
+        'CAleg1',
+        'user-9',
+        false,
+      );
       expect(session.getState()).toMatchObject({
         callStatus: 'connected',
         isOnHold: false,
         transfer: {
           targetUserId: 'user-9',
           targetName: 'Morgan Reyes',
+          askFirst: false,
           status: 'requesting',
         },
       });
@@ -2382,6 +2456,678 @@ describe('TelephonySession', () => {
     });
   });
 
+  describe('asking the teammate first', () => {
+    const morgan = { id: 'user-9', name: 'Morgan Reyes' };
+    const customer = {
+      role: 'customer',
+      phoneNumber: '+15550100123',
+      status: 'on-call',
+    } as const;
+    const host = { role: 'host', userId: USER_ID, status: 'on-call' } as const;
+    const completed = {
+      conversationUuid: 'CAleg1',
+      targetUserId: 'user-9',
+      status: 'completed',
+    } as const;
+    const failed = {
+      conversationUuid: 'CAleg1',
+      targetUserId: 'user-9',
+      status: 'failed',
+    } as const;
+
+    /** A roster for the call this device placed, whose conversation is its leg. */
+    function roster(revision: number, extra: Partial<CallParties> = {}) {
+      return {
+        conversationUuid: 'CAleg1',
+        revision,
+        parties: [customer, host],
+        ...extra,
+      } satisfies CallParties;
+    }
+
+    function askRoster(revision: number, status: 'ringing' | 'on-call') {
+      return roster(revision, {
+        held: true,
+        ask: { askedBy: USER_ID, userId: 'user-9', status },
+      });
+    }
+
+    async function connectedCall(
+      overrides: Partial<TelephonySessionDeps> = {},
+    ) {
+      const context = await startedSession({
+        requestTransfer: vi.fn(async () => ({ conversationUuid: 'CAleg1' })),
+        ...overrides,
+      });
+      const call = context.device.nextCall;
+      call.parameters = { CallSID: 'CAleg1' };
+      await context.session.makeCall('+15550100123', line);
+      call.accept();
+      return { ...context, call };
+    }
+
+    /** Morgan rings, and the controller has said so. */
+    async function askingMorgan(overrides: Partial<TelephonySessionDeps> = {}) {
+      const context = await connectedCall(overrides);
+      await context.session.transferTo(morgan, { askFirst: true });
+      context.session.applyCallParties(askRoster(2, 'ringing'), null);
+      return context;
+    }
+
+    /** Morgan answered and talks to the user while the customer waits. */
+    async function talkingToMorgan(
+      overrides: Partial<TelephonySessionDeps> = {},
+    ) {
+      const context = await askingMorgan(overrides);
+      context.session.applyCallParties(askRoster(3, 'on-call'), null);
+      return context;
+    }
+
+    test('asks with askFirst and shows the ask ringing, the customer on hold', async () => {
+      const { session, deps } = await connectedCall();
+
+      await session.transferTo(morgan, { askFirst: true });
+
+      expect(deps.requestTransfer).toHaveBeenCalledWith(
+        'CAleg1',
+        'user-9',
+        true,
+      );
+      expect(session.getState()).toMatchObject({
+        isOnHold: true,
+        transfer: {
+          targetUserId: 'user-9',
+          targetName: 'Morgan Reyes',
+          askFirst: true,
+          status: 'ringing',
+        },
+      });
+    });
+
+    test('an ask refused is worded as a transfer refused', async () => {
+      const { session } = await connectedCall({
+        requestTransfer: vi.fn(async () => {
+          throw refusal('target-busy', 'That teammate is on another call');
+        }),
+      });
+
+      await session.transferTo(morgan, { askFirst: true });
+
+      expect(session.getState()).toMatchObject({
+        transfer: null,
+        notice: 'Morgan Reyes is on another call',
+      });
+    });
+
+    test.each([
+      ['declined', 'Morgan Reyes declined the call'],
+      ['no-answer', 'Morgan Reyes did not answer'],
+      ['unavailable', 'Morgan Reyes could not be reached'],
+      ['left', 'Morgan Reyes left the call'],
+    ] as const)(
+      'an ask that ended %s gives the call back and says why',
+      async (reason, notice) => {
+        const { session } = await talkingToMorgan();
+
+        session.applyTransferOutcome({ ...failed, reason });
+
+        expect(session.getState()).toMatchObject({
+          transfer: null,
+          isOnHold: false,
+          notice,
+        });
+      },
+    );
+
+    test('is not completed before the teammate is on the line', async () => {
+      const { session, deps } = await askingMorgan();
+
+      await session.completeTransfer();
+
+      expect(deps.requestTransferComplete).not.toHaveBeenCalled();
+      expect(session.getState().transfer?.status).toBe('ringing');
+    });
+
+    test('a blind transfer is never completed from here', async () => {
+      const { session, deps } = await connectedCall();
+      await session.transferTo(morgan);
+      session.applyCallParties(askRoster(3, 'on-call'), null);
+
+      await session.completeTransfer();
+
+      expect(deps.requestTransferComplete).not.toHaveBeenCalled();
+    });
+
+    test('completing hands the call over once the controller answers', async () => {
+      const answer = deferred<void>();
+      const { session, deps, call } = await talkingToMorgan({
+        requestTransferComplete: vi.fn(() => answer.promise),
+      });
+
+      const completing = session.completeTransfer();
+      expect(deps.requestTransferComplete).toHaveBeenCalledWith('CAleg1');
+      expect(session.getState().transfer?.status).toBe('completing');
+
+      answer.resolve();
+      await completing;
+      expect(session.getState().transfer?.status).toBe('answered');
+
+      call.emit('disconnect');
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        endReason: 'transferred',
+      });
+    });
+
+    test('the completed outcome and the answer settle it once, in either order', async () => {
+      const answer = deferred<void>();
+      const { session, states, call } = await talkingToMorgan({
+        requestTransferComplete: vi.fn(() => answer.promise),
+      });
+      const completing = session.completeTransfer();
+
+      session.applyTransferOutcome(completed);
+      expect(session.getState().transfer?.status).toBe('answered');
+      const reported = states.length;
+
+      answer.resolve();
+      await completing;
+      expect(states).toHaveLength(reported);
+
+      call.emit('disconnect');
+      expect(session.getState().endReason).toBe('transferred');
+    });
+
+    test('while a complete is out, neither it nor a cancel is asked again', async () => {
+      const answer = deferred<void>();
+      const { session, deps } = await talkingToMorgan({
+        requestTransferComplete: vi.fn(() => answer.promise),
+      });
+
+      const first = session.completeTransfer();
+      await session.completeTransfer();
+      await session.cancelTransfer();
+      answer.resolve();
+      await first;
+
+      expect(deps.requestTransferComplete).toHaveBeenCalledOnce();
+      expect(deps.requestTransferCancel).not.toHaveBeenCalled();
+    });
+
+    test('a complete that found the ask over clears it, and the outcome says why', async () => {
+      const { session } = await talkingToMorgan({
+        requestTransferComplete: vi.fn(async () => {
+          throw refusal(
+            'no-transfer-pending',
+            'No transfer is pending for this call',
+          );
+        }),
+      });
+
+      await session.completeTransfer();
+      expect(session.getState()).toMatchObject({
+        transfer: null,
+        isOnHold: false,
+        callError: null,
+        notice: null,
+      });
+
+      session.applyTransferOutcome({ ...failed, reason: 'left' });
+      expect(session.getState().notice).toBe('Morgan Reyes left the call');
+    });
+
+    test.each([
+      [
+        refusal('transfer-ringing', 'The teammate has not answered yet'),
+        'The teammate has not answered yet',
+      ],
+      [
+        refusal('not-connected', 'The call is not connected'),
+        'The call is not connected',
+      ],
+      [httpError(403, 'Forbidden'), 'Forbidden'],
+    ])(
+      'a complete turned down says why and leaves the ask as it was (%s)',
+      async (error, callError) => {
+        const { session, deps } = await talkingToMorgan({
+          requestTransferComplete: vi.fn(async () => {
+            throw error;
+          }),
+        });
+
+        await session.completeTransfer();
+
+        expect(session.getState()).toMatchObject({
+          transfer: { askFirst: true, status: 'ringing' },
+          isOnHold: true,
+          callError,
+        });
+        // Still the user's to complete or call off.
+        await session.cancelTransfer();
+        expect(deps.requestTransferCancel).toHaveBeenCalledOnce();
+      },
+    );
+
+    test.each([new Error('Failed to fetch'), httpError(502, 'Bad Gateway')])(
+      'a complete with no answer that says says it could not be confirmed (%s)',
+      async (error) => {
+        const { session } = await talkingToMorgan({
+          requestTransferComplete: vi.fn(async () => {
+            throw error;
+          }),
+        });
+
+        await session.completeTransfer();
+
+        expect(session.getState()).toMatchObject({
+          transfer: { status: 'ringing' },
+          callError:
+            'The transfer could not be confirmed. Complete it again, or cancel it to take the call back.',
+        });
+      },
+    );
+
+    test('the answer to a complete for a call that ended meanwhile still marks it transferred', async () => {
+      const answer = deferred<void>();
+      const { session, call } = await talkingToMorgan({
+        requestTransferComplete: vi.fn(() => answer.promise),
+      });
+      const completing = session.completeTransfer();
+
+      call.emit('disconnect');
+      expect(session.getState().endReason).toBe('ended');
+      answer.resolve();
+      await completing;
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        endReason: 'transferred',
+      });
+    });
+
+    test('a refusal of a complete for a call that ended meanwhile changes nothing', async () => {
+      const answer = deferred<void>();
+      const { session, call, states } = await talkingToMorgan({
+        requestTransferComplete: vi.fn(() => answer.promise),
+      });
+      const completing = session.completeTransfer();
+
+      call.emit('disconnect');
+      const reported = states.length;
+      answer.reject(refusal('call-gone', 'The call has ended'));
+      await completing;
+
+      expect(states).toHaveLength(reported);
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        callError: null,
+      });
+    });
+
+    test('cancelling while the two talk takes the call back with nothing said', async () => {
+      const { session, deps } = await talkingToMorgan();
+
+      await session.cancelTransfer();
+
+      expect(deps.requestTransferCancel).toHaveBeenCalledWith('CAleg1');
+      expect(session.getState()).toMatchObject({
+        transfer: null,
+        isOnHold: false,
+        notice: null,
+        callError: null,
+      });
+      session.applyTransferOutcome({ ...failed, reason: 'cancelled' });
+      expect(session.getState().notice).toBeNull();
+    });
+
+    test('asking the same teammate again after a cancel whose roster was missed starts with them ringing', async () => {
+      const { session, deps } = await talkingToMorgan();
+      await session.cancelTransfer();
+      // The roster with no ask that followed the cancel never arrived.
+
+      await session.transferTo(morgan, { askFirst: true });
+
+      const state = session.getState();
+      expect(state.transfer).toMatchObject({
+        askFirst: true,
+        status: 'ringing',
+      });
+      expect(state.roster?.ask).toBeUndefined();
+      expect(callControlsOf(state)).toMatchObject({
+        offersComplete: false,
+        canCompleteTransfer: false,
+        canCancelTransfer: true,
+      });
+      await session.completeTransfer();
+      expect(deps.requestTransferComplete).not.toHaveBeenCalled();
+
+      // The new ask's own roster says when Morgan is on the line.
+      session.applyCallParties(askRoster(5, 'on-call'), null);
+      expect(callControlsOf(session.getState())).toMatchObject({
+        offersComplete: true,
+        canCompleteTransfer: true,
+      });
+    });
+
+    test('hanging up while the two talk reads as transferred once the outcome says so', async () => {
+      const { session, deps } = await talkingToMorgan();
+
+      await session.hangUp();
+      expect(deps.requestHangup).toHaveBeenCalledWith('CAleg1');
+      session.applyTransferOutcome(completed);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        endReason: 'transferred',
+      });
+    });
+
+    describe('when the outcome was missed', () => {
+      test('a roster with no ask after one with it settles the ask quietly, held as it says', async () => {
+        const { session } = await talkingToMorgan();
+
+        session.applyCallParties(roster(4), null);
+
+        expect(session.getState()).toMatchObject({
+          transfer: null,
+          isOnHold: false,
+          notice: null,
+          rosterNotice: null,
+          callError: null,
+        });
+        // The call is the user's again.
+        await session.toggleHold();
+        expect(session.getState().isOnHold).toBe(true);
+      });
+
+      test('a settling roster that says the customer is held is believed', async () => {
+        const { session } = await talkingToMorgan();
+
+        session.applyCallParties(roster(4, { held: true }), null);
+
+        expect(session.getState()).toMatchObject({
+          transfer: null,
+          isOnHold: true,
+        });
+      });
+
+      test('a roster with no ask before any with it settles nothing', async () => {
+        const { session } = await connectedCall();
+        await session.transferTo(morgan, { askFirst: true });
+
+        session.applyCallParties(roster(1), null);
+
+        expect(session.getState()).toMatchObject({
+          transfer: { askFirst: true, status: 'ringing' },
+          isOnHold: true,
+        });
+      });
+
+      test('an older roster with the ask does not bring it back', async () => {
+        const { session, states } = await talkingToMorgan();
+        session.applyCallParties(roster(4), null);
+        const reported = states.length;
+
+        session.applyCallParties(askRoster(3, 'on-call'), null);
+
+        expect(states).toHaveLength(reported);
+        expect(session.getState().transfer).toBeNull();
+      });
+    });
+
+    test("a roster's hold does not undo the user's own on an ordinary call", async () => {
+      const { session } = await connectedCall();
+      await session.toggleHold();
+
+      session.applyCallParties(roster(5), null);
+      expect(session.getState().isOnHold).toBe(true);
+
+      await session.toggleHold();
+      session.applyCallParties(roster(6, { held: true }), null);
+      expect(session.getState().isOnHold).toBe(false);
+    });
+
+    test('nothing about an ask outlives its call', async () => {
+      const { session, device, call, deps } = await talkingToMorgan();
+      call.emit('disconnect');
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
+
+      const next = new FakeCall({ CallSID: 'CAleg7' });
+      device.nextCall = next;
+      await session.makeCall('+15550100123', line);
+      next.accept();
+
+      expect(session.getState()).toMatchObject({
+        transfer: null,
+        roster: null,
+        isOnHold: false,
+      });
+      await session.transferTo(morgan);
+      expect(deps.requestTransfer).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('being the teammate asked first', () => {
+    const offer = {
+      conversationUuid: 'CAconv1',
+      from: '+15550100123',
+      to: line,
+      transferredBy: { userId: 'user-8', askFirst: true },
+    };
+    const customer = {
+      role: 'customer',
+      phoneNumber: '+15550100123',
+      status: 'on-call',
+    } as const;
+    const avery = {
+      role: 'host',
+      userId: 'user-8',
+      status: 'on-call',
+    } as const;
+    const me = { role: 'host', userId: USER_ID, status: 'on-call' } as const;
+
+    async function talkingToAvery() {
+      const context = await startedSession();
+      context.device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
+      context.session.answerIncoming();
+      context.session.applyCallParties(
+        {
+          conversationUuid: 'CAconv1',
+          revision: 3,
+          parties: [customer, avery],
+          held: true,
+          ask: { askedBy: 'user-8', userId: USER_ID, status: 'on-call' },
+        },
+        offer,
+      );
+      return context;
+    }
+
+    test("the ask's roster does not put the teammate's own hold on", async () => {
+      const { session } = await talkingToAvery();
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connected',
+        isOnHold: false,
+        rosterNotice: null,
+      });
+    });
+
+    test('the roster that hands them the call tells them who did, and holds as it says', async () => {
+      const { session } = await talkingToAvery();
+
+      session.applyCallParties(
+        {
+          conversationUuid: 'CAconv1',
+          revision: 5,
+          parties: [customer, me],
+          held: true,
+        },
+        offer,
+      );
+
+      expect(session.getState()).toMatchObject({
+        isOnHold: true,
+        notice: null,
+        rosterNotice: { kind: 'handed-over', party: { userId: 'user-8' } },
+      });
+      // The hold is theirs now.
+      await session.toggleHold();
+      expect(session.getState().isOnHold).toBe(false);
+    });
+
+    test('a handover with the customer off hold leaves them off', async () => {
+      const { session } = await talkingToAvery();
+
+      session.applyCallParties(
+        { conversationUuid: 'CAconv1', revision: 5, parties: [customer, me] },
+        offer,
+      );
+
+      expect(session.getState()).toMatchObject({
+        isOnHold: false,
+        rosterNotice: { kind: 'handed-over' },
+      });
+    });
+
+    test('a handover with no roster before it still names who handed it over', async () => {
+      const { device, session } = await startedSession();
+      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
+      session.answerIncoming();
+
+      session.applyCallParties(
+        { conversationUuid: 'CAconv1', revision: 6, parties: [customer, me] },
+        offer,
+      );
+
+      expect(session.getState().rosterNotice).toEqual({
+        kind: 'handed-over',
+        party: { role: 'host', userId: 'user-8', status: 'on-call' },
+      });
+    });
+
+    test('the failed outcome they are also sent leaves their call alone', async () => {
+      const { session, states } = await talkingToAvery();
+      const reported = states.length;
+
+      session.applyTransferOutcome({
+        conversationUuid: 'CAconv1',
+        targetUserId: USER_ID,
+        status: 'failed',
+        reason: 'cancelled',
+      });
+
+      expect(states).toHaveLength(reported);
+    });
+  });
+
+  describe('reading a roster back', () => {
+    const customer = {
+      role: 'customer',
+      phoneNumber: '+15550100123',
+      status: 'on-call',
+    } as const;
+    const host = { role: 'host', userId: USER_ID, status: 'on-call' } as const;
+
+    async function connectedCall(
+      overrides: Partial<TelephonySessionDeps> = {},
+    ) {
+      const context = await startedSession(overrides);
+      const call = context.device.nextCall;
+      call.parameters = { CallSID: 'CAleg1' };
+      await context.session.makeCall('+15550100123', line);
+      call.accept();
+      return { ...context, call };
+    }
+
+    test('reads the roster of the leg and shows it as an event would be', async () => {
+      const read = {
+        conversationUuid: 'CAleg1',
+        revision: 4,
+        parties: [
+          customer,
+          host,
+          { role: 'added-teammate', userId: 'user-9', status: 'on-call' },
+        ],
+      } satisfies CallParties;
+      const { session, deps } = await connectedCall({
+        requestCallParties: vi.fn(async () => read),
+      });
+
+      await session.readCallParties(null);
+
+      expect(deps.requestCallParties).toHaveBeenCalledWith('CAleg1');
+      expect(session.getState().roster).toBe(read);
+    });
+
+    test('a read older than the roster shown changes nothing', async () => {
+      const { session, states } = await connectedCall({
+        requestCallParties: vi.fn(async () => ({
+          conversationUuid: 'CAleg1',
+          revision: 2,
+          parties: [customer, host],
+        })),
+      });
+      session.applyCallParties(
+        { conversationUuid: 'CAleg1', revision: 3, parties: [customer, host] },
+        null,
+      );
+      const reported = states.length;
+
+      await session.readCallParties(null);
+
+      expect(states).toHaveLength(reported);
+      expect(session.getState().roster?.revision).toBe(3);
+    });
+
+    test.each([
+      refusal('not-on-call', 'You are not on this call'),
+      new Error('Failed to fetch'),
+    ])(
+      'a read that did not work changes and says nothing (%s)',
+      async (error) => {
+        const { session, states } = await connectedCall({
+          requestCallParties: vi.fn(async () => {
+            throw error;
+          }),
+        });
+        const reported = states.length;
+
+        await session.readCallParties(null);
+
+        expect(states).toHaveLength(reported);
+      },
+    );
+
+    test('a read answered after its call ended changes nothing', async () => {
+      const answer = deferred<CallParties>();
+      const { session, call, states } = await connectedCall({
+        requestCallParties: vi.fn(() => answer.promise),
+      });
+      const reading = session.readCallParties(null);
+
+      call.emit('disconnect');
+      const reported = states.length;
+      answer.resolve({
+        conversationUuid: 'CAleg1',
+        revision: 4,
+        parties: [customer, host],
+      });
+      await reading;
+
+      expect(states).toHaveLength(reported);
+      expect(session.getState().roster).toBeNull();
+    });
+
+    test('with no call on screen nothing is read', async () => {
+      const { session, deps } = await startedSession();
+
+      await session.readCallParties(null);
+
+      expect(deps.requestCallParties).not.toHaveBeenCalled();
+    });
+  });
+
   describe('adding somebody to a call', () => {
     const jordan = {
       kind: 'teammate',
@@ -2504,6 +3250,44 @@ describe('TelephonySession', () => {
       });
     });
 
+    test('a read-back with nobody added, while the add is still asked for, leaves the add and its refusal alone', async () => {
+      const answer = deferred<void>();
+      const { session } = await connectedCall({
+        requestAddParty: vi.fn(() => answer.promise),
+      });
+      const adding = session.addParty(jordan);
+
+      // The socket came back meanwhile, and the controller answered the read
+      // with the call as it was before the add.
+      const before = roster(1, [customer, host]);
+      session.applyCallParties(before, null);
+      expect(session.getState()).toMatchObject({
+        roster: before,
+        addition: { target: jordan, status: 'requesting' },
+      });
+      expect(callControlsOf(session.getState())).toMatchObject({
+        canAdd: false,
+        canHold: false,
+      });
+
+      answer.reject(refusal('target-busy', 'That teammate is on another call'));
+      await adding;
+      expect(session.getState()).toMatchObject({
+        addition: null,
+        callError: 'Jordan Lee is on another call',
+      });
+    });
+
+    test('a read-back with nobody added, once the add is confirmed ringing, says it is over', async () => {
+      const { session } = await connectedCall();
+      await session.addParty(jordan);
+      expect(session.getState().addition?.status).toBe('ringing');
+
+      session.applyCallParties(roster(3, [customer, host]), null);
+
+      expect(session.getState().addition).toBeNull();
+    });
+
     test('a teammate who joins is on the roster, and nothing is said', async () => {
       const { session } = await withJordan();
 
@@ -2540,10 +3324,17 @@ describe('TelephonySession', () => {
         conversationUuid: 'CAconv1',
       };
 
-      session.applyCallParties(incoming, 'CAother');
+      const offer = { from: '+15550100123', to: line };
+      session.applyCallParties(incoming, {
+        ...offer,
+        conversationUuid: 'CAother',
+      });
       expect(session.getState().roster).toBeNull();
 
-      session.applyCallParties(incoming, 'CAconv1');
+      session.applyCallParties(incoming, {
+        ...offer,
+        conversationUuid: 'CAconv1',
+      });
       expect(session.getState().roster).toBe(incoming);
     });
 

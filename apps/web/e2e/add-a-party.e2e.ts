@@ -483,6 +483,15 @@ test.describe('the agent on the call', () => {
 test.describe('the teammate who was added', () => {
   const addedOffer = { ...offer, addedBy: { userId: jordan.id } };
 
+  // Their softphone reads the roster back once the call connects; the
+  // controller has not recorded the join yet, and says so.
+  test.beforeEach(async ({ api }) => {
+    api.answer(
+      `GET /api/voice/calls/${LEG}/parties`,
+      refusal(403, 'not-on-call', 'You are not on this call'),
+    );
+  });
+
   test('is told who is adding them, and on the call can only mute, dial keys and leave', async ({
     page,
     softphone,

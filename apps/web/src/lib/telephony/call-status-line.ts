@@ -23,14 +23,20 @@ type CallSnapshot = Pick<
 > & {
   /** The name of the person being added and still ringing, if anybody is. */
   adding?: string | null;
+  /**
+   * Whom the user talks to while the customer waits on hold for an ask
+   * (`talkingToOnHold`), if anybody.
+   */
+  talkingTo?: string | null;
 };
 
 /**
  * The one line under the number in the call bar. A transfer outranks the
  * hold it implies, and a hold outranks the timer, so the agent always reads
- * the thing that explains why the other party cannot hear them. Somebody
- * being added holds nobody and cannot ring during a hold, so saying so
- * comes before both.
+ * the thing that explains why the other party cannot hear them. While an
+ * ask has two agents talking, that is the hold, and both are told whom
+ * they talk to. Somebody being added holds nobody and cannot ring during a
+ * hold, so saying so comes before both.
  */
 export function callStatusLine(
   call: CallSnapshot,
@@ -57,21 +63,40 @@ export function callStatusLine(
   }
 
   const { transfer } = call;
+  const talkingOnHold = call.talkingTo
+    ? ({
+        text: `On hold · talking to ${call.talkingTo}`,
+        tone: 'held',
+      } as const)
+    : null;
   if (transfer) {
-    switch (transfer.status) {
-      case 'cancelling':
-        return { text: 'Cancelling transfer...', tone: 'transferring' };
-      case 'answered':
-        return {
-          text: `${transfer.targetName} answered`,
-          tone: 'transferring',
-        };
-      default:
-        return {
-          text: `Transferring to ${transfer.targetName}...`,
-          tone: 'transferring',
-        };
+    if (transfer.status === 'cancelling') {
+      return { text: 'Cancelling transfer...', tone: 'transferring' };
     }
+    // The teammate of an ask answered long before it was completed, so
+    // being handed over reads as the transfer it is.
+    if (transfer.status === 'answered' && !transfer.askFirst) {
+      return { text: `${transfer.targetName} answered`, tone: 'transferring' };
+    }
+    if (
+      transfer.askFirst &&
+      (transfer.status === 'requesting' || transfer.status === 'ringing')
+    ) {
+      return (
+        talkingOnHold ?? {
+          text: `Asking ${transfer.targetName}...`,
+          tone: 'transferring',
+        }
+      );
+    }
+    return {
+      text: `Transferring to ${transfer.targetName}...`,
+      tone: 'transferring',
+    };
+  }
+
+  if (talkingOnHold) {
+    return talkingOnHold;
   }
 
   if (call.adding) {

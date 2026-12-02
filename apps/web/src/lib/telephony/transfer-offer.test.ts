@@ -35,6 +35,21 @@ describe('offerIntroduction', () => {
     ).toBe('Transferred by a teammate');
   });
 
+  test('an ask names the teammate asking, whom the list may not have', () => {
+    expect(
+      offerIntroduction(
+        { ...offer, transferredBy: { userId: 'user-9', askFirst: true } },
+        teammates,
+      ),
+    ).toBe('Morgan Reyes is asking to transfer this call to you');
+    expect(
+      offerIntroduction(
+        { ...offer, transferredBy: { userId: 'user-404', askFirst: true } },
+        [],
+      ),
+    ).toBe('A teammate is asking to transfer this call to you');
+  });
+
   test('a call the user is being added to names who is adding them', () => {
     expect(
       offerIntroduction({ ...offer, addedBy: { userId: 'user-8' } }, teammates),

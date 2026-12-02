@@ -17,8 +17,10 @@ const connected: CallSnapshot = {
 const toMorgan: TransferProgress = {
   targetUserId: 'user-9',
   targetName: 'Morgan Reyes',
+  askFirst: false,
   status: 'ringing',
 };
+const askingMorgan: TransferProgress = { ...toMorgan, askFirst: true };
 
 describe('callStatusLine', () => {
   test('a connected call shows how long it has run', () => {
@@ -63,6 +65,68 @@ describe('callStatusLine', () => {
         75,
       ).text,
     ).toBe('Morgan Reyes answered');
+  });
+
+  test.each<TransferProgress['status']>(['requesting', 'ringing'])(
+    'an ask that is %s names the teammate being asked',
+    (status) => {
+      expect(
+        callStatusLine(
+          {
+            ...connected,
+            isOnHold: true,
+            transfer: { ...askingMorgan, status },
+          },
+          75,
+        ),
+      ).toEqual({ text: 'Asking Morgan Reyes...', tone: 'transferring' });
+    },
+  );
+
+  test('an ask whose teammate is on the line says the customer is on hold and whom the agent talks to', () => {
+    expect(
+      callStatusLine(
+        {
+          ...connected,
+          isOnHold: true,
+          transfer: askingMorgan,
+          talkingTo: 'Morgan Reyes',
+        },
+        75,
+      ),
+    ).toEqual({ text: 'On hold · talking to Morgan Reyes', tone: 'held' });
+  });
+
+  test('an ask being completed reads as the transfer it is', () => {
+    for (const status of ['completing', 'answered'] as const) {
+      expect(
+        callStatusLine(
+          {
+            ...connected,
+            isOnHold: true,
+            transfer: { ...askingMorgan, status },
+            talkingTo: 'Morgan Reyes',
+          },
+          75,
+        ).text,
+      ).toBe('Transferring to Morgan Reyes...');
+    }
+    expect(
+      callStatusLine(
+        {
+          ...connected,
+          transfer: { ...askingMorgan, status: 'cancelling' },
+          talkingTo: 'Morgan Reyes',
+        },
+        75,
+      ).text,
+    ).toBe('Cancelling transfer...');
+  });
+
+  test('the teammate being asked reads whom they talk to while the customer waits', () => {
+    expect(
+      callStatusLine({ ...connected, talkingTo: 'Avery Stone' }, 75),
+    ).toEqual({ text: 'On hold · talking to Avery Stone', tone: 'held' });
   });
 
   test('somebody being added is named instead of the timer', () => {

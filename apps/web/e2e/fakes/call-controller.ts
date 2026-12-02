@@ -73,6 +73,29 @@ export class FakeCallController {
     this.io.emit(event, ...args);
   }
 
+  /**
+   * Cuts every softphone's connection as a network drop would, and waits
+   * for them to come back by themselves, as Socket.IO clients do after a
+   * drop (unlike after `reset`, which the server asks for).
+   */
+  async dropConnections(): Promise<void> {
+    const dropped = [...this.io.of('/').sockets.values()];
+    for (const socket of dropped) {
+      socket.conn.close();
+    }
+    const giveUpAt = Date.now() + SOFTPHONE_CONNECTS_WITHIN_MS;
+    const isBack = () =>
+      [...this.io.of('/').sockets.keys()].some(
+        (id) => !dropped.some((socket) => socket.id === id),
+      );
+    while (!isBack()) {
+      if (Date.now() > giveUpAt) {
+        throw new Error('No softphone connected again after the drop.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+
   /** Drops the sockets and the record a previous test left behind. */
   reset(): void {
     this.io.disconnectSockets(true);

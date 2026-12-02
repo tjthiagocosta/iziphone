@@ -1,9 +1,10 @@
 'use client';
 
-import type { CallParties, CallTransferOutcome } from '@repo/dto';
+import type { CallParties, CallTransferOutcome, IncomingCall } from '@repo/dto';
 import { Device } from '@twilio/voice-sdk';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  fetchCallParties,
   fetchVoiceToken,
   requestAddParty,
   requestHangup,
@@ -12,6 +13,7 @@ import {
   requestRemoveParty,
   requestTransfer,
   requestTransferCancel,
+  requestTransferComplete,
 } from '@/lib/api/call-controller';
 import type { AddTarget } from '@/lib/telephony/call-roster';
 import {
@@ -47,19 +49,23 @@ export interface TelephonyClient extends TelephonyState {
   toggleMute: () => void;
   sendDigits: (digits: string) => void;
   toggleHold: () => Promise<void>;
-  transferTo: (target: TransferTarget) => Promise<void>;
+  /** Hands the call over, or with `askFirst` talks to the teammate first. */
+  transferTo: (
+    target: TransferTarget,
+    how?: { askFirst: boolean },
+  ) => Promise<void>;
   cancelTransfer: () => Promise<void>;
+  completeTransfer: () => Promise<void>;
   applyTransferOutcome: (outcome: CallTransferOutcome) => void;
   addParty: (target: AddTarget) => Promise<void>;
   removeParty: () => Promise<void>;
   /**
-   * Who is on a call. `offeredConversationUuid` is the conversation of the
-   * offer the call on screen rang for, if it rang in.
+   * Who is on a call. `offer` is the offer the call on screen rang for, if
+   * it rang in.
    */
-  applyCallParties: (
-    roster: CallParties,
-    offeredConversationUuid: string | null,
-  ) => void;
+  applyCallParties: (roster: CallParties, offer: IncomingCall | null) => void;
+  /** Reads back who is on the call on screen, for a roster that may have been missed. */
+  readCallParties: (offer: IncomingCall | null) => Promise<void>;
   /** Takes away why the last attempt to place a call failed. */
   dismissCallError: () => void;
 }
@@ -101,14 +107,19 @@ export function useTelephonyClient({
           requestHangup(await getRealtimeTokenRef.current(), legSid),
         requestHold: async (legSid, hold) =>
           requestHold(await getRealtimeTokenRef.current(), legSid, hold),
-        requestTransfer: async (legSid, targetUserId) =>
+        requestTransfer: async (legSid, targetUserId, askFirst) =>
           requestTransfer(
             await getRealtimeTokenRef.current(),
             legSid,
             targetUserId,
+            askFirst,
           ),
         requestTransferCancel: async (legSid) =>
           requestTransferCancel(await getRealtimeTokenRef.current(), legSid),
+        requestTransferComplete: async (legSid) =>
+          requestTransferComplete(await getRealtimeTokenRef.current(), legSid),
+        requestCallParties: async (legSid) =>
+          fetchCallParties(await getRealtimeTokenRef.current(), legSid),
         requestAddParty: async (legSid, party) =>
           requestAddParty(await getRealtimeTokenRef.current(), legSid, party),
         requestRemoveParty: async (legSid) =>
@@ -121,6 +132,7 @@ export function useTelephonyClient({
           }),
       },
       setState,
+      identity,
     );
     sessionRef.current = session;
     void session.start();
@@ -161,12 +173,16 @@ export function useTelephonyClient({
     [],
   );
   const transferTo = useCallback(
-    (target: TransferTarget) =>
-      sessionRef.current?.transferTo(target) ?? Promise.resolve(),
+    (target: TransferTarget, how?: { askFirst: boolean }) =>
+      sessionRef.current?.transferTo(target, how) ?? Promise.resolve(),
     [],
   );
   const cancelTransfer = useCallback(
     () => sessionRef.current?.cancelTransfer() ?? Promise.resolve(),
+    [],
+  );
+  const completeTransfer = useCallback(
+    () => sessionRef.current?.completeTransfer() ?? Promise.resolve(),
     [],
   );
   const applyTransferOutcome = useCallback((outcome: CallTransferOutcome) => {
@@ -182,9 +198,14 @@ export function useTelephonyClient({
     [],
   );
   const applyCallParties = useCallback(
-    (roster: CallParties, offeredConversationUuid: string | null) => {
-      sessionRef.current?.applyCallParties(roster, offeredConversationUuid);
+    (roster: CallParties, offer: IncomingCall | null) => {
+      sessionRef.current?.applyCallParties(roster, offer);
     },
+    [],
+  );
+  const readCallParties = useCallback(
+    (offer: IncomingCall | null) =>
+      sessionRef.current?.readCallParties(offer) ?? Promise.resolve(),
     [],
   );
   const dismissCallError = useCallback(() => {
@@ -203,10 +224,12 @@ export function useTelephonyClient({
     toggleHold,
     transferTo,
     cancelTransfer,
+    completeTransfer,
     applyTransferOutcome,
     addParty,
     removeParty,
     applyCallParties,
+    readCallParties,
     dismissCallError,
   };
 }

@@ -1,26 +1,41 @@
-import type { CallParties, CallParty, IncomingCall, Teammate } from '@repo/dto';
+import type {
+  CallParties,
+  CallParty,
+  CallPartyStatus,
+  IncomingCall,
+  Teammate,
+} from '@repo/dto';
 import { describe, expect, test } from 'vitest';
 import {
   type AddTarget,
   addedNumberOf,
   addedPartyOf,
   addRequestOf,
+  askNewsOf,
+  askStageOf,
   type CallControlState,
   callControls,
   callWith,
+  handoverNoticeOf,
+  holdAfterRoster,
+  makesHost,
   newerRoster,
   notJoinedText,
+  type OwnTransfer,
   type PartyNames,
   partyBeingAdded,
   partyName,
   partyNumber,
   peopleOnCall,
   roleOnCall,
+  rosterAnswersAdd,
   rosterNoticeOf,
   rosterNoticeText,
   showsPeople,
+  talkingToOnHold,
   withdrawsOffer,
   withoutAddedParty,
+  withoutAsk,
 } from './call-roster';
 
 const CALL = 'CAcall1';
@@ -51,6 +66,26 @@ function roster(
   extra: Partial<CallParties> = {},
 ): CallParties {
   return { conversationUuid: CALL, revision, parties, ...extra };
+}
+
+/** A roster of an ask: Avery hosts and asks Jordan, the customer on hold. */
+function askRoster(revision: number, status: CallPartyStatus): CallParties {
+  return roster(revision, [customer, host], {
+    held: true,
+    ask: { askedBy: HOST, userId: JORDAN, status },
+  });
+}
+
+/** The roster that hands Jordan the call. */
+function handover(revision: number): CallParties {
+  return roster(revision, [
+    customer,
+    { role: 'host', userId: JORDAN, status: 'on-call' },
+  ]);
+}
+
+function fail(): never {
+  throw new Error('expected a notice');
 }
 
 const jordan: AddTarget = {
@@ -254,6 +289,284 @@ describe('roleOnCall', () => {
       }),
     ).toBe('host');
   });
+
+  test('before any roster, an offer that asks the user first makes them the asked teammate', () => {
+    expect(
+      roleOnCall({
+        roster: null,
+        offer: { ...offer, transferredBy: { userId: HOST, askFirst: true } },
+        userId: JORDAN,
+      }),
+    ).toBe('asked-teammate');
+    // A blind transfer hands them the call outright.
+    expect(
+      roleOnCall({
+        roster: null,
+        offer: { ...offer, transferredBy: { userId: HOST } },
+        userId: JORDAN,
+      }),
+    ).toBe('host');
+  });
+
+  test('a roster whose ask is about the user makes them the asked teammate, whatever the offer', () => {
+    expect(
+      roleOnCall({
+        roster: askRoster(5, 'on-call'),
+        offer: null,
+        userId: JORDAN,
+      }),
+    ).toBe('asked-teammate');
+    // The agent who asked stays the host.
+    expect(
+      roleOnCall({ roster: askRoster(5, 'on-call'), offer, userId: HOST }),
+    ).toBe('host');
+  });
+
+  test('the roster that hands the asked teammate the call makes them the host', () => {
+    expect(
+      roleOnCall({
+        roster: handover(8),
+        offer: { ...offer, transferredBy: { userId: HOST, askFirst: true } },
+        userId: JORDAN,
+      }),
+    ).toBe('host');
+  });
+});
+
+describe('an ask this user started', () => {
+  const asking: OwnTransfer = {
+    targetUserId: JORDAN,
+    targetName: 'Jordan Lee',
+    askFirst: true,
+  };
+  const blind: OwnTransfer = { ...asking, askFirst: false };
+
+  test('rings until a roster says its teammate is on the line', () => {
+    expect(askStageOf(asking, null)).toBe('ringing');
+    expect(askStageOf(asking, askRoster(4, 'ringing'))).toBe('ringing');
+    expect(askStageOf(asking, askRoster(5, 'on-call'))).toBe('on-call');
+  });
+
+  test('a roster about another teammate, a blind transfer or none has no stage', () => {
+    expect(
+      askStageOf(asking, {
+        ...askRoster(5, 'on-call'),
+        ask: { askedBy: HOST, userId: 'user-other', status: 'on-call' },
+      }),
+    ).toBe('ringing');
+    expect(askStageOf(blind, askRoster(5, 'on-call'))).toBeNull();
+    expect(askStageOf(null, askRoster(5, 'on-call'))).toBeNull();
+  });
+
+  test('a roster naming the ask is seen', () => {
+    expect(
+      askNewsOf({
+        transfer: asking,
+        askSeen: false,
+        roster: askRoster(4, 'ringing'),
+      }),
+    ).toBe('seen');
+  });
+
+  test('a roster with no ask after one with it settles the ask', () => {
+    expect(
+      askNewsOf({
+        transfer: asking,
+        askSeen: true,
+        roster: roster(6, [customer, host]),
+      }),
+    ).toBe('settled');
+  });
+
+  test('a roster with no ask before any with it settles nothing', () => {
+    expect(
+      askNewsOf({
+        transfer: asking,
+        askSeen: false,
+        roster: roster(3, [customer, host]),
+      }),
+    ).toBeNull();
+  });
+
+  test('a blind transfer takes no news from rosters', () => {
+    expect(
+      askNewsOf({
+        transfer: blind,
+        askSeen: true,
+        roster: roster(6, [customer, host]),
+      }),
+    ).toBeNull();
+  });
+});
+
+describe('the roster that hands the asked teammate the call', () => {
+  const askOffer: IncomingCall = {
+    ...offer,
+    transferredBy: { userId: HOST, askFirst: true },
+  };
+
+  test('makes them host and tells them who handed it over', () => {
+    const change = {
+      before: askRoster(5, 'on-call'),
+      after: handover(8),
+      offer: askOffer,
+      userId: JORDAN,
+    };
+    expect(makesHost(change)).toBe(true);
+    expect(handoverNoticeOf(change)).toEqual({
+      kind: 'handed-over',
+      party: { role: 'host', userId: HOST, status: 'on-call' },
+    });
+    expect(
+      rosterNoticeText(handoverNoticeOf(change) ?? fail(), {
+        userId: JORDAN,
+        teammates,
+        customerName: null,
+        addedNumberName: null,
+      }),
+    ).toBe('Avery Stone transferred the call to you');
+  });
+
+  test('names the agent from the offer when no roster named the ask', () => {
+    expect(
+      handoverNoticeOf({
+        before: null,
+        after: handover(8),
+        offer: askOffer,
+        userId: JORDAN,
+      }),
+    ).toEqual({
+      kind: 'handed-over',
+      party: { role: 'host', userId: HOST, status: 'on-call' },
+    });
+  });
+
+  test('a roster that keeps the host as host, or a blind transfer, hands nothing over', () => {
+    expect(
+      makesHost({
+        before: roster(4, [customer, host]),
+        after: roster(5, [customer, host]),
+        offer: null,
+        userId: HOST,
+      }),
+    ).toBe(false);
+    expect(
+      handoverNoticeOf({
+        before: null,
+        after: handover(8),
+        offer: { ...offer, transferredBy: { userId: HOST } },
+        userId: JORDAN,
+      }),
+    ).toBeNull();
+  });
+
+  test('an added teammate made host is not told of a transfer', () => {
+    const change = {
+      before: roster(4, [customer, host, jordanOnCall]),
+      after: handover(7),
+      offer: { ...offer, addedBy: { userId: HOST } },
+      userId: JORDAN,
+    };
+    expect(makesHost(change)).toBe(true);
+    expect(handoverNoticeOf(change)).toBeNull();
+  });
+});
+
+describe('holdAfterRoster', () => {
+  const held = roster(8, [customer, host], { held: true });
+  const notHeld = roster(8, [customer, host]);
+
+  test('a roster that makes the user host, or settles an ask, says whether they hold the customer', () => {
+    for (const reason of [
+      { makesUserHost: true, settlesAsk: false },
+      { makesUserHost: false, settlesAsk: true },
+    ]) {
+      expect(
+        holdAfterRoster({ isOnHold: false, roster: held, ...reason }),
+      ).toBe(true);
+      expect(
+        holdAfterRoster({ isOnHold: true, roster: notHeld, ...reason }),
+      ).toBe(false);
+    }
+  });
+
+  test("any other roster leaves the user's own hold as it is", () => {
+    const neither = { makesUserHost: false, settlesAsk: false };
+    expect(holdAfterRoster({ isOnHold: false, roster: held, ...neither })).toBe(
+      false,
+    );
+    expect(
+      holdAfterRoster({ isOnHold: true, roster: notHeld, ...neither }),
+    ).toBe(true);
+  });
+});
+
+describe('talkingToOnHold', () => {
+  const asking: OwnTransfer = {
+    targetUserId: JORDAN,
+    targetName: 'Jordan Lee',
+    askFirst: true,
+  };
+  const askOffer: IncomingCall = {
+    ...offer,
+    transferredBy: { userId: HOST, askFirst: true },
+  };
+
+  test('the agent who asked talks to the teammate once a roster says they answered', () => {
+    const base = { role: 'host' as const, offer: null, teammates };
+    expect(
+      talkingToOnHold({
+        ...base,
+        transfer: asking,
+        roster: askRoster(5, 'on-call'),
+      }),
+    ).toBe('Jordan Lee');
+    expect(
+      talkingToOnHold({
+        ...base,
+        transfer: asking,
+        roster: askRoster(4, 'ringing'),
+      }),
+    ).toBeNull();
+    expect(
+      talkingToOnHold({ ...base, transfer: null, roster: null }),
+    ).toBeNull();
+  });
+
+  test('the asked teammate talks to the agent who asked, from the offer before any roster', () => {
+    const base = { role: 'asked-teammate' as const, transfer: null };
+    expect(
+      talkingToOnHold({ ...base, roster: null, offer: askOffer, teammates }),
+    ).toBe('Avery Stone');
+    expect(
+      talkingToOnHold({
+        ...base,
+        roster: askRoster(5, 'on-call'),
+        offer: null,
+        teammates,
+      }),
+    ).toBe('Avery Stone');
+    expect(
+      talkingToOnHold({
+        ...base,
+        roster: null,
+        offer: askOffer,
+        teammates: [],
+      }),
+    ).toBe('A teammate');
+  });
+
+  test('nobody else talks to anybody on hold', () => {
+    expect(
+      talkingToOnHold({
+        role: 'added-teammate',
+        transfer: null,
+        roster: null,
+        offer: { ...offer, addedBy: { userId: HOST } },
+        teammates,
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('peopleOnCall', () => {
@@ -407,6 +720,92 @@ describe('withoutAddedParty', () => {
   });
 });
 
+describe('rosterAnswersAdd', () => {
+  const requesting = { target: jordan, status: 'requesting' } as const;
+  const ringing = { target: jordan, status: 'ringing' } as const;
+
+  test('a read-back with nobody added, while the add is still asked for, leaves it alone', () => {
+    expect(
+      rosterAnswersAdd({
+        before: null,
+        after: roster(1, [customer, host]),
+        asked: requesting,
+      }),
+    ).toBe(false);
+  });
+
+  test('a roster listing the added party answers it, ringing or on the call', () => {
+    for (const party of [jordanRinging, jordanOnCall, numberOnCall]) {
+      expect(
+        rosterAnswersAdd({
+          before: null,
+          after: roster(2, [customer, host, party]),
+          asked: requesting,
+        }),
+      ).toBe(true);
+    }
+  });
+
+  test('a roster saying why an add ended answers it', () => {
+    expect(
+      rosterAnswersAdd({
+        before: null,
+        after: roster(2, [customer, host], { reason: 'declined' }),
+        asked: requesting,
+      }),
+    ).toBe(true);
+  });
+
+  test('an add that rang, or a party that was on, gone from the roster is answered', () => {
+    expect(
+      rosterAnswersAdd({
+        before: null,
+        after: roster(3, [customer, host]),
+        asked: ringing,
+      }),
+    ).toBe(true);
+    expect(
+      rosterAnswersAdd({
+        before: roster(2, [customer, host, jordanRinging]),
+        after: roster(3, [customer, host]),
+        asked: requesting,
+      }),
+    ).toBe(true);
+  });
+
+  test('with no add asked for there is nothing to answer', () => {
+    expect(
+      rosterAnswersAdd({
+        before: null,
+        after: roster(2, [customer, host, jordanRinging]),
+        asked: null,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('withoutAsk', () => {
+  test('drops what the roster said about an ask and keeps the rest', () => {
+    const { ask: _ask, ...rest } = askRoster(5, 'on-call');
+    expect(withoutAsk(askRoster(5, 'on-call'))).toEqual(rest);
+    const plain = roster(5, [customer, host]);
+    expect(withoutAsk(plain)).toBe(plain);
+    expect(withoutAsk(null)).toBeNull();
+  });
+
+  test('a new ask to the same teammate rings until a roster names it again', () => {
+    const asking: OwnTransfer = {
+      targetUserId: JORDAN,
+      targetName: 'Jordan Lee',
+      askFirst: true,
+    };
+    const stale = askRoster(5, 'on-call');
+    expect(askStageOf(asking, withoutAsk(stale))).toBe('ringing');
+    const next = askRoster(7, 'on-call');
+    expect(newerRoster(withoutAsk(stale), next, CALL)).toBe(next);
+  });
+});
+
 describe('addRequestOf', () => {
   test('asks for a teammate by id and a number by its number', () => {
     expect(addRequestOf(jordan)).toEqual({ userId: JORDAN });
@@ -422,6 +821,8 @@ describe('callControls', () => {
     isOnHold: false,
     isHoldPending: false,
     isTransferring: false,
+    isTransferOpen: false,
+    askStage: null,
     roster: null,
     addition: null,
     isRemovingParty: false,
@@ -433,6 +834,9 @@ describe('callControls', () => {
       canTransfer: true,
       canAdd: true,
       canRemoveParty: false,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     });
   });
 
@@ -442,6 +846,9 @@ describe('callControls', () => {
       canTransfer: false,
       canAdd: false,
       canRemoveParty: false,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     });
   });
 
@@ -456,6 +863,9 @@ describe('callControls', () => {
       canTransfer: false,
       canAdd: false,
       canRemoveParty: false,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     });
   });
 
@@ -465,6 +875,9 @@ describe('callControls', () => {
       canTransfer: false,
       canAdd: false,
       canRemoveParty: true,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     };
     expect(
       callControls({
@@ -491,6 +904,9 @@ describe('callControls', () => {
       canTransfer: false,
       canAdd: false,
       canRemoveParty: true,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     });
   });
 
@@ -500,6 +916,9 @@ describe('callControls', () => {
       canTransfer: true,
       canAdd: false,
       canRemoveParty: false,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     });
   });
 
@@ -526,6 +945,51 @@ describe('callControls', () => {
     ).toMatchObject({ canAdd: false, canRemoveParty: false });
   });
 
+  test('a transfer can be called off once the controller has it, and not while anything is asked about it', () => {
+    const transferring = { ...connected, isTransferring: true };
+    expect(
+      callControls({ ...transferring, isTransferOpen: true }),
+    ).toMatchObject({ canCancelTransfer: true, canCompleteTransfer: false });
+    expect(callControls(transferring)).toMatchObject({
+      canCancelTransfer: false,
+      canCompleteTransfer: false,
+    });
+  });
+
+  test('an ask is completed only once its teammate is on the line', () => {
+    const asking = { ...connected, isTransferring: true, isTransferOpen: true };
+    expect(callControls({ ...asking, askStage: 'ringing' })).toEqual({
+      canHold: false,
+      canTransfer: false,
+      canAdd: false,
+      canRemoveParty: false,
+      canCancelTransfer: true,
+      offersComplete: false,
+      canCompleteTransfer: false,
+    });
+    expect(callControls({ ...asking, askStage: 'on-call' })).toEqual({
+      canHold: false,
+      canTransfer: false,
+      canAdd: false,
+      canRemoveParty: false,
+      canCancelTransfer: true,
+      offersComplete: true,
+      canCompleteTransfer: true,
+    });
+    // A complete or a cancel in flight leaves the transfer not open, and
+    // Complete in its place.
+    expect(
+      callControls({ ...asking, isTransferOpen: false, askStage: 'on-call' }),
+    ).toMatchObject({
+      offersComplete: true,
+      canCancelTransfer: false,
+      canCompleteTransfer: false,
+    });
+    expect(
+      callControls({ ...asking, isConnected: false, askStage: 'on-call' }),
+    ).toMatchObject({ canCompleteTransfer: false });
+  });
+
   test('a roster after a failed add leaves the call as it was', () => {
     expect(
       callControls({
@@ -537,6 +1001,9 @@ describe('callControls', () => {
       canTransfer: true,
       canAdd: true,
       canRemoveParty: false,
+      canCancelTransfer: false,
+      offersComplete: false,
+      canCompleteTransfer: false,
     });
   });
 });
@@ -645,5 +1112,11 @@ describe('naming the people on a call', () => {
       'Morgan Reyes could not be reached',
     );
     expect(notJoinedText('cancelled', 'Morgan Reyes')).toBeNull();
+  });
+
+  test('the teammate an ask had on the line leaving says so', () => {
+    expect(notJoinedText('left', 'Morgan Reyes')).toBe(
+      'Morgan Reyes left the call',
+    );
   });
 });

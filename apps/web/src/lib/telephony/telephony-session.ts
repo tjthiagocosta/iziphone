@@ -12,6 +12,7 @@ import {
   CallControlRefusalSchema,
   type CallParties,
   type CallTransferOutcome,
+  type IncomingCall,
 } from '@repo/dto';
 import { canPassByRetrying, retryDelay } from '../api/retry';
 import {
@@ -19,13 +20,21 @@ import {
   type AddTarget,
   addedPartyOf,
   addRequestOf,
+  askNewsOf,
+  askStageOf,
   type CallControls,
   callControls,
+  handoverNoticeOf,
+  holdAfterRoster,
+  makesHost,
   newerRoster,
   notJoinedText,
+  type OwnTransfer,
   type RosterNotice,
+  rosterAnswersAdd,
   rosterNoticeOf,
   withoutAddedParty,
+  withoutAsk,
 } from './call-roster';
 
 export type DeviceStatus = 'offline' | 'connecting' | 'ready' | 'error';
@@ -50,15 +59,16 @@ export interface TransferTarget {
   name: string;
 }
 
-export interface TransferProgress {
-  targetUserId: string;
-  targetName: string;
+export interface TransferProgress extends OwnTransfer {
   /**
-   * Asked of the controller, ringing the teammate, being called off, or
-   * answered and waiting for this leg to be released. A request whose answer
-   * was lost reads as ringing too, since it may be, and can be called off.
+   * Asked of the controller, ringing the teammate, being called off, being
+   * completed, or answered and waiting for this leg to be released. A
+   * request whose answer was lost reads as ringing too, since it may be,
+   * and can be called off. An ask stays `ringing` while its teammate talks
+   * to the user, which only the roster says (`askStageOf`): it can be
+   * called off or completed then.
    */
-  status: 'requesting' | 'ringing' | 'cancelling' | 'answered';
+  status: 'requesting' | 'ringing' | 'cancelling' | 'completing' | 'answered';
 }
 
 export interface TelephonyState {
@@ -75,13 +85,17 @@ export interface TelephonyState {
   isOnHold: boolean;
   /** A hold or a resume is in flight; a second press waits for its answer. */
   isHoldPending: boolean;
-  /** The transfer this user started and is still on the line for. */
+  /**
+   * The transfer this user started and is still on the line for, an ask
+   * included until it is completed or called off.
+   */
   transfer: TransferProgress | null;
   /** Why the last transfer did not go through, until the next hold or transfer. */
   notice: string | null;
   /**
    * Who is on the call, as the latest roster for it says; null on an
-   * ordinary call, which never gets one. See `call-roster`.
+   * ordinary call, which is sent none and only has one if it was read back.
+   * See `call-roster`.
    */
   roster: CallParties | null;
   /** The add this user asked for, until a roster answers it. */
@@ -181,15 +195,24 @@ export interface TelephonySessionDeps {
    */
   requestHold(legSid: string, hold: boolean): Promise<boolean>;
   /**
-   * Asks the controller to ring a teammate to take this leg's call over.
-   * Resolves once they ring, with the conversation the outcome will name.
+   * Asks the controller to ring a teammate to take this leg's call over,
+   * or, with `askFirst`, to talk to the user first. Resolves once they
+   * ring, with the conversation the outcome will name.
    */
   requestTransfer(
     legSid: string,
     targetUserId: string,
+    askFirst: boolean,
   ): Promise<{ conversationUuid: string }>;
-  /** Asks the controller to stop ringing the teammate and give the call back. */
+  /**
+   * Asks the controller to stop ringing the teammate, or drop the one an
+   * ask is talking to, and give the call back.
+   */
   requestTransferCancel(legSid: string): Promise<void>;
+  /** Asks the controller to hand the call to the teammate an ask is talking to. */
+  requestTransferComplete(legSid: string): Promise<void>;
+  /** Asks the controller who is on this leg's call now, as a roster says it. */
+  requestCallParties(legSid: string): Promise<CallParties>;
   /**
    * Asks the controller to add a teammate or a number to this leg's call.
    * Resolves once they ring; who is on the call arrives as a roster.
@@ -237,6 +260,70 @@ export function getCallSid(call: VoiceCall | null): string | null {
   return call.parameters.CallSID || call.parameters.CallSid || null;
 }
 
+/**
+ * Why the softphone might have missed a roster for the call on screen: its
+ * socket was down, and has just connected again; or the call rang in, and a
+ * roster sent while it still rang was dropped, since a ringing call shows
+ * none.
+ */
+export type RosterReadCause = 'socket-connected' | 'call-connected';
+
+/**
+ * Whether to read the roster of the call on screen back from the
+ * controller (`TelephonySession.readCallParties`). After the socket comes
+ * back, for any call being connected or on: the host of an ordinary call is
+ * answered with a roster that changes nothing on screen. Once a call
+ * connects, only for one the user was brought into by a teammate adding
+ * them or asking them first, whose first roster can come while it rings.
+ */
+export function readsRosterBack({
+  cause,
+  callStatus,
+  offer,
+}: {
+  cause: RosterReadCause;
+  callStatus: CallStatus;
+  offer: IncomingCall | null;
+}): boolean {
+  if (cause === 'socket-connected') {
+    return callStatus === 'connecting' || callStatus === 'connected';
+  }
+  return (
+    callStatus === 'connected' &&
+    (offer?.addedBy !== undefined || offer?.transferredBy?.askFirst === true)
+  );
+}
+
+/**
+ * What the host's controls may do in `state`: the call bar draws them by it,
+ * and the session refuses a control it would not offer.
+ */
+export function callControlsOf(
+  state: Pick<
+    TelephonyState,
+    | 'callStatus'
+    | 'isOnHold'
+    | 'isHoldPending'
+    | 'transfer'
+    | 'roster'
+    | 'addition'
+    | 'isRemovingParty'
+  >,
+): CallControls {
+  const { transfer, roster } = state;
+  return callControls({
+    isConnected: state.callStatus === 'connected',
+    isOnHold: state.isOnHold,
+    isHoldPending: state.isHoldPending,
+    isTransferring: transfer !== null,
+    isTransferOpen: transfer?.status === 'ringing',
+    askStage: askStageOf(transfer, roster),
+    roster,
+    addition: state.addition,
+    isRemovingParty: state.isRemovingParty,
+  });
+}
+
 type PendingAnswer = { action: 'accept' | 'reject'; at: number };
 
 /**
@@ -251,6 +338,12 @@ interface TransferAttempt {
   target: TransferTarget;
   /** Known once the controller answers; checked against the outcome's. */
   conversationUuid: string | null;
+  askFirst: boolean;
+  /**
+   * A roster for the call has named this ask, so one without it says the
+   * ask is over (`askNewsOf`).
+   */
+  askSeen: boolean;
 }
 
 export class TelephonySession {
@@ -296,9 +389,14 @@ export class TelephonySession {
   private failedDevice: { device: VoiceDevice; error: unknown } | null = null;
   private disposed = false;
 
+  /**
+   * `userId` is the signed-in user, whom a roster names among the people on
+   * a call.
+   */
   constructor(
     private readonly deps: TelephonySessionDeps,
     private readonly onChange: (state: TelephonyState) => void,
+    private readonly userId: string,
   ) {}
 
   getState(): TelephonyState {
@@ -732,9 +830,17 @@ export class TelephonySession {
 
   /**
    * Hands the call to a teammate. The user stays on the line while the
-   * teammate rings; `applyTransferOutcome` says how it went.
+   * teammate rings; `applyTransferOutcome` says how it went. With
+   * `askFirst` the teammate who answers talks to the user while the other
+   * party waits on hold, until the user completes the transfer
+   * (`completeTransfer`) or calls it off (`cancelTransfer`); the rosters
+   * say how the ask stands (`applyCallParties`). Refusals are the same
+   * either way.
    */
-  async transferTo(target: TransferTarget): Promise<void> {
+  async transferTo(
+    target: TransferTarget,
+    { askFirst }: { askFirst: boolean } = { askFirst: false },
+  ): Promise<void> {
     const call = this.controllableCall();
     const legSid = getCallSid(call);
     if (!call || !legSid || !this.controls().canTransfer) return;
@@ -745,14 +851,20 @@ export class TelephonySession {
       call,
       target,
       conversationUuid: null,
+      askFirst,
+      askSeen: false,
     };
     this.transferAttempt = attempt;
     this.update({
       transfer: {
         targetUserId: target.id,
         targetName: target.name,
+        askFirst,
         status: 'requesting',
       },
+      // An ask the shown roster still names ended unseen; this one starts
+      // with only what rosters say about it.
+      roster: withoutAsk(this.state.roster),
       notice: null,
       rosterNotice: null,
       callError: null,
@@ -762,6 +874,7 @@ export class TelephonySession {
       const { conversationUuid } = await this.deps.requestTransfer(
         legSid,
         target.id,
+        askFirst,
       );
       const current = this.transferAttempt;
       if (current?.id !== attempt.id) return;
@@ -817,10 +930,11 @@ export class TelephonySession {
   }
 
   /**
-   * Stops ringing the teammate; the other party comes back to the user. A
-   * transfer still being asked for cannot be cancelled: the controller may
-   * not have marked the call yet, and would answer that nothing is pending
-   * while it goes on to ring the teammate.
+   * Stops ringing the teammate, or drops the one an ask is talking to; the
+   * other party comes back to the user. A transfer still being asked for
+   * cannot be cancelled: the controller may not have marked the call yet,
+   * and would answer that nothing is pending while it goes on to ring the
+   * teammate.
    */
   async cancelTransfer(): Promise<void> {
     const call = this.activeCall;
@@ -873,6 +987,63 @@ export class TelephonySession {
   }
 
   /**
+   * Hands the call to the teammate an ask has on the line. The controller
+   * answers once they have it, and then releases this leg; its answer and
+   * the `completed` outcome say the same, and whichever comes first marks
+   * the call transferred. A refusal leaves the ask where it was, except one
+   * saying it is already over, which the outcome on its way explains.
+   */
+  async completeTransfer(): Promise<void> {
+    const call = this.activeCall;
+    const attempt = this.transferAttempt;
+    const shown = this.state.transfer;
+    if (
+      !call ||
+      !attempt ||
+      attempt.call !== call ||
+      !shown ||
+      !this.controls().canCompleteTransfer
+    ) {
+      return;
+    }
+    const legSid = getCallSid(call);
+    if (!legSid) return;
+
+    this.update({
+      transfer: { ...shown, status: 'completing' },
+      callError: null,
+    });
+
+    try {
+      await this.deps.requestTransferComplete(legSid);
+    } catch (error) {
+      if (this.transferAttempt?.id !== attempt.id || this.activeCall !== call) {
+        return;
+      }
+
+      if (refusalCodeOf(error) === 'no-transfer-pending') {
+        // Called off, or left, a moment ago, which ended the hold; the
+        // outcome on its way says which.
+        this.update({ transfer: null, isOnHold: false });
+        return;
+      }
+      const isRefused = refusalOf(error) !== null || wasTurnedDown(error);
+      this.update({
+        transfer: shown,
+        callError: isRefused
+          ? messageOf(error, 'The transfer could not be completed')
+          : // No answer, or one that does not say: the teammate may have
+            // the call already, and this leg is then released shortly.
+            UNCONFIRMED_COMPLETION_MESSAGE,
+      });
+      return;
+    }
+
+    if (this.transferAttempt?.id !== attempt.id) return;
+    this.handedOver(attempt);
+  }
+
+  /**
    * What the controller says became of a transfer this user started. Twilio
    * ends a handed-over leg like any other, so this signal is the only thing
    * that tells "transferred" from "ended"; it may come before or after the
@@ -888,24 +1059,12 @@ export class TelephonySession {
     ) {
       return;
     }
-    this.transferAttempt = null;
 
     if (outcome.status === 'completed') {
-      if (attempt.call === this.activeCall) {
-        this.handedOverCall = attempt.call;
-        const shown = this.state.transfer;
-        this.update({
-          transfer: shown ? { ...shown, status: 'answered' } : null,
-          callError: null,
-        });
-      } else if (this.isEndShownFor(attempt.call)) {
-        // The leg dropped first and "Call ended" is still on screen.
-        this.update({ endReason: 'transferred' });
-        this.clearEndedTimer();
-        this.clearCallUiSoon();
-      }
+      this.handedOver(attempt);
       return;
     }
+    this.transferAttempt = null;
 
     if (attempt.call !== this.activeCall) return;
     this.update({
@@ -917,6 +1076,24 @@ export class TelephonySession {
       // did not get through, say, and it would hide the notice.
       callError: null,
     });
+  }
+
+  /** The teammate has the call: this leg is released next, if it is not gone. */
+  private handedOver(attempt: TransferAttempt): void {
+    this.transferAttempt = null;
+    if (attempt.call === this.activeCall) {
+      this.handedOverCall = attempt.call;
+      const shown = this.state.transfer;
+      this.update({
+        transfer: shown ? { ...shown, status: 'answered' } : null,
+        callError: null,
+      });
+    } else if (this.isEndShownFor(attempt.call)) {
+      // The leg dropped first and "Call ended" is still on screen.
+      this.update({ endReason: 'transferred' });
+      this.clearEndedTimer();
+      this.clearCallUiSoon();
+    }
   }
 
   /**
@@ -1021,16 +1198,15 @@ export class TelephonySession {
   }
 
   /**
-   * Who is on a call, as the controller says whenever it changes. Only a
-   * roster for the call on screen, newer than the one shown, counts. A call
-   * this device placed is the conversation of its own leg; any other is the
-   * conversation of the offer it rang for, which only the offer names, so
-   * the caller passes it in.
+   * Who is on a call, as the controller says whenever it changes, or as the
+   * user's softphone read it back. Only a roster for the call on screen,
+   * newer than the one shown, counts. A call this device placed is the
+   * conversation of its own leg; any other is the conversation of the offer
+   * it rang for, which only the offer names, so the caller passes the offer
+   * in. The offer also says, until a roster does, who the user is on the
+   * call.
    */
-  applyCallParties(
-    roster: CallParties,
-    offeredConversationUuid: string | null,
-  ): void {
+  applyCallParties(roster: CallParties, offer: IncomingCall | null): void {
     const call = this.activeCall;
     const status = this.state.callStatus;
     if (
@@ -1044,45 +1220,112 @@ export class TelephonySession {
     const conversationUuid =
       this.state.dialedNumber !== null
         ? getCallSid(call)
-        : offeredConversationUuid;
+        : (offer?.conversationUuid ?? null);
     const shown = this.state.roster;
     if (newerRoster(shown, roster, conversationUuid) === null) return;
 
+    const change = { before: shown, after: roster, offer, userId: this.userId };
     const asked = this.state.addition;
-    const rosterNotice = rosterNoticeOf({
-      before: shown,
-      after: roster,
-      asked: asked?.target ?? null,
-      removalAsked: this.removalAsked,
-    });
+    const rosterNotice =
+      handoverNoticeOf(change) ??
+      rosterNoticeOf({
+        before: shown,
+        after: roster,
+        asked: asked?.target ?? null,
+        removalAsked: this.removalAsked,
+      });
     // A removal whose answer was lost is settled by the roster without them.
     const removalSettled = this.removalAsked && addedPartyOf(roster) === null;
     if (addedPartyOf(roster) === null) {
       this.removalAsked = false;
     }
-    // The roster says what became of the add, so the answer to the request
-    // has nothing left to say, and a doubt about that answer is settled.
-    this.addAttempt = null;
+    const askSettled = this.applyAskNews(call, roster);
+    // A roster that says what became of the add leaves the answer to the
+    // request nothing to say, and settles any doubt about that answer. One
+    // about the call before the add leaves the add as it was.
+    const addAnswered = rosterAnswersAdd({
+      before: shown,
+      after: roster,
+      asked,
+    });
+    if (addAnswered) {
+      this.addAttempt = null;
+    }
     this.update({
       roster,
-      addition: null,
+      ...(addAnswered ? { addition: null } : {}),
       rosterNotice,
+      isOnHold: holdAfterRoster({
+        isOnHold: this.state.isOnHold,
+        roster,
+        makesUserHost: makesHost(change),
+        settlesAsk: askSettled,
+      }),
       ...(rosterNotice !== null ? { notice: null } : {}),
-      ...(asked !== null || removalSettled ? { callError: null } : {}),
+      ...(addAnswered || removalSettled ? { callError: null } : {}),
+      // The ask is over and its outcome was missed: the transfer leaves the
+      // bar with nothing said, and what was said about it goes with it.
+      ...(askSettled ? { transfer: null, callError: null } : {}),
     });
+  }
+
+  /**
+   * Takes what a newer roster for `call` says about the ask this user
+   * started, if one is going on; true when it says the ask is over.
+   */
+  private applyAskNews(call: VoiceCall, roster: CallParties): boolean {
+    const attempt = this.transferAttempt;
+    const shown = this.state.transfer;
+    // Once the call is handed over, nothing a roster says can undo it.
+    if (
+      !attempt ||
+      attempt.call !== call ||
+      !shown ||
+      shown.status === 'answered'
+    ) {
+      return false;
+    }
+    const news = askNewsOf({
+      transfer: shown,
+      askSeen: attempt.askSeen,
+      roster,
+    });
+    if (news === 'seen') {
+      this.transferAttempt = { ...attempt, askSeen: true };
+    } else if (news === 'settled') {
+      this.transferAttempt = null;
+    }
+    return news === 'settled';
+  }
+
+  /**
+   * Reads back who is on the call on screen, for when a roster may have been
+   * missed (`readsRosterBack`), and shows it as the same roster sent as an
+   * event would be shown: a read older than what is shown changes nothing.
+   */
+  async readCallParties(offer: IncomingCall | null): Promise<void> {
+    const call = this.activeCall;
+    const legSid = getCallSid(call);
+    if (!call || !legSid) return;
+
+    let roster: CallParties;
+    try {
+      roster = await this.deps.requestCallParties(legSid);
+    } catch {
+      // Nothing is shown or changed for a read that did not work. A refusal
+      // is no failure: the controller may not have recorded this leg's join
+      // yet, and then sends the roster as an event once it has. A read that
+      // got no answer leaves the screen as the events made it, which is all
+      // it was before the read.
+      return;
+    }
+    if (this.activeCall !== call) return;
+    this.applyCallParties(roster, offer);
   }
 
   /** What the controls may do, by the rule the call bar draws them with. */
   private controls(): CallControls {
-    return callControls({
-      isConnected: this.state.callStatus === 'connected',
-      isOnHold: this.state.isOnHold,
-      isHoldPending: this.state.isHoldPending,
-      isTransferring: this.state.transfer !== null,
-      roster: this.state.roster,
-      addition: this.state.addition,
-      isRemovingParty: this.state.isRemovingParty,
-    });
+    return callControlsOf(this.state);
   }
 
   /** The connected call, when nothing else is being asked of the controller for it. */
@@ -1299,6 +1542,9 @@ function wasTurnedDown(error: unknown): boolean {
 
 const UNCONFIRMED_TRANSFER_MESSAGE =
   'The transfer could not be confirmed. Cancel it to take the call back.';
+
+const UNCONFIRMED_COMPLETION_MESSAGE =
+  'The transfer could not be confirmed. Complete it again, or cancel it to take the call back.';
 
 function unconfirmedAddText(name: string): string {
   return `Adding ${name} could not be confirmed. Cancel it if they should not ring.`;

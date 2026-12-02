@@ -68,9 +68,11 @@ stays as it was.
 
 An incoming call fills the screen: who is calling, and two buttons, decline and
 answer. When the call is being handed to you by a teammate, the card says
-"Transferred by {name}" instead of "Incoming Call"; when a teammate is
-bringing you into a call they are on, it says "{name} is adding you to a
-call" (see [Adding someone to a call](#adding-someone-to-a-call)).
+"Transferred by {name}" instead of "Incoming Call"; when they want to talk to
+you before they hand it over, it says "{name} is asking to transfer this call
+to you" (see [When a teammate asks you first](#when-a-teammate-asks-you-first));
+when a teammate is bringing you into a call they are on, it says "{name} is
+adding you to a call" (see [Adding someone to a call](#adding-someone-to-a-call)).
 
 The incoming call always comes in front. If the dialer is open when it starts
 ringing, the dialer closes and keeps the number you were typing for the next
@@ -103,8 +105,8 @@ in reach during a call. On the left it says who the call is with: the caller's
 number, or the number you dialed, and the contact's name above it when one of
 your contacts has that number. A call a teammate transferred to you shows the
 customer, not the teammate. Under that is the status line: "Connecting...",
-the call's length, "On hold", "Transferring to {name}...", "Adding
-{name}...", "Call ended".
+the call's length, "On hold", "Transferring to {name}...", "Asking
+{name}...", "On hold · talking to {name}", "Adding {name}...", "Call ended".
 
 The controls are in the middle and End on the right, each with its word under
 its icon:
@@ -113,7 +115,7 @@ its icon:
 |---|---|
 | Mute | Stops sending your microphone. It then reads **Unmute** |
 | Hold | Puts the other party on hold with hold music; neither of you can hear the other. With somebody you added on the call, it holds them too. It then reads **Resume** |
-| Transfer | Hands the call to a teammate |
+| Transfer | Hands the call to a teammate, at once or after asking them first. While you talk to a teammate you asked, **Complete** takes its place and hands them the call |
 | Add | Rings a teammate or a number to join the call while you talk on |
 | Keypad | Opens the keypad above the bar, to send touch tones for phone menus |
 | End | Hangs up |
@@ -123,7 +125,8 @@ again, press Escape or click anywhere else. It never covers the bar: Mute, Hold
 and End take one click with it open.
 
 End ends the call for the other party too: you are the only one talking to
-them. Around a [transfer](#transferring) it takes only you off the call. With
+them. Around a [transfer](#transferring) it takes only you off the call, and
+while you talk to a teammate you asked first it hands them the call. With
 somebody you [added](#adding-someone-to-a-call) on the call, it ends the call
 for all of them.
 
@@ -144,10 +147,17 @@ and cannot be picked; the list checks again every few seconds while it is open.
 If somebody's status changed just as you picked them, the transfer is refused
 and the bar says why.
 
-Pick one and the call goes on hold while they are rung; your bar says
-"Transferring to {name}..." and offers **Cancel**, which takes the call back.
-You count as on a call until your side of it has hung up, so no other call
-reaches you in the moment the teammate takes over.
+Picking a teammate asks how to transfer: **Transfer now** hands the call over
+as soon as they answer, and **Ask first** lets you talk to them before you do.
+Transfer now has the keyboard focus, so Enter takes the usual way; **Back**
+returns to the list.
+
+### Transfer now
+
+The call goes on hold while the teammate is rung; your bar says "Transferring
+to {name}..." and offers **Cancel**, which takes the call back. You count as on
+a call until your side of it has hung up, so no other call reaches you in the
+moment the teammate takes over.
 
 You can also end the call on your side while the teammate is still being rung.
 Only you leave: the other party stays on hold and your teammate keeps ringing.
@@ -159,8 +169,56 @@ The teammate sees an ordinary incoming call marked "Transferred by" you. If it
 does not land — they decline, do not answer, or cannot be reached — the bar
 tells you which, and you still have the call.
 
+### Ask first
+
+The call goes on hold and the teammate is rung, as for Transfer now, but your
+bar says "Asking {name}..." with **Cancel**. Hold, Transfer and Add wait until
+the ask is over. Ending the call here is the same as for Transfer now: only
+you leave, and a teammate who then answers has the call.
+
+Once the teammate answers, the two of you talk alone. The other party stays on
+hold, hears the hold music and neither of you. Your bar still names the other
+party, and its status line reads "On hold · talking to {name}". Mute and the
+keypad work as on any call. Then:
+
+- **Complete**, in Transfer's place, hands the call over. The bar reads
+  "Transferring to {name}..." until the server confirms, then "Call
+  transferred", and your side of the call ends. If the server turns it down,
+  the bar says why and you are still talking to your teammate. If no answer
+  comes, the bar says the transfer could not be confirmed: press Complete
+  again, or Cancel.
+- **Cancel** takes the call back: your teammate's side is hung up, the other
+  party comes off hold, and the bar says nothing more.
+- **End** hands the call over too. You leave; your teammate stays with the
+  other party.
+
+If your teammate hangs up before you complete, the bar says "{name} left the
+call" and the call is yours again, off hold. If they turn it down while it
+rings, or do not answer, the bar says so as for Transfer now.
+
+Where calls are recorded, what the two of you say while the other party waits
+is on the call's recording.
+
+### When a teammate asks you first
+
+The card reads "{name} is asking to transfer this call to you", over the
+number of the person waiting. Answer it and you talk to your teammate alone:
+your bar names the person waiting, its status line reads "On hold · talking to
+{name}", and you have Mute, the keypad and End. Hold, Transfer and Add are not
+there yet: the call is still your teammate's. End takes only you off it, and
+your teammate is told you left.
+
+When your teammate completes the transfer, or hangs up while you talk, the
+call becomes yours: Hold, Transfer and Add appear, the status line shows the
+call's length, and the bar says "{name} transferred the call to you". The
+person waiting normally comes off hold as it changes hands; if they did not,
+the bar shows the hold and Resume brings them back. If your teammate takes
+the call back instead, your side ends and the bar says "Call ended". A
+teammate who leaves while you are still being rung leaves the call to you the
+same way once you answer.
+
 Transfer goes to a teammate only. Transferring to a department or to an outside
-number, and warm transfer, are not built yet.
+number is not built yet.
 
 ## Adding someone to a call
 

@@ -39,10 +39,12 @@ import { callPartyOf, NO_CALL_PARTY } from '@/lib/telephony/call-party';
 import {
   type AddProgress,
   type AddTarget,
+  type CallControls,
   type CallRole,
   peopleOnCall,
   type RosterNotice,
   roleOnCall,
+  talkingToOnHold,
 } from '@/lib/telephony/call-roster';
 import {
   type EarlyAnswer,
@@ -51,7 +53,11 @@ import {
   OFFER_EXPIRY_MS,
   offerFate,
 } from '@/lib/telephony/incoming-offer';
-import { PENDING_ANSWER_TTL_MS } from '@/lib/telephony/telephony-session';
+import {
+  callControlsOf,
+  PENDING_ANSWER_TTL_MS,
+  readsRosterBack,
+} from '@/lib/telephony/telephony-session';
 import { offerIntroduction } from '@/lib/telephony/transfer-offer';
 import { useAuth } from './AuthProvider';
 
@@ -70,7 +76,7 @@ export interface CallContextValue {
   /** The other party hears the hold audio; the two cannot hear each other. */
   isOnHold: boolean;
   isHoldPending: boolean;
-  /** The transfer this user started and is still on the line for. */
+  /** The transfer this user started and is still on the line for, an ask included. */
   transfer: TransferProgress | null;
   /** Why the last transfer did not go through. */
   notice: string | null;
@@ -84,8 +90,21 @@ export interface CallContextValue {
   isRemovingParty: boolean;
   /** What the last change to who is on the call should tell the user. */
   rosterNotice: RosterNotice | null;
-  /** Whether the user hosts the call on screen or was added to it. */
+  /**
+   * Whether the user hosts the call on screen, was added to it, or is the
+   * teammate a transfer is asking first.
+   */
   callRole: CallRole;
+  /**
+   * Whom the user talks to while the customer waits on hold for an ask; see
+   * `talkingToOnHold` in `lib/telephony/call-roster`.
+   */
+  talkingToOnHold: string | null;
+  /**
+   * What the host's controls may do now, by the rule the softphone refuses
+   * them with; see `callControlsOf` in `lib/telephony/telephony-session`.
+   */
+  controls: CallControls;
   /** Everybody on the call on screen, for its list; null on an ordinary call. */
   peopleOnCall: readonly CallParty[] | null;
   isEndingCall: boolean;
@@ -103,7 +122,8 @@ export interface CallContextValue {
   earlyAnswer: EarlyAnswer | null;
   /**
    * Who is bringing the user into the offered call, when a teammate is
-   * handing it over or adding them to it; null for any other call.
+   * handing it over, asking them first or adding them to it; null for any
+   * other call.
    */
   incomingCallIntroduction: string | null;
   /** Everyone a call can be handed to; it does not say who is online. */
@@ -152,8 +172,14 @@ export interface CallContextValue {
   sendDigits: (digits: string) => void;
   toggleMute: () => void;
   toggleHold: () => void;
-  transferTo: (target: TransferTarget) => void;
+  /**
+   * Hands the call to a teammate, or with `askFirst` rings them to talk to
+   * the user first; see `TelephonySession.transferTo`.
+   */
+  transferTo: (target: TransferTarget, how?: { askFirst: boolean }) => void;
   cancelTransfer: () => void;
+  /** Hands the call to the teammate an ask has on the line. */
+  completeTransfer: () => void;
   /** Adds a teammate or a number to the call; see `TelephonySession.addParty`. */
   addParty: (target: AddTarget) => void;
   /** Takes the added party off the call, or calls their ring off. */
@@ -191,9 +217,20 @@ export function CallProvider({ children }: { children: ReactNode }) {
     getRealtimeToken,
     onTransferOutcome: telephony.applyTransferOutcome,
     // Only the offer names the conversation of a call that rang in.
-    onCallParties: (roster) =>
-      telephony.applyCallParties(roster, callOffer?.conversationUuid ?? null),
-    onConnected: availability.resync,
+    onCallParties: (roster) => telephony.applyCallParties(roster, callOffer),
+    onConnected: () => {
+      availability.resync();
+      // A roster sent while the socket was down is lost.
+      if (
+        readsRosterBack({
+          cause: 'socket-connected',
+          callStatus: telephony.callStatus,
+          offer: callOffer,
+        })
+      ) {
+        void telephony.readCallParties(callOffer);
+      }
+    },
     onAvailability: availability.applyEvent,
   });
   const directory = useTeammates({ userId: user?.id });
@@ -293,6 +330,18 @@ export function CallProvider({ children }: { children: ReactNode }) {
     setCallOffer(party.memory.offer);
   }, [callStatus, dialedNumber, offeredCall, answeredOffer]);
 
+  // A teammate brought into a call is sent its first roster as their leg
+  // joins, which can be before this device shows the call connected and
+  // takes a roster in.
+  const { readCallParties } = telephony;
+  useEffect(() => {
+    if (
+      readsRosterBack({ cause: 'call-connected', callStatus, offer: callOffer })
+    ) {
+      void readCallParties(callOffer);
+    }
+  }, [callStatus, callOffer, readCallParties]);
+
   // The session forgets an early answer the device does not ring for in time;
   // the offer must stop saying "connecting" when it does.
   useEffect(() => {
@@ -342,9 +391,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
     void telephony.hangUp();
   }, [incomingCall, rejectIncoming, telephony.hangUp]);
 
-  const { toggleHold, transferTo, cancelTransfer, addParty, removeParty } =
-    telephony;
-  const { roster } = telephony;
+  const {
+    toggleHold,
+    transferTo,
+    cancelTransfer,
+    completeTransfer,
+    addParty,
+    removeParty,
+  } = telephony;
+  const { roster, transfer } = telephony;
+  const callRole = roleOnCall({ roster, offer: callOffer, userId });
 
   const value: CallContextValue = {
     deviceStatus: telephony.deviceStatus,
@@ -354,13 +410,21 @@ export function CallProvider({ children }: { children: ReactNode }) {
     isMuted: telephony.isMuted,
     isOnHold: telephony.isOnHold,
     isHoldPending: telephony.isHoldPending,
-    transfer: telephony.transfer,
+    transfer,
     notice: telephony.notice,
     roster,
     addition: telephony.addition,
     isRemovingParty: telephony.isRemovingParty,
     rosterNotice: telephony.rosterNotice,
-    callRole: roleOnCall({ roster, offer: callOffer, userId }),
+    callRole,
+    talkingToOnHold: talkingToOnHold({
+      role: callRole,
+      transfer,
+      roster,
+      offer: callOffer,
+      teammates: directory.teammates,
+    }),
+    controls: callControlsOf(telephony),
     peopleOnCall: peopleOnCall({ roster, offer: callOffer, userId }),
     isEndingCall: telephony.isEndingCall,
     endReason: telephony.endReason,
@@ -396,8 +460,9 @@ export function CallProvider({ children }: { children: ReactNode }) {
     sendDigits: telephony.sendDigits,
     toggleMute: telephony.toggleMute,
     toggleHold: () => void toggleHold(),
-    transferTo: (target) => void transferTo(target),
+    transferTo: (target, how) => void transferTo(target, how),
     cancelTransfer: () => void cancelTransfer(),
+    completeTransfer: () => void completeTransfer(),
     addParty: (target) => void addParty(target),
     removeParty: () => void removeParty(),
     answerIncoming,

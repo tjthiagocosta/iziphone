@@ -1,10 +1,12 @@
 /*
- * Who is on a call that has, or had, a third person. The controller says it
- * in a roster (`call_parties`), the whole list every time, and only for a
- * call an added party is or was on: an ordinary two-party call never gets
- * one. The softphone shows what the latest roster for the call on screen
- * says; its own request to add somebody only covers the moment before the
- * first roster about it arrives, and never makes anybody joined.
+ * Who is on a call that has, or had, a third person, or whose host is asking
+ * a teammate before handing it over. The controller says it in a roster
+ * (`call_parties`), the whole list every time, and only for a call an added
+ * party is or was on, or that a transfer asked first about: an ordinary
+ * two-party call is sent none, though its host may read one back. The
+ * softphone shows what the latest roster for the call on screen says; its
+ * own request to add somebody only covers the moment before the first
+ * roster about it arrives, and never makes anybody joined.
  *
  * Everything here decides; the session keeps the roster with its call, and
  * the call bar only draws what these rules return.
@@ -14,14 +16,19 @@ import type {
   AddCallParty,
   CallParties,
   CallParty,
+  CallPartyStatus,
   IncomingCall,
   Teammate,
   TransferFailureReason,
 } from '@repo/dto';
 import { formatPhoneNumber } from '../phone-number';
 
-/** Who the user is on the call: the agent in charge of it, or the one they added. */
-export type CallRole = 'host' | 'added-teammate';
+/**
+ * Who the user is on the call: the agent in charge of it, the one they
+ * added, or the teammate a transfer is asking first, who talks to the agent
+ * while the customer waits and has the call only once it is handed over.
+ */
+export type CallRole = 'host' | 'added-teammate' | 'asked-teammate';
 
 /** The person the host added: a teammate or an outside number, ringing or on the call. */
 export type AddedParty = Extract<
@@ -48,8 +55,12 @@ export interface AddProgress {
 
 /** Something that happened to the people on the call, said in the bar. */
 export interface RosterNotice {
-  /** Why an add ended without the party joining, or that a party left. */
-  kind: Exclude<TransferFailureReason, 'cancelled'> | 'left';
+  /**
+   * Why an add ended without the party joining, that a party left, or that
+   * the agent who asked the user first handed them the call (`party` is
+   * that agent then, as the host they were).
+   */
+  kind: Exclude<TransferFailureReason, 'cancelled'> | 'left' | 'handed-over';
   party: CallParty;
 }
 
@@ -101,6 +112,45 @@ export function withoutAddedParty(
     ...roster,
     parties: roster.parties.filter((party) => !isAddedParty(party)),
   };
+}
+
+/**
+ * Whether a newer roster says what became of the add this softphone asked
+ * for, so its own record of the add has nothing left to say. It does when
+ * it lists an added party, says why an add ended, or no longer has a party
+ * the add had rung or joined. A roster with none of that, such as a host's
+ * read-back while the request is still out, is about the call before the
+ * add and leaves it alone.
+ */
+export function rosterAnswersAdd({
+  before,
+  after,
+  asked,
+}: {
+  before: CallParties | null;
+  after: CallParties;
+  asked: AddProgress | null;
+}): boolean {
+  if (asked === null) return false;
+  return (
+    addedPartyOf(after) !== null ||
+    after.reason !== undefined ||
+    addedPartyOf(before) !== null ||
+    asked.status === 'ringing'
+  );
+}
+
+/**
+ * The roster shown, less what it said about an ask, for when the user starts
+ * a transfer: no transfer was going on, so any ask it names is one that
+ * ended with the roster saying so missed, and must not stand for the new
+ * one. It keeps its call and revision, so any newer roster still replaces
+ * it.
+ */
+export function withoutAsk(roster: CallParties | null): CallParties | null {
+  if (roster?.ask === undefined) return roster;
+  const { ask: _ended, ...rest } = roster;
+  return rest;
 }
 
 function customerOf(roster: CallParties | null): CallParty | null {
@@ -164,9 +214,11 @@ export function rosterNoticeOf({
 }
 
 /**
- * Who the user is on the call on screen. A roster that names them says;
- * before one, an offer that said they were being added makes them the added
- * teammate, and anybody else is the host of their call.
+ * Who the user is on the call on screen. A roster that names them says, and
+ * one whose ask is about them makes them the teammate being asked; before
+ * either, the offer says: one that added them makes them the added
+ * teammate, one that asked them first the asked teammate, and anybody else
+ * is the host of their call.
  */
 export function roleOnCall({
   roster,
@@ -183,7 +235,162 @@ export function roleOnCall({
   if (self?.role === 'host' || self?.role === 'added-teammate') {
     return self.role;
   }
-  return offer?.addedBy ? 'added-teammate' : 'host';
+  if (roster?.ask !== undefined && roster.ask.userId === userId) {
+    return 'asked-teammate';
+  }
+  if (offer?.addedBy) {
+    return 'added-teammate';
+  }
+  return offer?.transferredBy?.askFirst ? 'asked-teammate' : 'host';
+}
+
+/** The transfer this user started, as the rules about an ask need it. */
+export interface OwnTransfer {
+  targetUserId: string;
+  targetName: string;
+  askFirst: boolean;
+}
+
+/**
+ * Where an ask this user started stands: the teammate still ringing, or on
+ * the line with the user, which only a roster whose ask names them as
+ * `on-call` says. Null for a blind transfer, or none.
+ */
+export function askStageOf(
+  transfer: OwnTransfer | null,
+  roster: CallParties | null,
+): CallPartyStatus | null {
+  if (!transfer?.askFirst) return null;
+  const ask = roster?.ask;
+  return ask?.userId === transfer.targetUserId && ask.status === 'on-call'
+    ? 'on-call'
+    : 'ringing';
+}
+
+/**
+ * What a newer roster for the call says about an ask this user started:
+ * `seen` when its ask is this one, and `settled` when it has no ask after
+ * one with it was seen (`askSeen`). That is the ask ending without the
+ * outcome that said so having arrived: a handover sends the agent who
+ * asked no roster, so it is an ask called off, or one the teammate left. A
+ * roster with no ask before any with it says nothing, since it can be a
+ * read asked for before the ask began.
+ */
+export function askNewsOf({
+  transfer,
+  askSeen,
+  roster,
+}: {
+  transfer: OwnTransfer;
+  askSeen: boolean;
+  roster: CallParties;
+}): 'seen' | 'settled' | null {
+  if (!transfer.askFirst) return null;
+  if (roster.ask?.userId === transfer.targetUserId) return 'seen';
+  return askSeen && roster.ask === undefined ? 'settled' : null;
+}
+
+/** A newer roster for the call on screen, against the one shown before it. */
+export interface RosterChange {
+  before: CallParties | null;
+  after: CallParties;
+  /** The offer the call rang in with; null for a call this user placed. */
+  offer: IncomingCall | null;
+  userId: string | undefined;
+}
+
+/**
+ * Whether a newer roster makes the user the call's host: it names them
+ * host, and they were not before it. That is how the teammate of an ask
+ * learns the call was handed to them.
+ */
+export function makesHost({
+  before,
+  after,
+  offer,
+  userId,
+}: RosterChange): boolean {
+  return (
+    roleOnCall({ roster: before, offer, userId }) !== 'host' &&
+    roleOnCall({ roster: after, offer, userId }) === 'host'
+  );
+}
+
+/**
+ * The notice for a roster that hands the user the call an ask offered them,
+ * naming the agent who asked: from the ask they talked about, or, when that
+ * agent left while the user still rang and no roster named the ask since,
+ * from the offer. Null for any other roster.
+ */
+export function handoverNoticeOf(change: RosterChange): RosterNotice | null {
+  const { before, offer, userId } = change;
+  if (
+    roleOnCall({ roster: before, offer, userId }) !== 'asked-teammate' ||
+    !makesHost(change)
+  ) {
+    return null;
+  }
+  const askedBy = before?.ask?.askedBy ?? offer?.transferredBy?.userId;
+  return askedBy === undefined
+    ? null
+    : {
+        kind: 'handed-over',
+        party: { role: 'host', userId: askedBy, status: 'on-call' },
+      };
+}
+
+/**
+ * Whether the customer is on hold once a roster is shown. Its `held` is
+ * taken as the truth only when it makes the user the host, who had no hold
+ * of their own until then, or settles an ask whose outcome was missed;
+ * otherwise the softphone's own hold stands, so a roster that crossed the
+ * user's own hold or resume on its way never undoes it.
+ */
+export function holdAfterRoster({
+  isOnHold,
+  roster,
+  makesUserHost,
+  settlesAsk,
+}: {
+  isOnHold: boolean;
+  roster: CallParties;
+  makesUserHost: boolean;
+  settlesAsk: boolean;
+}): boolean {
+  return makesUserHost || settlesAsk ? roster.held === true : isOnHold;
+}
+
+/**
+ * Whom the user talks to while the customer waits on hold for an ask: the
+ * teammate they asked, once a roster says that teammate is on the line, or,
+ * for the teammate being asked, the agent asking them ("A teammate" when
+ * the directory does not have them). Null when no ask has two agents
+ * talking.
+ */
+export function talkingToOnHold({
+  role,
+  transfer,
+  roster,
+  offer,
+  teammates,
+}: {
+  role: CallRole;
+  transfer: OwnTransfer | null;
+  roster: CallParties | null;
+  offer: IncomingCall | null;
+  teammates: readonly Teammate[];
+}): string | null {
+  if (role === 'asked-teammate') {
+    const askedBy = roster?.ask?.askedBy ?? offer?.transferredBy?.userId;
+    if (askedBy === undefined) return null;
+    return (
+      teammates.find((teammate) => teammate.id === askedBy)?.name ??
+      'A teammate'
+    );
+  }
+  return transfer !== null && askStageOf(transfer, roster) === 'on-call'
+    ? transfer.targetName
+    : null;
 }
 
 /**
@@ -284,6 +491,16 @@ export interface CallControls {
   canAdd: boolean;
   /** Take the added party off: call off a ring, or remove one on the call. */
   canRemoveParty: boolean;
+  /** Call off the transfer this user started, ringing or talking. */
+  canCancelTransfer: boolean;
+  /**
+   * Complete takes Transfer's place: an ask this user started has its
+   * teammate on the line. It stays there, if it cannot be pressed, while a
+   * complete or a cancel is out.
+   */
+  offersComplete: boolean;
+  /** Hand the call to the teammate an ask has on the line. */
+  canCompleteTransfer: boolean;
 }
 
 export interface CallControlState {
@@ -291,6 +508,14 @@ export interface CallControlState {
   isOnHold: boolean;
   isHoldPending: boolean;
   isTransferring: boolean;
+  /**
+   * The controller confirmed the transfer on screen, or may have, and
+   * nothing about it is being asked of it now. Before it confirms, it may
+   * not have a transfer to call off yet.
+   */
+  isTransferOpen: boolean;
+  /** Where an ask this user started stands (`askStageOf`). */
+  askStage: CallPartyStatus | null;
   roster: CallParties | null;
   addition: AddProgress | null;
   isRemovingParty: boolean;
@@ -298,7 +523,9 @@ export interface CallControlState {
 
 /**
  * The host's controls, mirroring what the controller refuses: nothing while
- * a transfer or a hold is being asked; no hold while an add rings, since
+ * a transfer or a hold is being asked, an ask included, which can only be
+ * called off or, once its teammate is on the line, completed; no hold while
+ * an add rings, since
  * the controller cannot hold somebody who is not there yet; no transfer
  * while anybody is added; one person added at a time, and nobody added to a
  * call on hold.
@@ -308,6 +535,7 @@ export function callControls(state: CallControlState): CallControls {
   const isAdding = state.addition !== null || added?.status === 'ringing';
   const isFree =
     state.isConnected && !state.isTransferring && !state.isHoldPending;
+  const offersComplete = state.askStage === 'on-call';
 
   return {
     canHold: isFree && !isAdding,
@@ -322,6 +550,10 @@ export function callControls(state: CallControlState): CallControls {
       state.isConnected &&
       !state.isRemovingParty &&
       (added !== null || state.addition?.status === 'ringing'),
+    canCancelTransfer: state.isTransferOpen,
+    offersComplete,
+    canCompleteTransfer:
+      state.isConnected && state.isTransferOpen && offersComplete,
   };
 }
 
@@ -393,6 +625,9 @@ export function rosterNoticeText(
     return null;
   }
   const name = partyName(party, names);
+  if (notice.kind === 'handed-over') {
+    return `${name} transferred the call to you`;
+  }
   return notice.kind === 'left'
     ? `${name} left the call`
     : notJoinedText(notice.kind, name);
@@ -400,8 +635,9 @@ export function rosterNoticeText(
 
 /**
  * Why somebody who was rung for a call did not join it, a transfer's
- * teammate or an added party alike. A reason the controller did not give
- * reads as not reached; a cancel is the user's own doing and says nothing.
+ * teammate or an added party alike, or that the teammate an ask had on the
+ * line left. A reason the controller did not give reads as not reached; a
+ * cancel is the user's own doing and says nothing.
  */
 export function notJoinedText(
   reason: TransferFailureReason | undefined,
@@ -412,6 +648,8 @@ export function notJoinedText(
       return `${name} declined the call`;
     case 'no-answer':
       return `${name} did not answer`;
+    case 'left':
+      return `${name} left the call`;
     case 'cancelled':
       return null;
     default:

@@ -46,6 +46,7 @@ would otherwise ask "why not the obvious way?".
 | [0031](0031-the-agent-on-a-call-can-add-one-more-person.md) | The agent on a call can add one more person | 2026-12-02 |
 | [0032](0032-the-screen-shows-who-is-on-a-call-from-what-the-controller-says.md) | The screen shows who is on a call from what the controller says | 2026-12-02 |
 | [0033](0033-a-transfer-can-ask-the-teammate-first.md) | A transfer can ask the teammate first | 2026-12-02 |
+| [0034](0034-the-softphone-shows-an-ask-and-reads-a-missed-roster-back.md) | The softphone shows an ask, and reads a missed roster back | 2026-12-02 |
 
 ## Writing one
 

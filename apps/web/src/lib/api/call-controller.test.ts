@@ -2,8 +2,11 @@ import { AVAILABILITY_LOOKUP_MAX_USERS } from '@repo/dto';
 import { describe, expect, test, vi } from 'vitest';
 import {
   fetchAvailability,
+  fetchCallParties,
   fetchOwnAvailability,
   requestDoNotDisturb,
+  requestTransfer,
+  requestTransferComplete,
 } from './call-controller';
 
 function stubFetch(answer: (url: URL) => unknown) {
@@ -97,5 +100,93 @@ describe('own availability', () => {
     );
     expect(init.method).toBe('PUT');
     expect(JSON.parse(String(init.body))).toEqual({ doNotDisturb: true });
+  });
+});
+
+describe('transfers', () => {
+  const answer = {
+    success: true,
+    conversationUuid: 'CAconv1',
+    targetUserId: 'user-9',
+  };
+
+  function requestOf(fetchMock: ReturnType<typeof stubFetch>) {
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    return {
+      path: new URL(url).pathname,
+      method: init.method,
+      body: init.body === undefined ? undefined : JSON.parse(String(init.body)),
+    };
+  }
+
+  test('a blind transfer is asked for with no ask in it', async () => {
+    const fetchMock = stubFetch(() => answer);
+
+    await expect(
+      requestTransfer('realtime-token', 'CAleg1', 'user-9', false),
+    ).resolves.toEqual({ conversationUuid: 'CAconv1' });
+    expect(requestOf(fetchMock)).toEqual({
+      path: '/api/voice/calls/CAleg1/transfer',
+      method: 'POST',
+      body: { targetUserId: 'user-9' },
+    });
+  });
+
+  test('an ask is the same request with askFirst', async () => {
+    const fetchMock = stubFetch(() => answer);
+
+    await requestTransfer('realtime-token', 'CAleg1', 'user-9', true);
+    expect(requestOf(fetchMock).body).toEqual({
+      targetUserId: 'user-9',
+      askFirst: true,
+    });
+  });
+
+  test('completing an ask posts to the leg and checks the answer', async () => {
+    const fetchMock = stubFetch(() => answer);
+
+    await requestTransferComplete('realtime-token', 'CAleg1');
+    expect(requestOf(fetchMock)).toMatchObject({
+      path: '/api/voice/calls/CAleg1/transfer/complete',
+      method: 'POST',
+    });
+
+    stubFetch(() => ({ success: true }));
+    await expect(
+      requestTransferComplete('realtime-token', 'CAleg1'),
+    ).rejects.toThrow();
+  });
+});
+
+describe('fetchCallParties', () => {
+  test('reads the roster of the call of a leg', async () => {
+    const roster = {
+      conversationUuid: 'CAconv1',
+      revision: 6,
+      parties: [
+        { role: 'customer', phoneNumber: '+15550100123', status: 'on-call' },
+        { role: 'host', userId: 'user-1', status: 'on-call' },
+      ],
+      held: true,
+      ask: { askedBy: 'user-1', userId: 'user-9', status: 'on-call' },
+    };
+    const fetchMock = stubFetch(() => roster);
+
+    await expect(fetchCallParties('realtime-token', 'CAleg1')).resolves.toEqual(
+      roster,
+    );
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(new URL(url).pathname).toBe('/api/voice/calls/CAleg1/parties');
+  });
+
+  test('refuses an answer that is not a roster', async () => {
+    stubFetch(() => ({ conversationUuid: 'CAconv1' }));
+
+    await expect(
+      fetchCallParties('realtime-token', 'CAleg1'),
+    ).rejects.toThrow();
   });
 });

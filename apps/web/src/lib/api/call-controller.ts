@@ -2,6 +2,8 @@ import {
   type AddCallParty,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupResponseSchema,
+  type CallParties,
+  CallPartiesSchema,
   type DoNotDisturb,
   type HoldCall,
   type OutboundGrantRequest,
@@ -15,6 +17,7 @@ import {
   VoiceHoldResponseSchema,
   VoiceTokenResponseSchema,
   VoiceTransferCancelResponseSchema,
+  VoiceTransferCompleteResponseSchema,
   VoiceTransferResponseSchema,
 } from '@repo/dto';
 import { requestCallController, withQuery } from './client';
@@ -90,24 +93,62 @@ export async function requestHold(
 }
 
 /**
- * Rings a teammate to take the call over. Resolves once they ring; how it
- * went arrives later as a `call_transfer_outcome` on the socket.
+ * Rings a teammate to take the call over, or, with `askFirst`, to talk to
+ * the user first while the other party waits on hold. Resolves once they
+ * ring; how it went arrives later as a `call_transfer_outcome` on the
+ * socket, and how an ask goes as `call_parties`.
  */
 export async function requestTransfer(
   realtimeToken: string,
   legSid: string,
   targetUserId: string,
+  askFirst: boolean,
 ): Promise<{ conversationUuid: string }> {
   const { conversationUuid } = await requestCallController(
     `/api/voice/calls/${encodeURIComponent(legSid)}/transfer`,
     realtimeToken,
     {
       method: 'POST',
-      body: { targetUserId } satisfies TransferCall,
+      // A blind transfer is asked for exactly as it was before asks existed.
+      body: {
+        targetUserId,
+        ...(askFirst ? { askFirst: true } : {}),
+      } satisfies TransferCall,
       schema: VoiceTransferResponseSchema,
     },
   );
   return { conversationUuid };
+}
+
+/**
+ * Hands the call to the teammate an ask has on the line. The user's leg is
+ * released after the controller answers; `call_transfer_outcome` says
+ * `completed` as well.
+ */
+export async function requestTransferComplete(
+  realtimeToken: string,
+  legSid: string,
+): Promise<void> {
+  await requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/transfer/complete`,
+    realtimeToken,
+    { method: 'POST', schema: VoiceTransferCompleteResponseSchema },
+  );
+}
+
+/**
+ * Who is on the call of this leg now, as `call_parties` would say it, for a
+ * softphone that may have missed one.
+ */
+export function fetchCallParties(
+  realtimeToken: string,
+  legSid: string,
+): Promise<CallParties> {
+  return requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/parties`,
+    realtimeToken,
+    { schema: CallPartiesSchema },
+  );
 }
 
 /** Stops ringing the teammate and brings the other party back. */
