@@ -1,5 +1,13 @@
-import { OUTBOUND_GRANT, TELEPHONY } from '@repo/events';
+import {
+  CALL_EVENT_STREAM,
+  CHANNELS,
+  OUTBOUND_GRANT,
+  readEvents,
+  TELEPHONY,
+} from '@repo/events';
+import type { Redis } from 'ioredis';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { ZodError } from 'zod';
 import { VOICEMAIL_REASONS } from '../routing/index.js';
 import { e164 } from '../test/e164.js';
 import { createFakeLogger } from '../test/fake-logger.js';
@@ -7,6 +15,7 @@ import {
   createFakeRedis,
   createFakeTelephony,
 } from '../test/fake-telephony.js';
+import type { CallEvent } from './call-events.js';
 import { type CallState, conversationNameFor } from './call-state.js';
 import type { OutboundCallGrant } from './outbound-grant.js';
 import {
@@ -14,6 +23,7 @@ import {
   CallStateConflictError,
   LEG_STATUS_TIMEOUT_MS,
   TelephonyService,
+  WRITE_CALL_STATE_SCRIPT,
 } from './telephony.service.js';
 
 /** The line the test calls are on: the number the inbound caller dialed. */
@@ -273,6 +283,308 @@ describe('TelephonyService', () => {
         'CAcall1',
         'CAcall2',
       ]);
+    });
+  });
+
+  describe('the events that report a change', () => {
+    const heldBy = (userId: string): CallEvent => ({
+      channel: CHANNELS.CALL_HELD,
+      event: { conversationUuid: 'CAcall1', userId },
+    });
+
+    /** Every event of the call event stream, as the API reads it. */
+    async function streamed(redis: Redis) {
+      const entries = await readEvents(redis, '0-0', {
+        count: 100,
+        blockMs: 1,
+      });
+      return entries.map((entry) =>
+        entry.ok ? { channel: entry.channel, event: entry.event } : entry,
+      );
+    }
+
+    test('are appended by the write that makes the change, stamped as it is sent', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-09-08T12:34:56.000Z'));
+      const { telephony, redis, callStateWrites } = createFakeTelephony();
+      await telephony.createCallState(inboundState({ answered: true }));
+
+      const update = await telephony.updateCallState('CAcall1', (draft) => {
+        draft.held = true;
+        return {
+          result: undefined,
+          events: [
+            heldBy('user-1'),
+            {
+              channel: CHANNELS.CALL_RESUMED,
+              event: { conversationUuid: 'CAcall1' },
+            },
+          ],
+        };
+      });
+      vi.useRealTimers();
+
+      const timestamp = '2026-09-08T12:34:56.000Z';
+      const expected = [
+        {
+          channel: 'call:held',
+          event: { conversationUuid: 'CAcall1', userId: 'user-1', timestamp },
+        },
+        {
+          channel: 'call:resumed',
+          event: { conversationUuid: 'CAcall1', timestamp },
+        },
+      ];
+      await expect(streamed(redis)).resolves.toEqual(expected);
+      expect(update?.appended).toMatchObject(expected);
+      expect(callStateWrites().at(-1)).toEqual({
+        action: 'write',
+        channels: ['call:held', 'call:resumed'],
+        answer: 1,
+      });
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        version: 2,
+        held: true,
+      });
+    });
+
+    test('are sent to the script after the state: three keys, then what to do, and one list of strings per event', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-09-08T12:34:56.000Z'));
+      const { telephony, redis } = createFakeTelephony();
+      await telephony.createCallState(inboundState());
+
+      const update = await telephony.updateCallState('CAcall1', (draft) => {
+        draft.held = true;
+        return { result: undefined, events: [heldBy('user-1')] };
+      });
+      vi.useRealTimers();
+
+      expect(redis.eval).toHaveBeenLastCalledWith(
+        WRITE_CALL_STATE_SCRIPT,
+        3,
+        `${TELEPHONY.CALL_KEY_PREFIX}CAcall1`,
+        TELEPHONY.LIVE_CALLS_KEY,
+        CALL_EVENT_STREAM.KEY,
+        'write',
+        1,
+        JSON.stringify(update?.after),
+        4 * 60 * 60,
+        'CAcall1',
+        JSON.stringify([
+          'MINID',
+          '~',
+          String(
+            Date.parse('2026-09-08T12:34:56.000Z') -
+              CALL_EVENT_STREAM.RETENTION_MS,
+          ),
+          '*',
+          'channel',
+          'call:held',
+          'payload',
+          JSON.stringify({
+            conversationUuid: 'CAcall1',
+            userId: 'user-1',
+            timestamp: '2026-09-08T12:34:56.000Z',
+          }),
+        ]),
+      );
+    });
+
+    test('are not appended by a write that lost its check, and once by the attempt that takes', async () => {
+      const { telephony, redis, callStateWrites, beforeNextCallStateWrite } =
+        createFakeTelephony();
+      await telephony.createCallState(inboundState({ answered: true }));
+      beforeNextCallStateWrite(async () => {
+        await telephony.updateCallState('CAcall1', (draft) => {
+          draft.currentQueueIndex = 1;
+          return { result: undefined };
+        });
+      });
+      let attempt = 0;
+
+      const update = await telephony.updateCallState('CAcall1', (draft) => {
+        attempt += 1;
+        draft.held = true;
+        return { result: attempt, events: [heldBy(`user-${attempt}`)] };
+      });
+
+      expect(update?.result).toBe(2);
+      expect(
+        callStateWrites()
+          .filter(({ channels }) => channels.length > 0)
+          .map(({ answer }) => answer),
+      ).toEqual([0, 1]);
+      await expect(streamed(redis)).resolves.toEqual([
+        {
+          channel: 'call:held',
+          event: expect.objectContaining({ userId: 'user-2' }),
+        },
+      ]);
+    });
+
+    test('are not appended for a call that is gone', async () => {
+      const { telephony, redis, beforeNextCallStateWrite } =
+        createFakeTelephony();
+      await telephony.createCallState(inboundState());
+      beforeNextCallStateWrite(async () => {
+        await telephony.updateCallState('CAcall1', () => ({
+          result: undefined,
+          remove: true,
+        }));
+      });
+
+      await expect(
+        telephony.updateCallState('CAcall1', (draft) => {
+          draft.held = true;
+          return { result: undefined, events: [heldBy('user-1')] };
+        }),
+      ).resolves.toBeNull();
+      await expect(streamed(redis)).resolves.toEqual([]);
+    });
+
+    test('are appended by the removal of the state', async () => {
+      const { telephony, redis, callStateWrites } = createFakeTelephony();
+      await telephony.createCallState(inboundState());
+
+      await telephony.updateCallState('CAcall1', () => ({
+        result: undefined,
+        remove: true,
+        events: [
+          {
+            channel: CHANNELS.CALL_ENDED,
+            event: {
+              conversationUuid: 'CAcall1',
+              duration: 0,
+              status: 'completed',
+            },
+          },
+        ],
+      }));
+
+      expect(callStateWrites().at(-1)).toEqual({
+        action: 'forget',
+        channels: ['call:ended'],
+        answer: 1,
+      });
+      await expect(streamed(redis)).resolves.toEqual([
+        {
+          channel: 'call:ended',
+          event: expect.objectContaining({ duration: 0, status: 'completed' }),
+        },
+      ]);
+      await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+      await expect(telephony.liveCallIds()).resolves.toEqual([]);
+    });
+
+    test('of a decision that changes nothing are appended only while the state is the one decided on, and leave it as it was', async () => {
+      const { telephony, redis, callStateWrites, beforeNextCallStateWrite } =
+        createFakeTelephony();
+      await telephony.createCallState(inboundState());
+      beforeNextCallStateWrite(async () => {
+        await telephony.updateCallState('CAcall1', (draft) => {
+          draft.currentQueueIndex = 1;
+          return { result: undefined };
+        });
+      });
+      let attempt = 0;
+
+      const update = await telephony.updateCallState('CAcall1', () => {
+        attempt += 1;
+        return { result: undefined, events: [heldBy(`user-${attempt}`)] };
+      });
+
+      expect(
+        callStateWrites()
+          .filter(({ action }) => action === 'keep')
+          .map(({ answer }) => answer),
+      ).toEqual([0, 1]);
+      expect(update?.after).toBe(update?.before);
+      await expect(streamed(redis)).resolves.toEqual([
+        {
+          channel: 'call:held',
+          event: expect.objectContaining({ userId: 'user-2' }),
+        },
+      ]);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        version: 2,
+        currentQueueIndex: 1,
+      });
+    });
+
+    test('a decision that changes nothing and reports nothing sends nothing', async () => {
+      const { telephony, redis } = createFakeTelephony();
+      await telephony.createCallState(inboundState());
+      vi.mocked(redis.eval).mockClear();
+
+      const update = await telephony.updateCallState('CAcall1', () => ({
+        result: undefined,
+      }));
+
+      expect(update?.appended).toEqual([]);
+      expect(redis.eval).not.toHaveBeenCalled();
+    });
+
+    test('are appended by the write that creates a call', async () => {
+      const { telephony, redis, callStateWrites } = createFakeTelephony();
+
+      await telephony.createCallState(inboundState(), [
+        {
+          channel: CHANNELS.CALL_INCOMING,
+          event: {
+            conversationUuid: 'CAcall1',
+            from: '+15555550101',
+            to: '+15555550102',
+            callerLegUuid: 'CAcall1',
+          },
+        },
+      ]);
+
+      expect(callStateWrites()).toEqual([
+        { action: 'create', channels: ['call:incoming'], answer: 1 },
+      ]);
+      await expect(streamed(redis)).resolves.toEqual([
+        {
+          channel: 'call:incoming',
+          event: expect.objectContaining({ direction: 'inbound' }),
+        },
+      ]);
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        version: 1,
+      });
+      await expect(telephony.liveCallIds()).resolves.toEqual(['CAcall1']);
+    });
+
+    test('that do not match their schema throw before anything is sent', async () => {
+      const { telephony, redis } = createFakeTelephony();
+      await telephony.createCallState(inboundState());
+      vi.mocked(redis.eval).mockClear();
+      const badEnd: CallEvent = {
+        channel: CHANNELS.CALL_ENDED,
+        event: {
+          conversationUuid: 'CAcall1',
+          duration: -1,
+          status: 'completed',
+        },
+      };
+
+      await expect(
+        telephony.updateCallState('CAcall1', () => ({
+          result: undefined,
+          remove: true,
+          events: [badEnd],
+        })),
+      ).rejects.toBeInstanceOf(ZodError);
+      await expect(
+        telephony.createCallState(
+          inboundState({ conversationUuid: 'CAcall2' }),
+          [badEnd],
+        ),
+      ).rejects.toBeInstanceOf(ZodError);
+
+      expect(redis.eval).not.toHaveBeenCalled();
+      await expect(telephony.getCallState('CAcall1')).resolves.not.toBeNull();
+      await expect(telephony.getCallState('CAcall2')).resolves.toBeNull();
     });
   });
 

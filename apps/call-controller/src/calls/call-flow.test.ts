@@ -3,12 +3,17 @@ import {
   AVAILABILITY,
   type CachedRouting,
   type CachedRoutingSettings,
+  type EventChannel,
+  readEvents,
   TELEPHONY,
 } from '@repo/events';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { e164 } from '../test/e164.js';
 import { createFakeLogger } from '../test/fake-logger.js';
-import { createFakeTelephony } from '../test/fake-telephony.js';
+import {
+  type CallStateWriteRun,
+  createFakeTelephony,
+} from '../test/fake-telephony.js';
 import { testControllerConfig } from '../test/route-test-helpers.js';
 import type { CallEventPublisher } from './call-events.js';
 import {
@@ -130,17 +135,68 @@ function buildFlow(
 ) {
   const fake = createFakeTelephony();
   const online = new Set(options.online ?? ['user-1', 'user-2']);
+  /*
+   * What the flow reported, one mock per kind of event. The events a write
+   * of the call's state appended reach their mock from the fake stream, read
+   * back as the API reads it, the moment the write takes; the rest are the
+   * publisher's own appends, and `announceCallEnded` its notice to the
+   * softphones.
+   */
   const events = {
-    callIncoming: vi.fn(async () => undefined),
-    callStarted: vi.fn(async () => undefined),
-    callEnded: vi.fn(async () => undefined),
-    callMissed: vi.fn(async () => undefined),
-    callTransferred: vi.fn(async () => undefined),
-    callHeld: vi.fn(async () => undefined),
-    callResumed: vi.fn(async () => undefined),
-    callParticipantStatus: vi.fn(async () => undefined),
-    callRecordingReady: vi.fn(async () => undefined),
-    callTranscriptionReady: vi.fn(async () => undefined),
+    callIncoming: vi.fn<(event: unknown) => void>(),
+    callStarted: vi.fn<(event: unknown) => void>(),
+    callEnded: vi.fn<(event: unknown) => void>(),
+    callMissed: vi.fn<(event: unknown) => void>(),
+    callTransferred: vi.fn<(event: unknown) => void>(),
+    callHeld: vi.fn<(event: unknown) => void>(),
+    callResumed: vi.fn<(event: unknown) => void>(),
+    callParticipantStatus: vi.fn(async (_event: unknown) => undefined),
+    callRecordingReady: vi.fn(async (_event: unknown) => undefined),
+    callTranscriptionReady: vi.fn(async (_event: unknown) => undefined),
+    announceCallEnded: vi.fn(async (_event: unknown) => undefined),
+  };
+  const reportedBy: Record<
+    EventChannel,
+    ((event: unknown) => unknown) | undefined
+  > = {
+    'call:incoming': events.callIncoming,
+    'call:started': events.callStarted,
+    'call:ended': events.callEnded,
+    'call:missed': events.callMissed,
+    'call:transferred': events.callTransferred,
+    'call:held': events.callHeld,
+    'call:resumed': events.callResumed,
+    'call:participant-status': events.callParticipantStatus,
+    'call:recording-ready': undefined,
+    'call:transcription-ready': undefined,
+    'call:conversation-migrated': undefined,
+  };
+  let readUpTo = '0-0';
+  fake.afterEveryCallStateWrite(async () => {
+    const entries = await readEvents(fake.redis, readUpTo, {
+      count: 100,
+      blockMs: 1,
+    });
+    for (const entry of entries) {
+      readUpTo = entry.id;
+      if (!entry.ok) {
+        throw new Error(
+          `The flow appended an unreadable event: ${entry.reason}`,
+        );
+      }
+      const { timestamp: _stamped, ...event } = entry.event;
+      const report = reportedBy[entry.channel];
+      if (!report) {
+        throw new Error(`No write should append ${entry.channel}`);
+      }
+      await report(event);
+    }
+  });
+  const publisher = {
+    callParticipantStatus: events.callParticipantStatus,
+    callRecordingReady: events.callRecordingReady,
+    callTranscriptionReady: events.callTranscriptionReady,
+    announceCallEnded: events.announceCallEnded,
   } satisfies CallEventPublisher;
   const { realtime, doNotDisturb, claimsOf, occupyElsewhere, lapseClaims } =
     createFakeRealtime(online);
@@ -153,7 +209,7 @@ function buildFlow(
   const flow = new CallFlow({
     telephony: fake.telephony,
     routing,
-    events,
+    events: publisher,
     realtime,
     log,
   });
@@ -171,6 +227,14 @@ function buildFlow(
     log,
     ...fake,
   };
+}
+
+/** The writes of a call's state that carried an event on `channel`. */
+function writesCarrying(
+  writes: readonly CallStateWriteRun[],
+  channel: EventChannel,
+): CallStateWriteRun[] {
+  return writes.filter((write) => write.channels.includes(channel));
 }
 
 /** Let background work started by a webhook handler settle. */
@@ -712,11 +776,35 @@ describe('CallFlow', () => {
       expect(twilio.redirects()).toHaveLength(0);
     });
 
-    test('a call the caller gave up on is reported ended even when its missed report fails', async () => {
-      const { flow, events, telephony } = await ringingCall();
-      events.callMissed.mockRejectedValueOnce(
-        new Error('Redis is unavailable'),
+    test('a call the caller gave up on is reported ended and missed by the write that ends it', async () => {
+      const { flow, events, callStateWrites } = await ringingCall();
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAcall1',
+        legUuid: 'CAcall1',
+        status: 'completed',
+        duration: 32,
+      });
+
+      expect(writesCarrying(callStateWrites(), 'call:ended')).toEqual([
+        {
+          action: 'forget',
+          channels: ['call:participant-status', 'call:ended', 'call:missed'],
+          answer: 1,
+        },
+      ]);
+      expect(events.callEnded).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ status: 'completed', duration: 0 }),
       );
+      expect(events.callMissed).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reason: 'caller-hung-up' }),
+      );
+    });
+
+    test('a call the caller gave up on whose end could not be written reports neither, until a later report ends it', async () => {
+      const { flow, events, telephony, twilio, failNextCallStateWrite } =
+        await ringingCall();
+      failNextCallStateWrite(new Error('Redis is unavailable'));
 
       await expect(
         flow.handleCallStatus({
@@ -726,29 +814,28 @@ describe('CallFlow', () => {
           duration: 32,
         }),
       ).rejects.toThrow('Redis is unavailable');
+
+      expect(events.callEnded).not.toHaveBeenCalled();
+      expect(events.callMissed).not.toHaveBeenCalled();
+      expect(twilio.hangups()).toEqual([]);
+      await expect(telephony.getCallState('CAcall1')).resolves.not.toBeNull();
+
+      // Twilio's other report of the same end, from the conference.
+      await flow.handleConferenceEvent({
+        conversationUuid: 'CAcall1',
+        event: 'participant-leave',
+        legUuid: 'CAcall1',
+        participantLabel: 'caller|%2B15555550101|nonce',
+      });
 
       expect(events.callEnded).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ status: 'completed', duration: 0 }),
       );
-      await expect(telephony.getLegMetadata('CAleg1')).resolves.toBeNull();
-    });
-
-    test('a call the caller gave up on is reported missed even when its end report fails', async () => {
-      const { flow, events } = await ringingCall();
-      events.callEnded.mockRejectedValueOnce(new Error('Redis is unavailable'));
-
-      await expect(
-        flow.handleCallStatus({
-          conversationUuid: 'CAcall1',
-          legUuid: 'CAcall1',
-          status: 'completed',
-          duration: 32,
-        }),
-      ).rejects.toThrow('Redis is unavailable');
-
       expect(events.callMissed).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ reason: 'caller-hung-up' }),
       );
+      await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+      await expect(telephony.getLegMetadata('CAleg1')).resolves.toBeNull();
     });
 
     test('a rejected call hangs everyone up and ends once the legs are gone', async () => {
@@ -1563,8 +1650,9 @@ describe('CallFlow', () => {
     });
 
     test('answers what Twilio did even when it cannot be recorded', async () => {
-      const { flow, events, twilio } = await answeredCall();
-      events.callHeld.mockRejectedValueOnce(new Error('Redis is unavailable'));
+      const { flow, events, twilio, telephony, failNextCallStateWrite } =
+        await answeredCall();
+      failNextCallStateWrite(new Error('Redis is unavailable'));
 
       await expect(flow.holdCall(agent, true)).resolves.toEqual({
         ok: true,
@@ -1572,6 +1660,10 @@ describe('CallFlow', () => {
         held: true,
       });
       expect(twilio.holds()).toEqual([true]);
+      // Neither the flag nor the timeline's entry: they are one write.
+      expect(events.callHeld).not.toHaveBeenCalled();
+      const state = await telephony.getCallState('CAcall1');
+      expect(state?.held).toBeUndefined();
     });
 
     test('says the call is gone when the other party already left the conference', async () => {
@@ -3877,6 +3969,278 @@ describe('CallFlow', () => {
       expect(state).toMatchObject({ held: false, agentLegUuid: 'CAleg1' });
       expect(state?.pendingTransferToUserId).toBeUndefined();
       expect(state?.transferOriginLegUuid).toBeUndefined();
+    });
+  });
+
+  describe('a change and the events that report it', () => {
+    const agentJoins = {
+      conversationUuid: 'CAcall1',
+      event: 'participant-join',
+      legUuid: 'CAleg1',
+      participantLabel: 'agent|user-1|nonce',
+    } as const;
+    const callerHangsUp = {
+      conversationUuid: 'CAcall1',
+      legUuid: 'CAcall1',
+      status: 'completed',
+      duration: 30,
+    };
+
+    test('a new call is written with its report of the call', async () => {
+      const { flow, events, callStateWrites } = buildFlow();
+
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+
+      expect(callStateWrites()[0]).toEqual({
+        action: 'create',
+        channels: ['call:incoming'],
+        answer: 1,
+      });
+      expect(writesCarrying(callStateWrites(), 'call:incoming')).toHaveLength(
+        1,
+      );
+      expect(events.callIncoming).toHaveBeenCalledOnce();
+    });
+
+    test('a call placed by an agent is written with its report of the call', async () => {
+      const { flow, events, callStateWrites } = buildFlow();
+
+      await dialOut(flow);
+
+      expect(callStateWrites()[0]).toEqual({
+        action: 'create',
+        channels: ['call:incoming'],
+        answer: 1,
+      });
+      expect(events.callIncoming).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ direction: 'outbound', userId: 'user-1' }),
+      );
+    });
+
+    test('a new call that could not be written is not reported', async () => {
+      const { flow, events, telephony, sets, failNextCallStateWrite } =
+        buildFlow();
+      failNextCallStateWrite(new Error('Redis is unavailable'));
+
+      await expect(
+        flow.acceptInboundCall({
+          callSid: 'CAcall1',
+          from: caller,
+          to: businessNumber,
+        }),
+      ).rejects.toThrow('Redis is unavailable');
+
+      expect(events.callIncoming).not.toHaveBeenCalled();
+      await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+      expect(sets.get(TELEPHONY.LIVE_CALLS_KEY)?.has('CAcall1')).toBeFalsy();
+    });
+
+    test('the answer is written with its report, and Twilio reporting the join again starts nothing more', async () => {
+      const { flow, events, callStateWrites, callEvents } = buildFlow();
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+
+      await flow.handleConferenceEvent(agentJoins);
+      await flow.handleConferenceEvent(agentJoins);
+
+      expect(writesCarrying(callStateWrites(), 'call:started')).toEqual([
+        {
+          action: 'write',
+          channels: ['call:participant-status', 'call:started'],
+          answer: 1,
+        },
+      ]);
+      expect(events.callStarted).toHaveBeenCalledOnce();
+      expect(
+        callEvents().filter(([, fields]) => fields[1] === 'call:started'),
+      ).toHaveLength(1);
+      // A join is reported each time Twilio reports it, as it always was; the
+      // second rides on a write that only checks the state is still the same.
+      expect(callStateWrites().at(-1)).toEqual({
+        action: 'keep',
+        channels: ['call:participant-status'],
+        answer: 1,
+      });
+    });
+
+    test('an answer whose write lost to another is reported once, by the write that took', async () => {
+      const {
+        flow,
+        events,
+        callStateWrites,
+        callEvents,
+        beforeNextCallStateWrite,
+      } = buildFlow();
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+      await settle();
+      // User-2's ring ends between the join's read and its write.
+      beforeNextCallStateWrite(async () => {
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAleg2',
+          status: 'no-answer',
+        });
+      });
+
+      await flow.handleConferenceEvent(agentJoins);
+
+      expect(
+        writesCarrying(callStateWrites(), 'call:started').map(
+          ({ answer }) => answer,
+        ),
+      ).toEqual([0, 1]);
+      expect(events.callStarted).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ userId: 'user-1', agentLegUuid: 'CAleg1' }),
+      );
+      expect(
+        callEvents().filter(([, fields]) => fields[1] === 'call:started'),
+      ).toHaveLength(1);
+    });
+
+    test('an answer that could not be written is not reported, and the next report of the join is', async () => {
+      const { flow, events, telephony, failNextCallStateWrite } = buildFlow();
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+      failNextCallStateWrite(new Error('Redis is unavailable'));
+
+      await expect(flow.handleConferenceEvent(agentJoins)).rejects.toThrow(
+        'Redis is unavailable',
+      );
+      expect(events.callStarted).not.toHaveBeenCalled();
+      expect(events.callParticipantStatus).not.toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'answered' }),
+      );
+      await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+        answered: false,
+      });
+
+      await flow.handleConferenceEvent(agentJoins);
+
+      expect(events.callStarted).toHaveBeenCalledOnce();
+    });
+
+    test('a transfer is written with its report, and Twilio reporting the teammate’s join again adds nothing', async () => {
+      const { flow, events, callStateWrites } = await transferringCall();
+      const teammateJoins = {
+        conversationUuid: 'CAcall1',
+        event: 'participant-join',
+        legUuid: 'CAleg2',
+        participantLabel: 'agent|user-2|nonce',
+      } as const;
+
+      await flow.handleConferenceEvent(teammateJoins);
+      await flow.handleConferenceEvent(teammateJoins);
+
+      expect(writesCarrying(callStateWrites(), 'call:transferred')).toEqual([
+        {
+          action: 'write',
+          channels: ['call:participant-status', 'call:transferred'],
+          answer: 1,
+        },
+      ]);
+      expect(events.callTransferred).toHaveBeenCalledExactlyOnceWith({
+        conversationUuid: 'CAcall1',
+        fromUserId: 'user-1',
+        toUserId: 'user-2',
+        agentLegUuid: 'CAleg2',
+      });
+    });
+
+    test('a transfer whose answer could not be written is not reported, and the next report of the join completes it once', async () => {
+      const { flow, events, twilio, failNextCallStateWrite } =
+        await transferringCall();
+      const teammateJoins = {
+        conversationUuid: 'CAcall1',
+        event: 'participant-join',
+        legUuid: 'CAleg2',
+        participantLabel: 'agent|user-2|nonce',
+      } as const;
+      failNextCallStateWrite(new Error('Redis is unavailable'));
+
+      await expect(flow.handleConferenceEvent(teammateJoins)).rejects.toThrow(
+        'Redis is unavailable',
+      );
+      expect(events.callTransferred).not.toHaveBeenCalled();
+      expect(twilio.hangups()).toEqual([]);
+
+      await flow.handleConferenceEvent(teammateJoins);
+
+      expect(events.callTransferred).toHaveBeenCalledOnce();
+      expect(twilio.hangups()).toEqual(['CAleg1']);
+    });
+
+    test('the end is written with its report, and Twilio reporting it again adds nothing', async () => {
+      const { flow, events, callStateWrites, callEvents } =
+        await answeredCall();
+
+      await flow.handleCallStatus(callerHangsUp);
+      const appended = callEvents().length;
+      await flow.handleConferenceEvent({
+        conversationUuid: 'CAcall1',
+        event: 'participant-leave',
+        legUuid: 'CAcall1',
+        participantLabel: 'caller|%2B15555550101|nonce',
+      });
+      await flow.handleCallStatus(callerHangsUp);
+
+      expect(writesCarrying(callStateWrites(), 'call:ended')).toEqual([
+        {
+          action: 'forget',
+          channels: ['call:participant-status', 'call:ended'],
+          answer: 1,
+        },
+      ]);
+      expect(events.callEnded).toHaveBeenCalledOnce();
+      expect(callEvents()).toHaveLength(appended);
+    });
+
+    test('the end is announced to the softphones after the write that reported it, as it was appended', async () => {
+      const { flow, events, telephony, callEvents } = await answeredCall();
+      let stateWhenAnnounced: unknown = 'not announced';
+      events.announceCallEnded.mockImplementation(async () => {
+        stateWhenAnnounced = await telephony.getCallState('CAcall1');
+      });
+
+      await flow.handleCallStatus(callerHangsUp);
+
+      const ended = callEvents().find(
+        ([, fields]) => fields[1] === 'call:ended',
+      );
+      expect(stateWhenAnnounced).toBeNull();
+      expect(events.announceCallEnded).toHaveBeenCalledExactlyOnceWith(
+        JSON.parse(ended?.[1][3] ?? 'null'),
+      );
+    });
+
+    test('an announcement that fails is logged and does not fail the webhook', async () => {
+      const { flow, events, log } = await answeredCall();
+      events.announceCallEnded.mockRejectedValueOnce(
+        new Error('Redis is unavailable'),
+      );
+
+      await expect(
+        flow.handleCallStatus(callerHangsUp),
+      ).resolves.toBeUndefined();
+
+      expect(events.callEnded).toHaveBeenCalledOnce();
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationUuid: 'CAcall1' }),
+        'Failed to announce the end of a call to the softphones',
+      );
     });
   });
 

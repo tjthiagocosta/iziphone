@@ -1,7 +1,10 @@
-import { describe, expect, test, vi } from 'vitest';
+import { CHANNELS } from '@repo/events';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ZodError } from 'zod';
 import {
   type CallEventPublisher,
   createCallEventPublisher,
+  encodeForWrite,
 } from './call-events.js';
 
 /** Redis as the publisher sees it, recording every command in the order sent. */
@@ -27,58 +30,11 @@ function appended(args: readonly unknown[]) {
 
 const conversationUuid = 'CAcall1';
 
-/** One report of every kind, as the call flow makes them. */
-const everyEvent: Array<{
+/** One report of every kind the publisher appends by itself. */
+const everyAppend: Array<{
   channel: string;
   report: (events: CallEventPublisher) => Promise<void>;
 }> = [
-  {
-    channel: 'call:incoming',
-    report: (events) =>
-      events.callIncoming({
-        conversationUuid,
-        from: '+15555550101',
-        to: '+15555550102',
-      }),
-  },
-  {
-    channel: 'call:started',
-    report: (events) =>
-      events.callStarted({
-        conversationUuid,
-        from: '+15555550101',
-        to: '+15555550102',
-        userId: 'user-1',
-        direction: 'inbound',
-      }),
-  },
-  {
-    channel: 'call:ended',
-    report: (events) =>
-      events.callEnded({ conversationUuid, duration: 12, status: 'completed' }),
-  },
-  {
-    channel: 'call:missed',
-    report: (events) =>
-      events.callMissed({ conversationUuid, from: '+15555550101' }),
-  },
-  {
-    channel: 'call:transferred',
-    report: (events) =>
-      events.callTransferred({
-        conversationUuid,
-        fromUserId: 'user-1',
-        toUserId: 'user-2',
-      }),
-  },
-  {
-    channel: 'call:held',
-    report: (events) => events.callHeld({ conversationUuid, userId: 'user-1' }),
-  },
-  {
-    channel: 'call:resumed',
-    report: (events) => events.callResumed({ conversationUuid }),
-  },
   {
     channel: 'call:participant-status',
     report: (events) =>
@@ -86,9 +42,9 @@ const everyEvent: Array<{
         conversationUuid,
         participantType: 'agent',
         participantId: 'user-1',
-        status: 'joined',
-        eventType: 'DIAL_ANSWERED',
-        description: 'Agent joined',
+        status: 'ringing',
+        eventType: 'DIAL_RINGING',
+        description: 'Agent ringing',
       }),
   },
   {
@@ -110,18 +66,20 @@ const everyEvent: Array<{
 ];
 
 describe('createCallEventPublisher', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   test('stamps the event and appends it to the call event stream on its channel', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-08T12:34:56.000Z'));
     const redis = fakeRedis();
     const events = createCallEventPublisher(redis.connection);
 
-    await events.callMissed({
+    await events.callRecordingReady({
       conversationUuid: 'CAcall1',
-      from: '+15555550101',
-      to: '+15555550102',
-      departmentId: 'dept-1',
-      reason: 'caller-hung-up',
+      recordingUrl: 'https://recordings.example.com/RE1',
+      context: 'voicemail',
     });
 
     expect(redis.xadd).toHaveBeenCalledExactlyOnceWith(
@@ -131,23 +89,20 @@ describe('createCallEventPublisher', () => {
       Date.parse('2026-09-01T12:34:56.000Z'),
       '*',
       'channel',
-      'call:missed',
+      'call:recording-ready',
       'payload',
       JSON.stringify({
         conversationUuid: 'CAcall1',
-        from: '+15555550101',
-        to: '+15555550102',
-        departmentId: 'dept-1',
-        reason: 'caller-hung-up',
+        recordingUrl: 'https://recordings.example.com/RE1',
+        context: 'voicemail',
         timestamp: '2026-09-08T12:34:56.000Z',
       }),
     );
     expect(redis.publish).not.toHaveBeenCalled();
-    vi.useRealTimers();
   });
 
-  test.each(everyEvent)(
-    'appends $channel to the stream',
+  test.each(everyAppend)(
+    'appends $channel to the stream, and publishes nothing',
     async ({ channel, report }) => {
       const redis = fakeRedis();
 
@@ -161,78 +116,26 @@ describe('createCallEventPublisher', () => {
           timestamp: expect.any(String),
         }),
       });
+      expect(redis.publish).not.toHaveBeenCalled();
     },
   );
 
-  test('publishes only the end of a call, besides appending it', async () => {
+  test('announces the end of a call as it was appended, and appends nothing', async () => {
     const redis = fakeRedis();
-    const events = createCallEventPublisher(redis.connection);
-
-    for (const { report } of everyEvent) {
-      await report(events);
-    }
-
-    expect(redis.xadd).toHaveBeenCalledTimes(everyEvent.length);
-    expect(redis.publish.mock.calls.map(([channel]) => channel)).toEqual([
-      'call:ended',
-    ]);
-  });
-
-  test('publishes the end of a call after appending it, with the same payload', async () => {
-    const redis = fakeRedis();
-
-    await createCallEventPublisher(redis.connection).callEnded({
+    const ended = {
       conversationUuid,
       duration: 12,
       status: 'completed',
-    });
+      timestamp: '2026-09-08T12:34:56.000Z',
+    } as const;
 
-    expect(redis.sent.map(({ command }) => command)).toEqual([
-      'xadd',
-      'publish',
-    ]);
-    const append = appended(redis.xadd.mock.calls[0] ?? []);
+    await createCallEventPublisher(redis.connection).announceCallEnded(ended);
+
     expect(redis.publish).toHaveBeenCalledExactlyOnceWith(
       'call:ended',
-      JSON.stringify(append.payload),
+      JSON.stringify(ended),
     );
-  });
-
-  test('publishes nothing when the end of a call cannot be appended', async () => {
-    const redis = fakeRedis();
-    redis.xadd.mockRejectedValueOnce(new Error('Redis unavailable'));
-
-    await expect(
-      createCallEventPublisher(redis.connection).callEnded({
-        conversationUuid,
-        duration: 12,
-        status: 'completed',
-      }),
-    ).rejects.toThrow('Redis unavailable');
-    expect(redis.publish).not.toHaveBeenCalled();
-  });
-
-  test('appends a hold and a resume on their own channels', async () => {
-    const redis = fakeRedis();
-    const events = createCallEventPublisher(redis.connection);
-    const event = {
-      conversationUuid: 'CAcall1',
-      userId: 'user-1',
-      legUuid: 'CAcall1',
-    };
-
-    await events.callHeld(event);
-    await events.callResumed(event);
-
-    const reports = redis.xadd.mock.calls.map((args) => appended(args));
-    expect(reports.map(({ channel }) => channel)).toEqual([
-      'call:held',
-      'call:resumed',
-    ]);
-    expect(reports[0]?.payload).toMatchObject({
-      ...event,
-      timestamp: expect.any(String),
-    });
+    expect(redis.xadd).not.toHaveBeenCalled();
   });
 
   test('rejects an event that does not match its schema, sending nothing', async () => {
@@ -247,5 +150,57 @@ describe('createCallEventPublisher', () => {
     ).rejects.toThrow();
     expect(redis.xadd).not.toHaveBeenCalled();
     expect(redis.publish).not.toHaveBeenCalled();
+  });
+});
+
+describe('encodeForWrite', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('stamps the event with the time it is encoded and lays it out for the stream', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-09-08T12:34:56.000Z'));
+
+    const encoded = encodeForWrite({
+      channel: CHANNELS.CALL_MISSED,
+      event: {
+        conversationUuid,
+        from: '+15555550101',
+        to: '+15555550102',
+        reason: 'caller-hung-up',
+      },
+    });
+
+    const event = {
+      conversationUuid,
+      from: '+15555550101',
+      to: '+15555550102',
+      reason: 'caller-hung-up',
+      timestamp: '2026-09-08T12:34:56.000Z',
+    };
+    expect(encoded).toEqual({
+      channel: 'call:missed',
+      event,
+      xaddArgs: [
+        'MINID',
+        '~',
+        Date.parse('2026-09-01T12:34:56.000Z'),
+        '*',
+        'channel',
+        'call:missed',
+        'payload',
+        JSON.stringify(event),
+      ],
+    });
+  });
+
+  test('refuses an event that does not match its schema', () => {
+    expect(() =>
+      encodeForWrite({
+        channel: CHANNELS.CALL_ENDED,
+        event: { conversationUuid, duration: -1, status: 'completed' },
+      }),
+    ).toThrow(ZodError);
   });
 });

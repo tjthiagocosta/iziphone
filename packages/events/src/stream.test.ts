@@ -6,6 +6,7 @@ import { CHANNELS } from './channels.js';
 import {
   type AppendConnection,
   appendEvent,
+  encodeCallEvent,
   type ReadConnection,
   readEvents,
 } from './stream.js';
@@ -83,6 +84,74 @@ describe('appendEvent', () => {
       }),
     ).rejects.toBeInstanceOf(ZodError);
     expect(connection.xadd).not.toHaveBeenCalled();
+  });
+});
+
+describe('encodeCallEvent', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('lays the event out as what XADD takes after the key, the same as an append sends', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-04-21T12:00:00.000Z'));
+    const connection = { xadd: vi.fn(async () => '1-0') };
+
+    const encoded = encodeCallEvent(CHANNELS.CALL_ENDED, endedEvent);
+    await appendEvent(connection, CHANNELS.CALL_ENDED, endedEvent);
+
+    expect(encoded).toEqual({
+      channel: 'call:ended',
+      event: endedEvent,
+      xaddArgs: [
+        'MINID',
+        '~',
+        Date.parse('2026-04-14T12:00:00.000Z'),
+        '*',
+        'channel',
+        'call:ended',
+        'payload',
+        JSON.stringify(endedEvent),
+      ],
+    });
+    expect(connection.xadd).toHaveBeenCalledExactlyOnceWith(
+      CALL_EVENT_STREAM.KEY,
+      ...encoded.xaddArgs,
+    );
+  });
+
+  test('carries the event with its defaults, as the reader will read it back', async () => {
+    const encoded = encodeCallEvent(CHANNELS.CALL_INCOMING, {
+      conversationUuid: 'conv-1',
+      from: '+15555550100',
+      to: '+15555550199',
+      timestamp: '2026-04-21T12:00:00.000Z',
+    });
+    // The fields an append writes, as Redis hands them back to a read.
+    const fields = encoded.xaddArgs.slice(4).map(String);
+
+    const [read] = await readEvents(
+      readingConnection([[CALL_EVENT_STREAM.KEY, [['1-0', fields]]]]),
+      '0-0',
+      { count: 1, blockMs: 1 },
+    );
+
+    expect(encoded.event).toMatchObject({ direction: 'inbound' });
+    expect(read).toEqual({
+      id: '1-0',
+      ok: true,
+      channel: encoded.channel,
+      event: encoded.event,
+    });
+  });
+
+  test('refuses an event that does not match its channel', () => {
+    expect(() =>
+      encodeCallEvent(CHANNELS.CALL_ENDED, {
+        ...endedEvent,
+        duration: -1,
+      }),
+    ).toThrow(ZodError);
   });
 });
 

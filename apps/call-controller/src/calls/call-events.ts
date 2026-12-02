@@ -1,32 +1,50 @@
 import {
   type AppendConnection,
   appendEvent,
+  type CallEndedEvent,
   CHANNELS,
   type ChannelInput,
+  type EncodedCallEvent,
   type EventChannel,
+  encodeCallEvent,
   type PublishConnection,
   publish,
 } from '@repo/events';
 
 /*
  * The events this service reports to the API, stamped with the time they are
- * reported. Each is appended to the call event stream, which the API reads
- * from where it left off, so nothing is lost while the API is away. The end
- * of a call is also published, after it is appended, because this service's
- * own instances tell the softphones from it. The schemas and validation live
- * in @repo/events.
+ * written. A change to a call and the events that report it are one write:
+ * the change's decision names its events (`CallEvent`), and the write of the
+ * call's state appends them in the same step (`TelephonyService`), so that
+ * neither lands without the other. The events here report something that
+ * changes no state of a call, and are appended by themselves. The end of a
+ * call is also published, after its write, because this service's own
+ * instances tell the softphones from it. The schemas, validation and the
+ * stream's layout live in @repo/events.
  */
 
 type Unstamped<C extends EventChannel> = Omit<ChannelInput<C>, 'timestamp'>;
 
+/** A call event as a change decides it; it is stamped when it is written. */
+export type CallEvent = {
+  [C in EventChannel]: { channel: C; event: Unstamped<C> };
+}[EventChannel];
+
+/**
+ * Stamp an event with the time of the write that carries it and lay it out
+ * for the stream. Throws a `ZodError` when it does not match its channel's
+ * schema, before anything is sent.
+ */
+export function encodeForWrite(decided: CallEvent): EncodedCallEvent {
+  const stamped = { ...decided.event, timestamp: new Date().toISOString() };
+  return encodeCallEvent(
+    decided.channel,
+    stamped as ChannelInput<EventChannel>,
+  );
+}
+
 export interface CallEventPublisher {
-  callIncoming(event: Unstamped<'call:incoming'>): Promise<void>;
-  callStarted(event: Unstamped<'call:started'>): Promise<void>;
-  callEnded(event: Unstamped<'call:ended'>): Promise<void>;
-  callMissed(event: Unstamped<'call:missed'>): Promise<void>;
-  callTransferred(event: Unstamped<'call:transferred'>): Promise<void>;
-  callHeld(event: Unstamped<'call:held'>): Promise<void>;
-  callResumed(event: Unstamped<'call:resumed'>): Promise<void>;
+  /** A Twilio leg's progress (initiated, ringing), which changes no state. */
   callParticipantStatus(
     event: Unstamped<'call:participant-status'>,
   ): Promise<void>;
@@ -34,6 +52,11 @@ export interface CallEventPublisher {
   callTranscriptionReady(
     event: Unstamped<'call:transcription-ready'>,
   ): Promise<void>;
+  /**
+   * Tell this service's instances that a call ended, for the softphones. The
+   * event is the one the call's last write appended, as it was appended.
+   */
+  announceCallEnded(event: CallEndedEvent): Promise<void>;
 }
 
 export function createCallEventPublisher(
@@ -45,29 +68,6 @@ export function createCallEventPublisher(
   });
 
   return {
-    async callIncoming(event) {
-      await appendEvent(connection, CHANNELS.CALL_INCOMING, stamped(event));
-    },
-    async callStarted(event) {
-      await appendEvent(connection, CHANNELS.CALL_STARTED, stamped(event));
-    },
-    async callEnded(event) {
-      const ended = stamped(event);
-      await appendEvent(connection, CHANNELS.CALL_ENDED, ended);
-      await publish(connection, CHANNELS.CALL_ENDED, ended);
-    },
-    async callMissed(event) {
-      await appendEvent(connection, CHANNELS.CALL_MISSED, stamped(event));
-    },
-    async callTransferred(event) {
-      await appendEvent(connection, CHANNELS.CALL_TRANSFERRED, stamped(event));
-    },
-    async callHeld(event) {
-      await appendEvent(connection, CHANNELS.CALL_HELD, stamped(event));
-    },
-    async callResumed(event) {
-      await appendEvent(connection, CHANNELS.CALL_RESUMED, stamped(event));
-    },
     async callParticipantStatus(event) {
       await appendEvent(
         connection,
@@ -88,6 +88,9 @@ export function createCallEventPublisher(
         CHANNELS.CALL_TRANSCRIPTION_READY,
         stamped(event),
       );
+    },
+    async announceCallEnded(event) {
+      await publish(connection, CHANNELS.CALL_ENDED, event);
     },
   };
 }

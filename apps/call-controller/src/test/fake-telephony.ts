@@ -1,3 +1,4 @@
+import { CALL_EVENT_STREAM } from '@repo/events';
 import type { Redis } from 'ioredis';
 import { vi } from 'vitest';
 import {
@@ -15,28 +16,97 @@ import { testControllerConfig } from './route-test-helpers.js';
  * rather than around it.
  */
 
+/** One run of `WRITE_CALL_STATE_SCRIPT`: what it was asked to do and with which events. */
+export interface CallStateWriteRun {
+  action: string;
+  /** The channel of each event it carried, in order. */
+  channels: string[];
+  /** What the script answered, or `failed` when it never ran. */
+  answer: number | 'failed';
+}
+
+/** The channel an event argument of the script names. */
+function channelOf(arg: string): string {
+  const fields: unknown = JSON.parse(arg);
+  if (!Array.isArray(fields)) return '';
+  return String(fields[fields.indexOf('channel') + 1] ?? '');
+}
+
 export function createFakeRedis() {
   const store = new Map<string, string>();
   const sets = new Map<string, Set<string>>();
   /** Seconds each key was written with, so a test can see what would expire. */
   const ttls = new Map<string, number | undefined>();
+  /** Each stream's entries in order: the id, then the field list. */
+  const streams = new Map<string, Array<[string, string[]]>>();
+  let lastEntry = 0;
   /** Keys a test made Redis fail to write. */
   const unwritable = new Set<string>();
   let beforeCallStateWrite: (() => Promise<void>) | undefined;
+  let failCallStateWrite: Error | undefined;
+  let afterCallStateWrite: (() => Promise<void>) | undefined;
+  /** Every run of `WRITE_CALL_STATE_SCRIPT`, in order, and what it answered. */
+  const callStateWrites: CallStateWriteRun[] = [];
+
+  /**
+   * `XADD key [MINID|MAXLEN [~|=] threshold] * field value ...`. Ids count
+   * up from 1; the trim is read and left alone, since a test never lives
+   * long enough for the retention to matter.
+   */
+  const xadd = (key: string, args: string[]): string => {
+    let at = 0;
+    if (args[at] === 'MINID' || args[at] === 'MAXLEN') {
+      at += args[at + 1] === '~' || args[at + 1] === '=' ? 3 : 2;
+    }
+    if (args[at] !== '*') {
+      throw new Error('The fake Redis only appends with a generated id');
+    }
+    const fields = args.slice(at + 1);
+    if (fields.length === 0 || fields.length % 2 !== 0) {
+      throw new Error('ERR wrong number of arguments for XADD');
+    }
+    lastEntry += 1;
+    const id = `${lastEntry}-0`;
+    const entries = streams.get(key) ?? [];
+    streams.set(key, [...entries, [id, fields]]);
+    return id;
+  };
 
   /** `WRITE_CALL_STATE_SCRIPT`, as Redis runs it: all at once. */
   const writeCallState = (keys: string[], args: string[]): number => {
-    const [stateKey = '', liveKey = ''] = keys;
-    const [version, payload, seconds, conversationUuid = ''] = args;
-    const stored = store.get(stateKey);
-    if (stored === undefined) return -1;
-    if ((JSON.parse(stored).version ?? 0) !== Number(version)) return 0;
-    if (payload === '') {
+    const [stateKey = '', liveKey = '', streamKey = ''] = keys;
+    const [action, version, payload = '', seconds, conversationUuid = ''] =
+      args;
+    if (unwritable.has(stateKey)) {
+      throw new Error(`The fake Redis was told not to write ${stateKey}`);
+    }
+    if (action !== 'create') {
+      const stored = store.get(stateKey);
+      if (stored === undefined) return -1;
+      if ((JSON.parse(stored).version ?? 0) !== Number(version)) return 0;
+    }
+    const entries = args.slice(5).map((arg) => {
+      const entry: unknown = JSON.parse(arg);
+      if (
+        !Array.isArray(entry) ||
+        !entry.every((item) => typeof item === 'string')
+      ) {
+        throw new Error('ERR an event is not a list of strings');
+      }
+      return entry;
+    });
+    for (const entry of entries) xadd(streamKey, entry);
+    if (action === 'forget') {
       store.delete(stateKey);
       sets.get(liveKey)?.delete(conversationUuid);
-    } else if (payload !== undefined) {
+    } else if (action === 'create' || action === 'write') {
       store.set(stateKey, payload);
       ttls.set(stateKey, Number(seconds));
+      if (action === 'create') {
+        const live = sets.get(liveKey) ?? new Set<string>();
+        live.add(conversationUuid);
+        sets.set(liveKey, live);
+      }
     }
     return 1;
   };
@@ -57,16 +127,55 @@ export function createFakeRedis() {
         if (script !== WRITE_CALL_STATE_SCRIPT) {
           throw new Error('The fake Redis does not know this script');
         }
-        // Another write landing between the read and this one, as a test
-        // arranged; it runs once.
-        const interloper = beforeCallStateWrite;
-        beforeCallStateWrite = undefined;
-        await interloper?.();
         const values = rest.map(String);
-        return writeCallState(
-          values.slice(0, numberOfKeys),
-          values.slice(numberOfKeys),
-        );
+        const keys = values.slice(0, numberOfKeys);
+        const args = values.slice(numberOfKeys);
+        // Another write landing between the read and this one, as a test
+        // arranged; it runs once. A new call has no read to come between.
+        if (args[0] !== 'create') {
+          const interloper = beforeCallStateWrite;
+          beforeCallStateWrite = undefined;
+          await interloper?.();
+        }
+        const run: CallStateWriteRun = {
+          action: args[0] ?? '',
+          channels: args.slice(5).map(channelOf),
+          answer: 'failed',
+        };
+        callStateWrites.push(run);
+        const failure = failCallStateWrite;
+        failCallStateWrite = undefined;
+        if (failure) {
+          throw failure;
+        }
+        run.answer = writeCallState(keys, args);
+        if (run.answer === 1) {
+          await afterCallStateWrite?.();
+        }
+        return run.answer;
+      },
+    ),
+    xadd: vi.fn(async (key: string, ...args: Array<string | number>) =>
+      xadd(key, args.map(String)),
+    ),
+    /** `XREAD COUNT n BLOCK ms STREAMS key id`; it never waits. */
+    xread: vi.fn(
+      async (
+        _countToken: 'COUNT',
+        count: number,
+        _blockToken: 'BLOCK',
+        _milliseconds: number,
+        _streamsToken: 'STREAMS',
+        key: string,
+        afterId: string,
+      ) => {
+        const after = Number(afterId.split('-')[0]);
+        const entries = (streams.get(key) ?? [])
+          .filter(([id]) => Number(id.split('-')[0]) > after)
+          .slice(0, count);
+        return entries.length > 0
+          ? ([[key, entries]] as [string, [string, string[]][]][])
+          : null;
       },
     ),
     sadd: vi.fn(async (key: string, ...members: string[]) => {
@@ -138,6 +247,10 @@ export function createFakeRedis() {
     store,
     sets,
     ttls,
+    /** The entries of the call event stream, in order. */
+    callEvents: () => streams.get(CALL_EVENT_STREAM.KEY) ?? [],
+    /** Every write of a call's state sent, in order. */
+    callStateWrites: (): readonly CallStateWriteRun[] => callStateWrites,
     /** Make every write of this key fail, as when Redis goes away. */
     failWritesTo(key: string) {
       unwritable.add(key);
@@ -148,6 +261,17 @@ export function createFakeRedis() {
      */
     beforeNextCallStateWrite(hook: () => Promise<void>) {
       beforeCallStateWrite = hook;
+    },
+    /**
+     * Make the next write of a call's state fail with `error` before it
+     * writes or appends anything, as when the connection drops.
+     */
+    failNextCallStateWrite(error: Error) {
+      failCallStateWrite = error;
+    },
+    /** Run `listener` after every write of a call's state that took. */
+    afterEveryCallStateWrite(listener: () => Promise<void>) {
+      afterCallStateWrite = listener;
     },
   };
 }
@@ -307,8 +431,18 @@ export function createFakeTwilioClient() {
 }
 
 export function createFakeTelephony() {
-  const { redis, store, sets, ttls, failWritesTo, beforeNextCallStateWrite } =
-    createFakeRedis();
+  const {
+    redis,
+    store,
+    sets,
+    ttls,
+    callEvents,
+    callStateWrites,
+    failWritesTo,
+    beforeNextCallStateWrite,
+    failNextCallStateWrite,
+    afterEveryCallStateWrite,
+  } = createFakeRedis();
   const twilio = createFakeTwilioClient();
   const config = testControllerConfig.twilio;
   if (!config) {
@@ -326,11 +460,16 @@ export function createFakeTelephony() {
   return {
     telephony,
     twilio,
+    redis,
     store,
     sets,
     ttls,
+    callEvents,
+    callStateWrites,
     failWritesTo,
     telephonyLog,
     beforeNextCallStateWrite,
+    failNextCallStateWrite,
+    afterEveryCallStateWrite,
   };
 }

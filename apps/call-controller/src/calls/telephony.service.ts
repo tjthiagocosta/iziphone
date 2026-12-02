@@ -1,6 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { callLine, normalizePhoneNumber } from '@repo/dto';
-import { OUTBOUND_GRANT, TELEPHONY } from '@repo/events';
+import {
+  CALL_EVENT_STREAM,
+  type EncodedCallEvent,
+  OUTBOUND_GRANT,
+  type StreamedCallEvent,
+  TELEPHONY,
+} from '@repo/events';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
 import twilio from 'twilio';
@@ -14,6 +20,7 @@ import {
   type VoicemailReason,
 } from '../routing/index.js';
 import { remoteLegOf } from './call-control.js';
+import { type CallEvent, encodeForWrite } from './call-events.js';
 import {
   type CallParticipant,
   type CallState,
@@ -100,27 +107,61 @@ export const CALL_STATE_WRITE_ATTEMPTS = 10;
 const CALL_STATE_RETRY_PAUSE_MS = 5;
 
 /**
- * Writes a call's state only if it is still at the version the change was
- * decided on, or forgets the call. Answers 1 when it wrote, 0 when another
- * write got there first, and -1 when the call is gone. A state stored before
- * versions existed counts as version 0.
+ * Writes a call's state and appends the events that report the change, in
+ * one step, so that neither lands without the other. Except for `create`, it
+ * writes only if the state is still at the version the change was decided
+ * on: it answers 1 when it wrote, 0 when another write got there first, and
+ * -1 when the call is gone, and appends nothing unless it answers 1. A state
+ * stored before versions existed counts as version 0.
  *
- * KEYS: the call's state, the set of live calls.
- * ARGV: the version read, the new state (empty to forget the call), its
- * expiry in seconds, the conversation id.
+ * KEYS: the call's state, the set of live calls, the call event stream.
+ * ARGV: what to do (`create` a new call's state, `write` the next version,
+ * `keep` the state as it is and only append, `forget` the call), the version
+ * read, the new state (empty unless creating or writing), its expiry in
+ * seconds, the conversation id, then one argument per event: the JSON array
+ * of what `XADD` takes after the stream's key, every item a string, as
+ * `encodeCallEvent` in @repo/events lays it out.
+ *
+ * A script is not a transaction: a command that fails leaves what the ones
+ * before it wrote. So everything that can fail comes first. The arguments
+ * are decoded before any write. The appends come next: one refused (the
+ * stream's key holding something else, Redis out of memory) fails the script
+ * with nothing written, and Redis refuses a script for lack of memory only at
+ * its first write. Setting or deleting the state cannot fail after that. The
+ * live set goes last: if its key held something else, the state and the
+ * events would stand without it, which the live set's repair at startup
+ * (`restoreLiveCalls`) and the claim renewal already put right.
  */
 export const WRITE_CALL_STATE_SCRIPT = `
-local stored = redis.call('GET', KEYS[1])
-if not stored then return -1 end
-if (cjson.decode(stored).version or 0) ~= tonumber(ARGV[1]) then return 0 end
-if ARGV[2] == '' then
+local action = ARGV[1]
+if action ~= 'create' then
+  local stored = redis.call('GET', KEYS[1])
+  if not stored then return -1 end
+  if (cjson.decode(stored).version or 0) ~= tonumber(ARGV[2]) then return 0 end
+end
+local entries = {}
+for i = 6, #ARGV do
+  entries[#entries + 1] = cjson.decode(ARGV[i])
+end
+for _, entry in ipairs(entries) do
+  redis.call('XADD', KEYS[3], unpack(entry))
+end
+if action == 'forget' then
   redis.call('DEL', KEYS[1])
-  redis.call('SREM', KEYS[2], ARGV[4])
-else
-  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  redis.call('SREM', KEYS[2], ARGV[5])
+elseif action == 'create' or action == 'write' then
+  redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[4])
+  if action == 'create' then
+    redis.call('SADD', KEYS[2], ARGV[5])
+  end
 end
 return 1
 `;
+
+/** What one run of `WRITE_CALL_STATE_SCRIPT` does with the call's state. */
+type CallStateWrite =
+  | { action: 'create' | 'write'; state: CallState }
+  | { action: 'keep' | 'forget'; state?: undefined };
 
 /**
  * Gives the reconcile lock up only when it is still the given holder's: one
@@ -158,6 +199,13 @@ export interface CallStateChange<R> {
   result: R;
   /** Forget the call instead of saving the draft. */
   remove?: boolean;
+  /**
+   * The events that report the change, in order. They are appended by the
+   * write that makes it, and only if it is made; a decision that leaves the
+   * state as it was still has them appended, from the state it was decided
+   * on, if that is still the call's state.
+   */
+  events?: CallEvent[];
 }
 
 export interface CallStateUpdate<R> {
@@ -166,6 +214,8 @@ export interface CallStateUpdate<R> {
   before: CallState;
   /** The state stored now: `before` when nothing changed, null once removed. */
   after: CallState | null;
+  /** The events the write appended, stamped and in order, as appended. */
+  appended: StreamedCallEvent[];
 }
 
 export interface TelephonyDependencies {
@@ -291,30 +341,37 @@ export class TelephonyService {
     return { ...state, version: state.version ?? 0 };
   }
 
-  /** Store the first state of a new call. Resolves to it, at version 1. */
-  async createCallState(state: Omit<CallState, 'version'>): Promise<CallState> {
+  /**
+   * Store the first state of a new call, and append the events that report
+   * it in the same write. Resolves to it, at version 1. Throws before
+   * anything is written when an event does not match its schema.
+   */
+  async createCallState(
+    state: Omit<CallState, 'version'>,
+    events: CallEvent[] = [],
+  ): Promise<CallState> {
     const created: CallState = { ...state, version: 1 };
-    await this.deps.redis.set(
-      `${TELEPHONY.CALL_KEY_PREFIX}${created.conversationUuid}`,
-      JSON.stringify(created),
-      'EX',
-      STATE_TTL_SECONDS,
-    );
-    await this.deps.redis.sadd(
-      TELEPHONY.LIVE_CALLS_KEY,
+    await this.writeCallState(
       created.conversationUuid,
+      0,
+      { action: 'create', state: created },
+      events.map(encodeForWrite),
     );
     return created;
   }
 
   /**
    * Change a call's state from what it is now. `decide` gets a copy of the
-   * current state to change in place and says what it decided; the draft is
-   * written only if it differs, and only if no other write landed since it
-   * was read. When one did, the state is read again and `decide` runs again
-   * on it, so it must do nothing but decide: effects belong after this
-   * resolves, on its result. Resolves to null when there is no such call.
-   * Throws `CallStateConflictError` once the attempts run out.
+   * current state to change in place and says what it decided, and which
+   * events report it; the draft is written only if it differs, and only if
+   * no other write landed since it was read, and the events are appended by
+   * that same write. When another write landed first, nothing is written or
+   * appended, the state is read again and `decide` runs again on it, so it
+   * must do nothing but decide: effects belong after this resolves, on its
+   * result. Resolves to null, appending nothing, when there is no such call.
+   * Throws `CallStateConflictError` once the attempts run out, and a
+   * `ZodError`, before anything is written, when an event does not match its
+   * schema.
    */
   async updateCallState<R>(
     conversationUuid: string,
@@ -327,30 +384,37 @@ export class TelephonyService {
       }
 
       const draft = structuredClone(before);
-      const { result, remove = false } = decide(draft);
+      const { result, remove = false, events = [] } = decide(draft);
       const unchanged =
         !remove &&
         JSON.stringify({ ...draft, version: before.version }) ===
           JSON.stringify(before);
-      if (unchanged) {
-        return { result, before, after: before };
+      if (unchanged && events.length === 0) {
+        return { result, before, after: before, appended: [] };
       }
 
+      // Stamped and checked on every attempt: an attempt that lost appended
+      // nothing, and the one that is made now is stamped now.
+      const entries = events.map(encodeForWrite);
       const after: CallState | null = remove
         ? null
-        : { ...draft, version: before.version + 1 };
-      const written = await this.deps.redis.eval(
-        WRITE_CALL_STATE_SCRIPT,
-        2,
-        `${TELEPHONY.CALL_KEY_PREFIX}${conversationUuid}`,
-        TELEPHONY.LIVE_CALLS_KEY,
-        before.version,
-        after ? JSON.stringify(after) : '',
-        STATE_TTL_SECONDS,
+        : unchanged
+          ? before
+          : { ...draft, version: before.version + 1 };
+      const write: CallStateWrite =
+        after === null
+          ? { action: 'forget' }
+          : after === before
+            ? { action: 'keep' }
+            : { action: 'write', state: after };
+      const written = await this.writeCallState(
         conversationUuid,
+        before.version,
+        write,
+        entries,
       );
       if (written === 1) {
-        return { result, before, after };
+        return { result, before, after, appended: entries };
       }
       if (written === -1) {
         return null;
@@ -363,6 +427,29 @@ export class TelephonyService {
     }
 
     throw new CallStateConflictError(conversationUuid);
+  }
+
+  /** One run of `WRITE_CALL_STATE_SCRIPT`; resolves to its answer. */
+  private async writeCallState(
+    conversationUuid: string,
+    versionRead: number,
+    write: CallStateWrite,
+    entries: EncodedCallEvent[],
+  ): Promise<unknown> {
+    return this.deps.redis.eval(
+      WRITE_CALL_STATE_SCRIPT,
+      3,
+      `${TELEPHONY.CALL_KEY_PREFIX}${conversationUuid}`,
+      TELEPHONY.LIVE_CALLS_KEY,
+      CALL_EVENT_STREAM.KEY,
+      write.action,
+      versionRead,
+      write.state ? JSON.stringify(write.state) : '',
+      STATE_TTL_SECONDS,
+      conversationUuid,
+      // As strings: a number Lua hands to Redis may be sent in exponent form.
+      ...entries.map(({ xaddArgs }) => JSON.stringify(xaddArgs.map(String))),
+    );
   }
 
   /** Every call that has a state, for the claim renewal. */

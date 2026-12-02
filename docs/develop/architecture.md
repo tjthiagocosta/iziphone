@@ -91,11 +91,21 @@ starts after that transaction commits. An entry that cannot be read, or whose
 writes fail five times for a reason of their own, is passed over and logged at
 error with its id; a database that fails (unreachable, a lost connection, a
 deadlock, a timeout, a failover) holds the stream instead, however long it
-lasts. `call:ended` is also
-published on pub/sub, for the controller's broadcast to the browsers; the
-command and the notification below are pub/sub only. The stream logic is
-`packages/events/src/stream.ts` and `apps/api/src/calls/call-event-consumer.ts`.
-See [0025](../decisions/0025-call-events-are-a-stream-the-api-reads-from-where-it-left-off.md).
+lasts. An event that reports a change to a call is appended by the write of
+that change: one script (`WRITE_CALL_STATE_SCRIPT` in
+`apps/call-controller/src/calls/telephony.service.ts`) checks the call's state
+is still the one the change was decided on, appends the events and writes or
+removes the state, so both happen or neither does, and a change decided again
+after losing that check appends only once. Only a leg's progress, a
+recording and a transcript, which change no state, are appended on their own.
+`call:ended` is also published on pub/sub after its write, for the
+controller's broadcast to the browsers; that notice is best effort, logged at
+warn when it fails. The command and the notification below are pub/sub only.
+The stream logic is `packages/events/src/stream.ts` (the entry's layout, which
+the script receives rather than repeats) and
+`apps/api/src/calls/call-event-consumer.ts`. See
+[0025](../decisions/0025-call-events-are-a-stream-the-api-reads-from-where-it-left-off.md)
+and [0029](../decisions/0029-a-calls-state-and-the-events-that-report-it-are-one-write.md).
 Channel names live in `packages/events`:
 
 | Channel | Sent by | Meaning |

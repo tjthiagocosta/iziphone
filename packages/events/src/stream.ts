@@ -59,29 +59,61 @@ function isEventChannel(channel: string): channel is EventChannel {
 }
 
 /**
+ * A call event checked against its channel's schema, and laid out as the one
+ * entry of the stream that carries it.
+ */
+export type EncodedCallEvent = StreamedCallEvent & {
+  /**
+   * What `XADD` takes after the stream's key (`CALL_EVENT_STREAM.KEY`): the
+   * trim of what is older than the retention, the id, and the entry's two
+   * fields. Whoever appends the entry, here or in a script of its own, sends
+   * exactly these, so the layout is defined once, beside its reader.
+   */
+  xaddArgs: Array<string | number>;
+};
+
+/**
+ * Validate one call event and lay it out as its entry of the stream. Throws a
+ * `ZodError` when the payload does not match the channel's schema: that is a
+ * programming error in the controller, and an entry nobody can apply helps
+ * nobody, so it is caught before anything is sent.
+ */
+export function encodeCallEvent<C extends EventChannel>(
+  channel: C,
+  payload: ChannelInput<C>,
+): EncodedCallEvent {
+  const event = EVENT_SCHEMAS[channel].parse(payload);
+  const oldestKept = Date.now() - CALL_EVENT_STREAM.RETENTION_MS;
+  return {
+    channel,
+    event,
+    xaddArgs: [
+      'MINID',
+      '~',
+      oldestKept,
+      '*',
+      'channel',
+      channel,
+      'payload',
+      JSON.stringify(event),
+    ],
+  } as EncodedCallEvent;
+}
+
+/**
  * Validate one call event and append it to the stream, trimming what is older
  * than the retention as it goes. Throws a `ZodError` before anything is sent
- * when the payload does not match the channel's schema: that is a programming
- * error in the controller, and an entry nobody can apply helps nobody.
+ * when the payload does not match the channel's schema. For an event that
+ * reports no change of its own; one that reports a change to a call is
+ * appended by the write of that change.
  */
 export async function appendEvent<C extends EventChannel>(
   connection: AppendConnection,
   channel: C,
   payload: ChannelInput<C>,
 ): Promise<void> {
-  const event = EVENT_SCHEMAS[channel].parse(payload);
-  const oldestKept = Date.now() - CALL_EVENT_STREAM.RETENTION_MS;
-  await connection.xadd(
-    CALL_EVENT_STREAM.KEY,
-    'MINID',
-    '~',
-    oldestKept,
-    '*',
-    'channel',
-    channel,
-    'payload',
-    JSON.stringify(event),
-  );
+  const { xaddArgs } = encodeCallEvent(channel, payload);
+  await connection.xadd(CALL_EVENT_STREAM.KEY, ...xaddArgs);
 }
 
 /** Reads the pairs of an entry's field list into the two fields it carries. */

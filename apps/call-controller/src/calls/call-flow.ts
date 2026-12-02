@@ -7,7 +7,12 @@ import type {
   TransferFailureReason,
   UnavailableReason,
 } from '@repo/dto';
-import { type CallMissedReason, OUTBOUND_GRANT } from '@repo/events';
+import {
+  type CallEndedEvent,
+  type CallMissedReason,
+  CHANNELS,
+  OUTBOUND_GRANT,
+} from '@repo/events';
 import type { FastifyBaseLogger } from 'fastify';
 import {
   type InboundCallPlan,
@@ -31,7 +36,7 @@ import {
   transferOfferOf,
   transferRefusalOf,
 } from './call-control.js';
-import type { CallEventPublisher } from './call-events.js';
+import type { CallEvent, CallEventPublisher } from './call-events.js';
 import {
   type CallParticipant,
   type CallState,
@@ -66,9 +71,10 @@ import type {
 /*
  * The life of a call, from Twilio's first webhook to the `call:ended` event.
  * Twilio drives it: every method here answers one webhook, decides from the
- * call state what happens next, writes the state back, and only then acts on
- * what it decided. The agent on the call drives the rest: holding the other
- * party and handing the call to a teammate.
+ * call state what happens next and which events report it, writes the state
+ * back with those events in one write, and only then acts on what it decided.
+ * The agent on the call drives the rest: holding the other party and handing
+ * the call to a teammate.
  *
  * A webhook, a softphone request and a socket message can all act on one
  * call at once. Every change is therefore written from the version of the
@@ -279,7 +285,7 @@ export class CallFlow {
    */
   async startOutboundCall(request: OutboundCallRequest): Promise<string> {
     const { callSid, from } = request;
-    const { telephony, events, realtime } = this.deps;
+    const { telephony, realtime } = this.deps;
 
     const admission = admitOutboundCall(
       request.grant ? await telephony.takeOutboundGrant(request.grant) : null,
@@ -315,25 +321,41 @@ export class CallFlow {
     // without a state nothing would renew the claim or let it go.
     await realtime.occupy(callSid, [agentUserId]);
     const state = await telephony
-      .createCallState({
-        conversationUuid: callSid,
-        conversationName: conversationNameFor(callSid),
-        direction: 'outbound',
-        routingType: 'OUTBOUND',
-        from: grant.fromNumber,
-        to: grant.to,
-        departmentId: grant.departmentId,
-        departmentName: grant.departmentName,
-        targetUserId: agentUserId,
-        activeAgentUserId: agentUserId,
-        agentLegUuid: callSid,
-        agentLegs: { [callSid]: agentUserId },
-        pendingAgentLegUuids: [],
-        answered: false,
-        voicemail: false,
-        ending: false,
-        createdAt: new Date().toISOString(),
-      })
+      .createCallState(
+        {
+          conversationUuid: callSid,
+          conversationName: conversationNameFor(callSid),
+          direction: 'outbound',
+          routingType: 'OUTBOUND',
+          from: grant.fromNumber,
+          to: grant.to,
+          departmentId: grant.departmentId,
+          departmentName: grant.departmentName,
+          targetUserId: agentUserId,
+          activeAgentUserId: agentUserId,
+          agentLegUuid: callSid,
+          agentLegs: { [callSid]: agentUserId },
+          pendingAgentLegUuids: [],
+          answered: false,
+          voicemail: false,
+          ending: false,
+          createdAt: new Date().toISOString(),
+        },
+        [
+          {
+            channel: CHANNELS.CALL_INCOMING,
+            event: {
+              conversationUuid: callSid,
+              from: grant.fromNumber,
+              to: grant.to,
+              direction: 'outbound',
+              agentLegUuid: callSid,
+              departmentId: grant.departmentId,
+              userId: agentUserId,
+            },
+          },
+        ],
+      )
       .catch(async (error: unknown) => {
         await this.letGo(callSid, [agentUserId]);
         throw error;
@@ -343,15 +365,6 @@ export class CallFlow {
       ...agent,
     });
     await realtime.trackCallParticipants(callSid, [agentUserId]);
-    await events.callIncoming({
-      conversationUuid: callSid,
-      from: grant.fromNumber,
-      to: grant.to,
-      direction: 'outbound',
-      agentLegUuid: callSid,
-      departmentId: grant.departmentId,
-      userId: agentUserId,
-    });
 
     // The agent's leg must get its TwiML now; the outside number is dialed
     // while the agent waits in the conference.
@@ -380,7 +393,7 @@ export class CallFlow {
   /** Someone called one of our numbers. Resolves to TwiML for the caller's leg. */
   async acceptInboundCall(request: InboundCallRequest): Promise<string> {
     const { callSid, from, to } = request;
-    const { telephony, events, routing } = this.deps;
+    const { telephony, routing } = this.deps;
 
     const caller: CallParticipant = {
       participantType: 'caller',
@@ -404,20 +417,24 @@ export class CallFlow {
 
     const routed = await routing.lookupByPhone(to);
     if (!routed) {
-      const state = await telephony.createCallState({
-        ...base,
-        voicemail: true,
-      });
+      const state = await telephony.createCallState(
+        { ...base, voicemail: true },
+        [
+          {
+            channel: CHANNELS.CALL_INCOMING,
+            event: {
+              conversationUuid: callSid,
+              from,
+              to,
+              direction: 'inbound',
+              callerLegUuid: callSid,
+            },
+          },
+        ],
+      );
       await telephony.setLegMetadata(callSid, {
         conversationUuid: callSid,
         ...caller,
-      });
-      await events.callIncoming({
-        conversationUuid: callSid,
-        from,
-        to,
-        direction: 'inbound',
-        callerLegUuid: callSid,
       });
       this.deps.log.warn(
         { conversationUuid: callSid, phoneNumberLast4: maskPhoneNumber(to) },
@@ -443,31 +460,38 @@ export class CallFlow {
       );
     }
 
-    const state = await telephony.createCallState({
-      ...base,
-      routingType: routed.type,
-      departmentId: routed.departmentId,
-      departmentName: routed.departmentName,
-      targetUserId: routed.userId,
-      targetUserName: routed.userName,
-      routingQueue: plan.action === 'ring' ? plan.userIds : undefined,
-      currentQueueIndex: 0,
-      ringStrategy: plan.action === 'ring' ? plan.strategy : undefined,
-      ringDuration: routed.settings?.ringDuration,
-      voicemailGreetingUrl,
-    });
+    const state = await telephony.createCallState(
+      {
+        ...base,
+        routingType: routed.type,
+        departmentId: routed.departmentId,
+        departmentName: routed.departmentName,
+        targetUserId: routed.userId,
+        targetUserName: routed.userName,
+        routingQueue: plan.action === 'ring' ? plan.userIds : undefined,
+        currentQueueIndex: 0,
+        ringStrategy: plan.action === 'ring' ? plan.strategy : undefined,
+        ringDuration: routed.settings?.ringDuration,
+        voicemailGreetingUrl,
+      },
+      [
+        {
+          channel: CHANNELS.CALL_INCOMING,
+          event: {
+            conversationUuid: callSid,
+            from,
+            to,
+            direction: 'inbound',
+            callerLegUuid: callSid,
+            departmentId: routed.departmentId,
+            userId: routed.userId,
+          },
+        },
+      ],
+    );
     await telephony.setLegMetadata(callSid, {
       conversationUuid: callSid,
       ...caller,
-    });
-    await events.callIncoming({
-      conversationUuid: callSid,
-      from,
-      to,
-      direction: 'inbound',
-      callerLegUuid: callSid,
-      departmentId: routed.departmentId,
-      userId: routed.userId,
     });
 
     switch (plan.action) {
@@ -561,12 +585,6 @@ export class CallFlow {
         conversationUuid,
         ...participant,
       });
-      await this.publishParticipantStatus(
-        state,
-        legUuid,
-        participant,
-        'answered',
-      );
       await this.onParticipantJoined(conversationUuid, participant, legUuid);
       return;
     }
@@ -618,14 +636,17 @@ export class CallFlow {
       return;
     }
 
+    // A leg's progress changes nothing of the call, so it has no write to
+    // ride on and is appended by itself.
     if (!isTerminalStatus(status)) {
-      await this.publishParticipantStatus(
-        state,
+      const { event } = participantStatusEvent(
+        conversationUuid,
         legUuid,
         participant,
         status,
         notice.duration,
       );
+      await this.deps.events.callParticipantStatus(event);
       return;
     }
 
@@ -682,7 +703,8 @@ export class CallFlow {
    * that fails does not keep the others from being reconciled. Once `signal`
    * is aborted no further call is started, and this resolves when the calls
    * already under way are done, so that a controller that is stopping lets
-   * them finish instead of cutting one off between its write and its events.
+   * them finish instead of cutting one off between its write and what acts
+   * on it.
    */
   async reconcileWithTwilio(signal?: AbortSignal): Promise<void> {
     const { telephony, log } = this.deps;
@@ -1210,24 +1232,21 @@ export class CallFlow {
     held: boolean,
     userId?: string,
   ): Promise<void> {
-    const update = await this.changeCall(conversationUuid, (draft) => {
+    await this.changeCall(conversationUuid, (draft) => {
       if (draft.ending || Boolean(draft.held) === held) {
-        return { result: false };
+        return { result: undefined };
       }
       draft.held = held;
-      return { result: true };
+      const event = { conversationUuid, userId, legUuid: remoteLegOf(draft) };
+      return {
+        result: undefined,
+        events: [
+          held
+            ? { channel: CHANNELS.CALL_HELD, event }
+            : { channel: CHANNELS.CALL_RESUMED, event },
+        ],
+      };
     });
-    if (!update?.result || !update.after) {
-      return;
-    }
-
-    const event = {
-      conversationUuid,
-      userId,
-      legUuid: remoteLegOf(update.after),
-    };
-    const { events } = this.deps;
-    await (held ? events.callHeld(event) : events.callResumed(event));
   }
 
   /**
@@ -1342,15 +1361,16 @@ export class CallFlow {
   }
 
   /**
-   * The teammate answered. The other party comes off hold to talk to them,
-   * and only then is the agent who handed the call over released: told first,
-   * because their softphone sees a released leg as any other hangup.
+   * The teammate answered, and the write that made them the agent reported
+   * the transfer. The other party comes off hold to talk to them, and only
+   * then is the agent who handed the call over released: told first, because
+   * their softphone sees a released leg as any other hangup.
    */
   private async completeTransfer(
     conversationUuid: string,
     transfer: TransferHandover,
   ): Promise<void> {
-    const { telephony, events } = this.deps;
+    const { telephony } = this.deps;
 
     await this.resumeAfterTransfer(conversationUuid);
     await this.tellTransferOutcome([transfer.initiatedBy], {
@@ -1362,13 +1382,6 @@ export class CallFlow {
     await Promise.all(
       transfer.releasedLegUuids.map((legUuid) => telephony.safeHangup(legUuid)),
     );
-
-    await events.callTransferred({
-      conversationUuid,
-      fromUserId: transfer.fromUserId,
-      toUserId: transfer.toUserId,
-      agentLegUuid: transfer.answeredLegUuid,
-    });
   }
 
   /**
@@ -1376,7 +1389,9 @@ export class CallFlow {
    * the call. Twilio reports a leg's end more than once (conference leave,
    * call status, and a reconciliation that finds it over), and two reports
    * can each read the leg as still there. Only the one whose write took the
-   * leg out of the call tells the API, so the timeline has it once.
+   * leg out of the call tells the API, in that write, so the timeline has it
+   * once, and a write that fails tells it nothing and leaves the leg for the
+   * next report.
    */
   private async onLegEnded(
     conversationUuid: string,
@@ -1393,21 +1408,34 @@ export class CallFlow {
     const endedAt = reportedEnd ?? new Date();
     await telephony.deleteLegMetadata([legUuid]);
 
-    const update = await this.changeCall(conversationUuid, (draft) =>
-      decideLegEnded(draft, participant, legUuid, status),
-    );
+    const update = await this.changeCall(conversationUuid, (draft) => {
+      const change = decideLegEnded(draft, participant, legUuid, status);
+      const plan = change.result;
+      if (plan.kind === 'ignored') {
+        return change;
+      }
+
+      const events: CallEvent[] = [
+        participantStatusEvent(
+          conversationUuid,
+          legUuid,
+          participant,
+          status,
+          duration,
+        ),
+      ];
+      if (plan.kind === 'ended') {
+        events.push(endedEvent(plan.final, status, endedAt, duration));
+        if (plan.callerGaveUp) {
+          events.push(missedEvent(plan.final, 'caller-hung-up'));
+        }
+      }
+      return { ...change, events };
+    });
     const plan = update?.result;
     if (!update || !plan || plan.kind === 'ignored') {
       return;
     }
-
-    await this.publishParticipantStatus(
-      update.before,
-      legUuid,
-      participant,
-      status,
-      duration,
-    );
 
     switch (plan.kind) {
       case 'forgotten':
@@ -1416,16 +1444,7 @@ export class CallFlow {
         await Promise.all(
           plan.hangUpLegUuids.map((other) => telephony.safeHangup(other)),
         );
-        // The state is already gone, so nothing would retry either report:
-        // one that fails must not cost the other. The API takes them in
-        // either order.
-        try {
-          await this.reportEnded(plan.final, status, endedAt, duration);
-        } finally {
-          if (plan.callerGaveUp) {
-            await this.reportMissed(plan.final, 'caller-hung-up');
-          }
-        }
+        await telephony.deleteLegMetadata(legUuidsOf(plan.final));
         return;
       case 'ring-next':
         if (await this.ringNextInOrder(conversationUuid)) {
@@ -1604,11 +1623,8 @@ export class CallFlow {
         return { result: false };
       }
       draft.voicemail = true;
-      return { result: true };
+      return { result: true, events: [missedEvent(draft, 'voicemail')] };
     });
-    if (update?.result) {
-      await this.reportMissed(state, 'voicemail');
-    }
 
     return this.deps.telephony.buildVoicemailTwiml(
       update?.after ?? state,
@@ -1626,7 +1642,7 @@ export class CallFlow {
     conversationUuid: string,
     reason: VoicemailReason,
   ): Promise<void> {
-    const { telephony, events } = this.deps;
+    const { telephony } = this.deps;
 
     const update = await this.changeCall(conversationUuid, (draft) => {
       const stillRinging =
@@ -1640,44 +1656,42 @@ export class CallFlow {
         return { result: null };
       }
 
-      const moved = {
-        hangUpLegUuids: [
-          ...Object.keys(draft.agentLegs),
-          ...(draft.externalLegUuid ? [draft.externalLegUuid] : []),
-        ],
-        wasHeld: Boolean(draft.held),
-      };
+      const events: CallEvent[] = [];
+      // A call an agent talked on was not missed, even when the transfer
+      // that followed fell through and voicemail is where the caller ends up.
+      if (!draft.answered) {
+        events.push(missedEvent(draft, 'voicemail'));
+      }
+      // Leaving the conference for voicemail is what ends a hold, so there
+      // is no participant to resume; the timeline still hears of it.
+      if (draft.held) {
+        events.push({
+          channel: CHANNELS.CALL_RESUMED,
+          event: { conversationUuid, legUuid: draft.callerLegUuid },
+        });
+      }
+
+      const hangUpLegUuids = [
+        ...Object.keys(draft.agentLegs),
+        ...(draft.externalLegUuid ? [draft.externalLegUuid] : []),
+      ];
       draft.voicemail = true;
       draft.pendingAgentLegUuids = [];
       draft.agentLegs = {};
       draft.agentLegUuid = undefined;
       draft.externalLegUuid = undefined;
-      // Leaving the conference for voicemail is what ends a hold, so there
-      // is no participant to resume; the timeline still hears of it below.
       draft.held = false;
-      return { result: moved };
+      return { result: hangUpLegUuids, events };
     });
-    const moved = update?.result;
+    const hangUpLegUuids = update?.result;
     const state = update?.after;
-    if (!moved || !state?.callerLegUuid) {
+    if (!hangUpLegUuids || !state?.callerLegUuid) {
       return;
     }
 
     await Promise.all(
-      moved.hangUpLegUuids.map((legUuid) => telephony.safeHangup(legUuid)),
+      hangUpLegUuids.map((legUuid) => telephony.safeHangup(legUuid)),
     );
-
-    // A call an agent talked on was not missed, even when the transfer that
-    // followed fell through and voicemail is where the caller ends up.
-    if (!state.answered) {
-      await this.reportMissed(state, 'voicemail');
-    }
-    if (moved.wasHeld) {
-      await events.callResumed({
-        conversationUuid,
-        legUuid: state.callerLegUuid,
-      });
-    }
 
     await telephony.redirectLegToVoicemail(state.callerLegUuid, state, reason);
   }
@@ -1691,54 +1705,15 @@ export class CallFlow {
     conversationUuid: string,
     status: CallEndStatus,
   ): Promise<void> {
-    const update = await this.changeCall(conversationUuid, () => ({
+    const endedAt = new Date();
+    const update = await this.changeCall(conversationUuid, (draft) => ({
       result: undefined,
       remove: true,
+      events: [endedEvent(draft, status, endedAt)],
     }));
     if (update) {
-      await this.reportEnded(update.before, status, new Date());
+      await this.deps.telephony.deleteLegMetadata(legUuidsOf(update.before));
     }
-  }
-
-  /** Nobody answered the call: tell the API, which lists it as missed. */
-  private async reportMissed(
-    state: CallState,
-    reason: CallMissedReason,
-  ): Promise<void> {
-    await this.deps.events.callMissed({
-      conversationUuid: state.conversationUuid,
-      from: state.from,
-      to: state.to,
-      departmentId: state.departmentId,
-      userId: state.targetUserId,
-      reason,
-    });
-  }
-
-  /**
-   * The call is over, as of `endedAt`, and its state is gone: tell the API
-   * how long it was talked on, and forget the legs. Twilio's `reported`
-   * figure counts only for a call answered under a controller that did not
-   * record when.
-   */
-  private async reportEnded(
-    state: CallState,
-    status: CallEndStatus,
-    endedAt: Date,
-    reported?: number,
-  ): Promise<void> {
-    const { telephony, events } = this.deps;
-
-    await events.callEnded({
-      conversationUuid: state.conversationUuid,
-      duration: talkTimeOf(state, endedAt) ?? reported ?? 0,
-      status,
-      callerLegUuid: state.callerLegUuid,
-      agentLegUuid: state.agentLegUuid,
-      externalLegUuid: state.externalLegUuid,
-    });
-
-    await telephony.deleteLegMetadata(legUuidsOf(state));
   }
 
   // Participants -------------------------------------------------------------
@@ -1748,26 +1723,40 @@ export class CallFlow {
     participant: CallParticipant,
     legUuid: string,
   ): Promise<void> {
-    const { telephony, events } = this.deps;
+    const { telephony } = this.deps;
     const joinedAt = new Date().toISOString();
+    // Every join is reported, a repeated one too, as it always was; it rides
+    // on the join's own write, which only checks the state when it changes
+    // nothing of it.
+    const answered = participantStatusEvent(
+      conversationUuid,
+      legUuid,
+      participant,
+      'answered',
+    );
 
     switch (participant.participantType) {
       case 'caller': {
         await this.changeCall(conversationUuid, (draft) => {
           draft.callerLegUuid = legUuid;
-          return { result: undefined };
+          return { result: undefined, events: [answered] };
         });
         return;
       }
 
       case 'agent': {
         const agentUserId = participant.participantId;
-        const update = await this.changeCall(conversationUuid, (draft) =>
-          decideAgentJoined(draft, agentUserId, legUuid, joinedAt),
-        );
+        const update = await this.changeCall(conversationUuid, (draft) => {
+          const change = decideAgentJoined(
+            draft,
+            agentUserId,
+            legUuid,
+            joinedAt,
+          );
+          return { ...change, events: [answered, ...(change.events ?? [])] };
+        });
         const joined = update?.result;
-        const state = update?.after;
-        if (!joined || !state) {
+        if (!joined) {
           return;
         }
 
@@ -1781,17 +1770,6 @@ export class CallFlow {
         }
 
         if (joined.firstAnswer) {
-          await events.callStarted({
-            conversationUuid,
-            from: state.from,
-            to: state.to,
-            userId: agentUserId,
-            departmentId: state.departmentId,
-            direction: state.direction,
-            agentLegUuid: legUuid,
-            externalLegUuid: state.externalLegUuid,
-          });
-
           // First to answer wins; stop ringing everyone else.
           await Promise.all(
             joined.losingLegUuids.map((other) => telephony.safeHangup(other)),
@@ -1806,57 +1784,15 @@ export class CallFlow {
 
       case 'external': {
         const update = await this.changeCall(conversationUuid, (draft) => {
-          const firstAnswer = !draft.answered;
-          if (firstAnswer) {
-            draft.answeredAt = joinedAt;
-          }
-          draft.answered = true;
-          draft.externalLegUuid = legUuid;
-          return { result: firstAnswer };
+          const change = decideExternalJoined(draft, legUuid, joinedAt);
+          return { ...change, events: [answered, ...(change.events ?? [])] };
         });
-        const state = update?.after;
-        if (!update?.result || !state) {
-          return;
-        }
-
-        // An inbound call has an outside leg only when routing forwarded it,
-        // and nobody in the system is on it: the number it was forwarded to
-        // answered, so the start names no agent.
-        if (state.direction === 'inbound') {
-          await events.callStarted({
-            conversationUuid,
-            from: state.from,
-            to: state.to,
-            departmentId: state.departmentId,
-            direction: 'inbound',
-            externalLegUuid: legUuid,
-          });
-          return;
-        }
-
-        // An outbound call's state names the agent who placed it from the
-        // moment it is created, and a transfer, which needs the call answered
-        // first, only ever names another; a start naming nobody would read as
-        // an answer by an outside number.
-        const agentUserId = state.activeAgentUserId ?? state.targetUserId;
-        if (!agentUserId) {
+        if (update?.result === 'unreported') {
           this.deps.log.warn(
             { conversationUuid },
             'An outbound call was answered with no agent on it; the start is not reported',
           );
-          return;
         }
-
-        await events.callStarted({
-          conversationUuid,
-          from: state.from,
-          to: state.to,
-          userId: agentUserId,
-          departmentId: state.departmentId,
-          direction: 'outbound',
-          agentLegUuid: state.agentLegUuid,
-          externalLegUuid: legUuid,
-        });
         return;
       }
     }
@@ -1883,35 +1819,13 @@ export class CallFlow {
     return participantOfLeg(state, legUuid);
   }
 
-  private async publishParticipantStatus(
-    state: CallState,
-    legUuid: string,
-    participant: CallParticipant,
-    status: ParticipantStatus,
-    duration?: number,
-  ): Promise<void> {
-    await this.deps.events.callParticipantStatus({
-      conversationUuid: state.conversationUuid,
-      legUuid,
-      participantType: participant.participantType,
-      participantId: participant.participantId,
-      status,
-      eventType: participantEventType(participant.participantType, status),
-      description: participantDescription(
-        participant.participantType,
-        participant.participantId,
-        status,
-      ),
-      duration,
-    });
-  }
-
   // Claims -------------------------------------------------------------------
 
   /**
-   * Change the call's state, then let go of whoever the change stopped
-   * occupying, so a user is free for another call the moment this one no
-   * longer needs them rather than when the claim runs out.
+   * Change the call's state, with the events that report the change, then
+   * tell the softphones of an end it wrote and let go of whoever the change
+   * stopped occupying, so a user is free for another call the moment this
+   * one no longer needs them rather than when the claim runs out.
    */
   private async changeCall<R>(
     conversationUuid: string,
@@ -1921,13 +1835,36 @@ export class CallFlow {
       conversationUuid,
       decide,
     );
-    if (update && update.after !== update.before) {
+    if (!update) {
+      return null;
+    }
+
+    for (const appended of update.appended) {
+      if (appended.channel === CHANNELS.CALL_ENDED) {
+        await this.announceEnd(appended.event);
+      }
+    }
+    if (update.after !== update.before) {
       await this.letGo(
         conversationUuid,
         usersLetGo(update.before, update.after),
       );
     }
     return update;
+  }
+
+  private async announceEnd(event: CallEndedEvent): Promise<void> {
+    try {
+      await this.deps.events.announceCallEnded(event);
+    } catch (error) {
+      // Not retried: the end is in the stream, which is what history reads.
+      // The softphones only lose the early notice; an offer still goes when
+      // its ring stops, and history catches up on its next refresh.
+      this.deps.log.warn(
+        { err: error, conversationUuid: event.conversationUuid },
+        'Failed to announce the end of a call to the softphones',
+      );
+    }
   }
 
   private async letGo(
@@ -2040,6 +1977,34 @@ function decideAgentJoined(
     draft.answeredAt = joinedAt;
   }
 
+  const events: CallEvent[] = [];
+  if (firstAnswer) {
+    events.push({
+      channel: CHANNELS.CALL_STARTED,
+      event: {
+        conversationUuid: draft.conversationUuid,
+        from: draft.from,
+        to: draft.to,
+        userId: agentUserId,
+        departmentId: draft.departmentId,
+        direction: draft.direction,
+        agentLegUuid: legUuid,
+        externalLegUuid: draft.externalLegUuid,
+      },
+    });
+  }
+  if (transfer) {
+    events.push({
+      channel: CHANNELS.CALL_TRANSFERRED,
+      event: {
+        conversationUuid: draft.conversationUuid,
+        fromUserId: transfer.fromUserId,
+        toUserId: transfer.toUserId,
+        agentLegUuid: transfer.answeredLegUuid,
+      },
+    });
+  }
+
   return {
     result: {
       kind: 'joined',
@@ -2048,6 +2013,143 @@ function decideAgentJoined(
         ? Object.keys(draft.agentLegs).filter((other) => other !== legUuid)
         : [],
       transfer,
+    },
+    events,
+  };
+}
+
+/**
+ * The outside number's leg joined the conference: the call is answered, if
+ * it was not yet. Changes `draft` to match. `unreported` is an outbound
+ * call's first answer with no agent on it, whose start is not reported.
+ */
+function decideExternalJoined(
+  draft: CallState,
+  legUuid: string,
+  joinedAt: string,
+): CallStateChange<'started' | 'unreported' | 'answered-before'> {
+  const firstAnswer = !draft.answered;
+  if (firstAnswer) {
+    draft.answeredAt = joinedAt;
+  }
+  draft.answered = true;
+  draft.externalLegUuid = legUuid;
+  if (!firstAnswer) {
+    return { result: 'answered-before' };
+  }
+
+  // An inbound call has an outside leg only when routing forwarded it, and
+  // nobody in the system is on it: the number it was forwarded to answered,
+  // so the start names no agent.
+  if (draft.direction === 'inbound') {
+    return {
+      result: 'started',
+      events: [
+        {
+          channel: CHANNELS.CALL_STARTED,
+          event: {
+            conversationUuid: draft.conversationUuid,
+            from: draft.from,
+            to: draft.to,
+            departmentId: draft.departmentId,
+            direction: 'inbound',
+            externalLegUuid: legUuid,
+          },
+        },
+      ],
+    };
+  }
+
+  // An outbound call's state names the agent who placed it from the moment
+  // it is created, and a transfer, which needs the call answered first, only
+  // ever names another; a start naming nobody would read as an answer by an
+  // outside number.
+  const agentUserId = draft.activeAgentUserId ?? draft.targetUserId;
+  if (!agentUserId) {
+    return { result: 'unreported' };
+  }
+  return {
+    result: 'started',
+    events: [
+      {
+        channel: CHANNELS.CALL_STARTED,
+        event: {
+          conversationUuid: draft.conversationUuid,
+          from: draft.from,
+          to: draft.to,
+          userId: agentUserId,
+          departmentId: draft.departmentId,
+          direction: 'outbound',
+          agentLegUuid: draft.agentLegUuid,
+          externalLegUuid: legUuid,
+        },
+      },
+    ],
+  };
+}
+
+/** A leg's progress or end, as the timeline reports it. */
+function participantStatusEvent(
+  conversationUuid: string,
+  legUuid: string,
+  participant: CallParticipant,
+  status: ParticipantStatus,
+  duration?: number,
+): Extract<CallEvent, { channel: 'call:participant-status' }> {
+  return {
+    channel: CHANNELS.CALL_PARTICIPANT_STATUS,
+    event: {
+      conversationUuid,
+      legUuid,
+      participantType: participant.participantType,
+      participantId: participant.participantId,
+      status,
+      eventType: participantEventType(participant.participantType, status),
+      description: participantDescription(
+        participant.participantType,
+        participant.participantId,
+        status,
+      ),
+      duration,
+    },
+  };
+}
+
+/** Nobody answered the call: the API lists it as missed. */
+function missedEvent(state: CallState, reason: CallMissedReason): CallEvent {
+  return {
+    channel: CHANNELS.CALL_MISSED,
+    event: {
+      conversationUuid: state.conversationUuid,
+      from: state.from,
+      to: state.to,
+      departmentId: state.departmentId,
+      userId: state.targetUserId,
+      reason,
+    },
+  };
+}
+
+/**
+ * The call is over, as of `endedAt`, as it was left: how long it was talked
+ * on. Twilio's `reported` figure counts only for a call answered under a
+ * controller that did not record when.
+ */
+function endedEvent(
+  state: CallState,
+  status: CallEndStatus,
+  endedAt: Date,
+  reported?: number,
+): CallEvent {
+  return {
+    channel: CHANNELS.CALL_ENDED,
+    event: {
+      conversationUuid: state.conversationUuid,
+      duration: talkTimeOf(state, endedAt) ?? reported ?? 0,
+      status,
+      callerLegUuid: state.callerLegUuid,
+      agentLegUuid: state.agentLegUuid,
+      externalLegUuid: state.externalLegUuid,
     },
   };
 }
