@@ -16,7 +16,7 @@ const POINTED_HERE = {
   smsUrl: `${API_URL}/webhooks/twilio/messages/inbound`,
   statusCallback: `${CALLS_URL}/webhooks/twilio/voice/status`,
   voiceUrl: `${CALLS_URL}/webhooks/twilio/voice/inbound`,
-  voiceFallbackUrl: `${CALLS_URL}/webhooks/twilio/voice/fallback`,
+  voiceFallbackUrl: `${API_URL}/webhooks/twilio/fallback/voice`,
 };
 
 /** When the purchases below start, by the service's clock. */
@@ -45,6 +45,7 @@ function buildService(
   client: Partial<TwilioClientLike>,
   overrides: {
     callControllerPublicUrl?: string | null;
+    operatorVoiceFallbackUrl?: string;
     credentials?: null;
   } = {},
 ) {
@@ -64,6 +65,7 @@ function buildService(
       overrides.callControllerPublicUrl === undefined
         ? CALLS_URL
         : overrides.callControllerPublicUrl,
+    operatorVoiceFallbackUrl: overrides.operatorVoiceFallbackUrl ?? null,
     log,
     client: {
       availablePhoneNumbers: vi.fn(() => ({
@@ -218,7 +220,7 @@ describe('TwilioNumberManagementService', () => {
     });
   });
 
-  test('should point messaging webhooks at the API and voice webhooks, the number status callback included, at the call controller', async () => {
+  test('should point messaging webhooks and the voice fallback at the API and the other voice webhooks, the number status callback included, at the call controller', async () => {
     const update = vi.fn(async (params: Record<string, unknown>) => ({
       sid: OWNED_SID,
       ...params,
@@ -239,9 +241,37 @@ describe('TwilioNumberManagementService', () => {
       statusCallbackMethod: 'POST',
       voiceUrl: `${CALLS_URL}/webhooks/twilio/voice/inbound`,
       voiceMethod: 'POST',
-      voiceFallbackUrl: `${CALLS_URL}/webhooks/twilio/voice/fallback`,
+      voiceFallbackUrl: `${API_URL}/webhooks/twilio/fallback/voice`,
       voiceFallbackMethod: 'POST',
     });
+  });
+
+  test('should give a number the operator’s own voice fallback when one is set', async () => {
+    const update = vi.fn(async (params: Record<string, unknown>) => ({
+      sid: OWNED_SID,
+      ...params,
+    }));
+    const service = buildService(
+      {
+        incomingPhoneNumbers: buildIncomingPhoneNumbersResource({
+          list: vi.fn(async () => [
+            { sid: OWNED_SID, phoneNumber: OWNED_LINE },
+          ]),
+          update,
+        }),
+      },
+      { operatorVoiceFallbackUrl: 'https://fallback.example.com/voice' },
+    );
+
+    await service.configureNumber(OWNED_LINE);
+
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        voiceUrl: `${CALLS_URL}/webhooks/twilio/voice/inbound`,
+        voiceFallbackUrl: 'https://fallback.example.com/voice',
+        voiceFallbackMethod: 'POST',
+      }),
+    );
   });
 
   test('should refuse to configure a number the account does not have as a conflict', async () => {
@@ -467,6 +497,7 @@ describe('TwilioNumberManagementService', () => {
       credentials: null,
       publicUrl: API_URL,
       callControllerPublicUrl: CALLS_URL,
+      operatorVoiceFallbackUrl: null,
       log,
     });
 
@@ -1168,6 +1199,7 @@ describe('TwilioNumberManagementService', () => {
       credentials: null,
       publicUrl: API_URL,
       callControllerPublicUrl: null,
+      operatorVoiceFallbackUrl: null,
       log,
       client: {
         availablePhoneNumbers: vi.fn(),
@@ -1255,6 +1287,62 @@ describe('TwilioNumberManagementService', () => {
       '+15555550103 needs Reconnect: its status callback points elsewhere or is not called with POST',
       '+15555550104 needs Reconnect: a TwiML App takes its calls',
     ]);
+  });
+
+  test('should flag a number whose voice fallback is the call controller, which fails with it', async () => {
+    const service = buildService({
+      incomingPhoneNumbers: buildIncomingPhoneNumbersResource({
+        list: vi.fn(async () => [
+          {
+            sid: OWNED_SID,
+            phoneNumber: OWNED_LINE,
+            ...POINTED_HERE,
+            voiceFallbackUrl: `${CALLS_URL}/webhooks/twilio/voice/fallback`,
+          },
+        ]),
+      }),
+    });
+
+    const report = await service.getReadinessReport([
+      { phoneNumber: OWNED_LINE, type: 'LOCAL' },
+    ]);
+
+    expect(report.status).toBe('error');
+    expect(report.numbers.reasons).toEqual({
+      [OWNED_LINE]: ['voice-fallback-url'],
+    });
+  });
+
+  test('should expect the operator’s own voice fallback when one is set, and flag this API’s', async () => {
+    const operatorFallback = 'https://fallback.example.com/voice';
+    const list = vi.fn(async () => [
+      {
+        sid: OWNED_SID,
+        phoneNumber: OWNED_LINE,
+        ...POINTED_HERE,
+        voiceFallbackUrl: operatorFallback,
+      },
+      {
+        sid: 'PNbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        phoneNumber: '+15555550102',
+        ...POINTED_HERE,
+      },
+    ]);
+    const service = buildService(
+      { incomingPhoneNumbers: buildIncomingPhoneNumbersResource({ list }) },
+      { operatorVoiceFallbackUrl: operatorFallback },
+    );
+
+    const report = await service.getReadinessReport([
+      { phoneNumber: OWNED_LINE, type: 'LOCAL' },
+      { phoneNumber: '+15555550102', type: 'LOCAL' },
+    ]);
+
+    expect(report.webhooks?.voiceFallback).toBe(operatorFallback);
+    expect(report.numbers.misconfigured).toEqual(['+15555550102']);
+    expect(report.numbers.reasons).toEqual({
+      '+15555550102': ['voice-fallback-url'],
+    });
   });
 
   test('should warn about a listed number the account does not hold without failing', async () => {

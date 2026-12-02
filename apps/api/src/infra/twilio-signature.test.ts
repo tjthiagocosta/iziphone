@@ -5,7 +5,7 @@ import { describe, expect, test } from 'vitest';
 import {
   createTwilioSignatureValidator,
   type TwilioSignatureOptions,
-} from './signature-validator.js';
+} from './twilio-signature.js';
 
 const publicUrl = 'https://api.example.com';
 const authToken = 'not-a-real-twilio-token';

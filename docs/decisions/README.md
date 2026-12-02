@@ -40,6 +40,7 @@ would otherwise ask "why not the obvious way?".
 | [0025](0025-call-events-are-a-stream-the-api-reads-from-where-it-left-off.md) | Call events are a stream the API reads from where it left off | 2026-12-01 |
 | [0026](0026-a-call-names-every-agent-who-handled-it.md) | A call names every agent who handled it | 2026-12-01 |
 | [0027](0027-a-hangup-ends-the-call-only-for-the-agent-talking-on-it.md) | A hangup ends the call only for the agent talking on it | 2026-12-01 |
+| [0028](0028-the-voice-fallback-is-served-by-the-api.md) | The voice fallback is served by the API | 2026-12-01 |
 
 ## Writing one
 

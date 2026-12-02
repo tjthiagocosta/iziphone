@@ -18,8 +18,8 @@ reference table.
                  └───┬────────┬───┘   └──────────┬──────────┘
       Twilio         │        │                  │
       messaging ─────┘        │  call event      │
-      webhooks                │  stream, pub/sub │
-                              │  + routing cache │
+      webhooks,               │  stream, pub/sub │
+      voice fallback          │  + routing cache │
                               ▼                  ▼
                      ┌────────────────┐  ┌───────────────┐
                      │  PostgreSQL 18 │  │    Redis 8    │ 
@@ -30,6 +30,16 @@ reference table.
 session cookie. The API owns the database and all business logic. The call
 controller handles everything time-sensitive on a live call and never touches
 the database.
+
+**Twilio calls the controller for calls and the API for texts.** Every voice
+webhook a number carries points at the call controller, except its voice
+fallback, which Twilio asks for when a request to the controller failed. The
+API serves that one (`/webhooks/twilio/fallback/voice`): it says the line
+cannot take the call and hangs up, using nothing but the API process. An
+operator can point it at an address of their own with
+`TWILIO_VOICE_FALLBACK_URL`. The messaging webhooks, and the media Twilio
+fetches, are the API's. See
+[0028. The voice fallback is served by the API](../decisions/0028-the-voice-fallback-is-served-by-the-api.md).
 
 **A closed system with links as the way in.** There is no self-registration:
 the API refuses sign-up, an admin creates users, and a user chooses their own

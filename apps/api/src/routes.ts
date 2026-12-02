@@ -1,7 +1,12 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { adminSettingsRoutes, adminStatsRoutes } from './admin/index.js';
 import { accessLinkRoutes, authRoutes, sessionRoutes } from './auth/index.js';
-import { callLineRoutes, callRoutes, recordingRoutes } from './calls/index.js';
+import {
+  callLineRoutes,
+  callRoutes,
+  recordingRoutes,
+  voiceFallbackRoutes,
+} from './calls/index.js';
 import type { ApiConfig } from './config.js';
 import {
   adminDepartmentRoutes,
@@ -82,6 +87,7 @@ export async function registerRoutes(
   await fastify.register(twilioMessagesWebhookRoutes, {
     prefix: '/webhooks/twilio/messages',
   });
+  await fastify.register(voiceFallbackRoutes);
   await fastify.register(userApiRoutes, { prefix: '/api/user' });
   await fastify.register(adminApiRoutes, { prefix: '/api/admin' });
 }

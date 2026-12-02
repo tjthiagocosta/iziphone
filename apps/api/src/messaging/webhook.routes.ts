@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from 'fastify';
 import twilio from 'twilio';
-import { createTwilioSignatureValidator } from './twilio/signature-validator.js';
+import { createTwilioSignatureValidator } from '../infra/index.js';
 import { createMessageWebhookService } from './webhook.service.js';
 
 export const twilioMessagesWebhookRoutes: FastifyPluginAsync = async (

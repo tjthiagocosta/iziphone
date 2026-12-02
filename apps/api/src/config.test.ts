@@ -33,6 +33,7 @@ describe('loadApiConfig', () => {
       twilio: null,
       checkTwilioSignatures: true,
       callControllerPublicUrl: null,
+      operatorVoiceFallbackUrl: null,
       mail: null,
       storage: {
         endpoint: null,
@@ -59,6 +60,7 @@ describe('loadApiConfig', () => {
       WEBHOOK_BASE_URL: 'https://calls.example.com/',
       TWILIO_ACCOUNT_SID: 'ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       TWILIO_AUTH_TOKEN: 'not-a-real-token',
+      TWILIO_VOICE_FALLBACK_URL: 'https://fallback.example.com/voice',
       SMTP_URL: 'smtps://api:not-a-real-key@smtp.example.com:465',
       EMAIL_FROM: 'Phone system <no-reply@example.com>',
       STORAGE_ENDPOINT: 'https://storage.example.com',
@@ -81,6 +83,9 @@ describe('loadApiConfig', () => {
     });
     expect(config.routingCacheTtlSeconds).toBe(600);
     expect(config.callControllerPublicUrl).toBe('https://calls.example.com');
+    expect(config.operatorVoiceFallbackUrl).toBe(
+      'https://fallback.example.com/voice',
+    );
     expect(config.twilio).toEqual({
       accountSid: 'ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       authToken: 'not-a-real-token',
@@ -311,6 +316,24 @@ describe('loadApiConfig', () => {
         EMAIL_FROM: 'no-reply@example.com',
       }),
     ).toThrowError(/SMTP_URL: must be an smtp:\/\/ or smtps:\/\/ URL/);
+  });
+
+  test('rejects a voice fallback that is not https', () => {
+    expect(() =>
+      loadApiConfig({
+        ...requiredEnv,
+        TWILIO_VOICE_FALLBACK_URL: 'http://fallback.example.com/voice',
+      }),
+    ).toThrowError(/TWILIO_VOICE_FALLBACK_URL: must be an https:\/\/ URL/);
+  });
+
+  test('rejects a voice fallback that is not a url', () => {
+    expect(() =>
+      loadApiConfig({
+        ...requiredEnv,
+        TWILIO_VOICE_FALLBACK_URL: 'fallback.example.com/voice',
+      }),
+    ).toThrowError(/TWILIO_VOICE_FALLBACK_URL/);
   });
 
   test('rejects a CORS origin that cannot carry a link', () => {

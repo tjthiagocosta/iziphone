@@ -4,7 +4,7 @@ Guidance for AI coding assistants working in this repository. Humans should read
 
 ## What this is
 
-iziphone is an open source business phone system for teams, built on Twilio. A browser softphone (Next.js + Twilio Voice SDK) talks to two Fastify services: a **call controller** that owns Twilio webhooks, TwiML, and call signaling, and a **business API** that owns users, departments, messaging, and call history. Redis connects them (the call event stream, pub/sub, routing cache, Socket.IO adapter). Postgres is used only by the API.
+iziphone is an open source business phone system for teams, built on Twilio. A browser softphone (Next.js + Twilio Voice SDK) talks to two Fastify services: a **call controller** that owns the Twilio voice webhooks (all but the voice fallback, which the API serves), TwiML, and call signaling, and a **business API** that owns users, departments, messaging and its webhooks, and call history. Redis connects them (the call event stream, pub/sub, routing cache, Socket.IO adapter). Postgres is used only by the API.
 
 See `docs/develop/architecture.md` for the architecture and `LICENSE` for terms (MIT).
 
@@ -40,7 +40,7 @@ behind `fastify.mailer`; SMTP when it is configured, a null mailer that reports
 "not configured" when it is not), `media-store/` (the
 S3-compatible bucket behind the `MediaStore` interface; features own their
 keys, the store owns every S3 detail), and `infra/` (Prisma, Redis, CORS, rate
-limiting, the error handler). Each module has an `index.ts` that
+limiting, the Twilio signature check, the error handler). Each module has an `index.ts` that
 is its only public surface; import another module through it, never from its
 files. Route files end in `.routes.ts`, and `routes.ts` at the root composes
 them into the `/api/user`, `/api/admin` and `/internal` groups.

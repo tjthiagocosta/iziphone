@@ -8,3 +8,4 @@ export {
   type RetentionSweepSchedule,
   startRetentionSweep,
 } from './retention-sweep.service.js';
+export { voiceFallbackRoutes } from './voice-fallback.routes.js';

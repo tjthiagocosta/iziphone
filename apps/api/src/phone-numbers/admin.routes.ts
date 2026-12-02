@@ -31,6 +31,7 @@ export const adminPhoneNumberRoutes: FastifyPluginAsync = async (fastify) => {
       credentials: fastify.config.twilio,
       publicUrl: fastify.config.publicUrl,
       callControllerPublicUrl: fastify.config.callControllerPublicUrl,
+      operatorVoiceFallbackUrl: fastify.config.operatorVoiceFallbackUrl,
       log: fastify.log,
     }),
     new SystemSettingsService(fastify.db, auditLog),

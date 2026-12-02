@@ -15,6 +15,7 @@ export const healthRoutes: FastifyPluginAsync = async (fastify) => {
     credentials: fastify.config.twilio,
     publicUrl: fastify.config.publicUrl,
     callControllerPublicUrl: fastify.config.callControllerPublicUrl,
+    operatorVoiceFallbackUrl: fastify.config.operatorVoiceFallbackUrl,
     log: fastify.log,
   });
   const adminOnly = { preHandler: [fastify.requireRole(['ADMIN'])] };

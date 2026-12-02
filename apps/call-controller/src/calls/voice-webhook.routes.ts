@@ -71,10 +71,7 @@ export type VoiceWebhookFlow = Pick<
 
 export interface VoiceWebhookOptions {
   flow: VoiceWebhookFlow;
-  telephony: Pick<
-    TelephonyService,
-    'buildVoicemailCompletionTwiml' | 'buildFallbackTwiml'
-  >;
+  telephony: Pick<TelephonyService, 'buildVoicemailCompletionTwiml'>;
 }
 
 export const voiceWebhookRoutes: FastifyPluginAsync<
@@ -202,10 +199,6 @@ export const voiceWebhookRoutes: FastifyPluginAsync<
     '/webhooks/twilio/voice/voicemail/completed',
     async (_request, reply) =>
       sendTwiml(reply, telephony.buildVoicemailCompletionTwiml()),
-  );
-
-  fastify.post('/webhooks/twilio/voice/fallback', async (_request, reply) =>
-    sendTwiml(reply, telephony.buildFallbackTwiml()),
   );
 };
 

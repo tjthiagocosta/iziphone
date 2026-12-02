@@ -21,7 +21,7 @@ const readyReport: TwilioReadinessReport = {
   webhooks: {
     messagesInbound: 'https://api.example.com/webhooks/twilio/messages/inbound',
     voice: 'https://calls.example.com/webhooks/twilio/voice',
-    voiceFallback: 'https://calls.example.com/webhooks/twilio/voice/fallback',
+    voiceFallback: 'https://api.example.com/webhooks/twilio/fallback/voice',
     voiceStatus: 'https://calls.example.com/webhooks/twilio/voice/status',
   },
   numbers: {

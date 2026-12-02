@@ -8,8 +8,9 @@ development, and the account-level settings the system expects.
 
 1. Create an **API key and secret** in the Twilio console. The call controller uses them to mint browser voice tokens.
 2. Create a **TwiML application** and copy its SID into `TWILIO_TWIML_APP_SID`. Set its Voice request URL to the call controller's voice webhook (`${WEBHOOK_BASE_URL}/webhooks/twilio/voice/inbound`) with the HTTP POST method; the route accepts nothing else. The application is for the softphone's outgoing calls only: do not attach it to a phone number, whose own webhooks below must take its calls. Before the softphone dials, it asks the call controller for a grant to call that number from the line the user chose, and starts the call with the grant as its only parameter besides the `outbound-pstn` type. The webhook reads who is calling, whom and from where from the grant, because Twilio lets the browser set every other parameter of the call, `From` included. There is no deployment-wide caller ID: a call leaves from one of the caller's own lines (their number, or a number of a department they belong to) and is refused when it names no line they may use.
-3. For each **phone number** you add through the admin console, point its Voice webhook at the call controller and its Messaging webhooks at the API:
+3. For each **phone number** you add through the admin console, point its Voice webhook at the call controller, and its voice fallback and Messaging webhooks at the API:
    - Voice: `${WEBHOOK_BASE_URL}/webhooks/twilio/voice/inbound`
+   - Voice fallback: `<api url>/webhooks/twilio/fallback/voice`, or `TWILIO_VOICE_FALLBACK_URL` when it is set (see [When the call controller is down](#when-the-call-controller-is-down)).
    - Status callback: `${WEBHOOK_BASE_URL}/webhooks/twilio/voice/status`. A number has one status callback, and Twilio sends it for the calls to the number; the API asks for each text's status when it sends the text, at `<api url>/webhooks/twilio/messages/status`, so nothing points the number there.
    - Messaging: `<api url>/webhooks/twilio/messages/inbound`
 
@@ -50,8 +51,8 @@ Twilio signs every webhook, and both services refuse one without a valid
 signature with a 403 (a 500 while the Twilio credentials are not set), in
 every environment unless `TWILIO_SIGNATURE_CHECK` is `off` (below). Twilio signs the exact public URL it
 called, so the check works behind a proxy or a tunnel only when
-`BETTER_AUTH_URL` (texts) and `WEBHOOK_BASE_URL` (calls) are the addresses
-Twilio was given, scheme and host included.
+`BETTER_AUTH_URL` (texts and the voice fallback) and `WEBHOOK_BASE_URL`
+(calls) are the addresses Twilio was given, scheme and host included.
 
 `TWILIO_SIGNATURE_CHECK=off` turns the check off, so a developer can post a
 webhook by hand with `curl`. It is for a development stack only: unless
@@ -59,6 +60,35 @@ webhook by hand with `curl`. It is for a development stack only: unless
 a warning at boot when it is. Never leave it off on a stack Twilio, or anybody
 else, can reach. See
 [0015](../decisions/0015-twilio-signatures-are-checked-unless-a-development-stack-says-otherwise.md).
+
+## When the call controller is down
+
+Twilio asks a number's voice URL, on the call controller, what to do with
+each call. When that request fails (the controller is stopped, restarting or
+unreachable, answers with an error, or takes too long), Twilio asks the
+number's voice fallback once instead. The fallback is the API's
+`/webhooks/twilio/fallback/voice`, a different process that needs neither
+Postgres, Redis nor the bucket to answer. The caller hears "We cannot take
+your call right now. Please try again in a few minutes." and the call ends.
+There is no voicemail on this path: nothing is recorded, and the call does
+not appear in call history.
+
+The API logs each one as a warning, `Twilio asked for the voice fallback: a
+voice webhook failed`, with the call's sid, Twilio's error code (such as
+`11200`, Twilio's code for a webhook it could not fetch) and the URL that
+failed. A run of them is the sign of an outage worth looking into. The route
+checks Twilio's signature like every other webhook.
+
+It does not help when the API goes down with the controller: a failed
+reverse proxy, TLS certificate or DNS record, or the machine both run on. To
+cover that, set `TWILIO_VOICE_FALLBACK_URL` to an `https` address hosted
+somewhere else, such as a TwiML Bin in the Twilio Console that says your
+message with `<Say>` and ends with `<Hangup/>`, and restart the API. Every
+number then carries that address instead of the API's: Buy, Add and
+Reconnect write it, and `GET /health/twilio` reports a number with any other
+fallback as needing Reconnect, so after a change it names each number still
+to be reconnected. See
+[0028](../decisions/0028-the-voice-fallback-is-served-by-the-api.md).
 
 ## Texts the webhook missed
 
@@ -96,5 +126,6 @@ above is still the thing to fix. See
 
 - [Environment variables](environment.md) — every `TWILIO_*` and `WEBHOOK_BASE_URL` setting
 - [0004. Outbound calls carry a per-call grant](../decisions/0004-outbound-calls-carry-a-per-call-grant.md)
+- [0028. The voice fallback is served by the API](../decisions/0028-the-voice-fallback-is-served-by-the-api.md)
 - [0019. Missed incoming texts are read back from Twilio](../decisions/0019-missed-incoming-texts-are-read-back-from-twilio.md)
 - [Costs](../develop/costs.md) — what Twilio charges for

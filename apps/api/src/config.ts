@@ -49,6 +49,10 @@ const EnvSchema = z.object({
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
   TWILIO_SIGNATURE_CHECK: z.enum(['on', 'off']).default('on'),
+  TWILIO_VOICE_FALLBACK_URL: z
+    .url()
+    .refine((value) => value.startsWith('https://'), 'must be an https:// URL')
+    .optional(),
   STORAGE_ENDPOINT: z.url().optional(),
   STORAGE_REGION: z.string().min(1),
   STORAGE_BUCKET: z.string().min(1),
@@ -116,8 +120,17 @@ export interface ApiConfig {
    * development stack may turn it off, to post webhooks by hand.
    */
   checkTwilioSignatures: boolean;
-  /** Public base URL of the call controller; Twilio voice webhooks point at it. */
+  /**
+   * Public base URL of the call controller; every Twilio voice webhook but
+   * the fallback points at it.
+   */
   callControllerPublicUrl: string | null;
+  /**
+   * The operator's own voice fallback, which every number is given in place
+   * of the API's spoken one; null when unset. It is for failures that take
+   * the API down with the call controller, such as the proxy or the machine.
+   */
+  operatorVoiceFallbackUrl: string | null;
   /**
    * Null when no SMTP server is configured. The API still issues invite and
    * reset links then; the admin console shows them to be passed on by hand.
@@ -173,6 +186,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv): ApiConfig {
     callControllerPublicUrl: values.WEBHOOK_BASE_URL
       ? stripTrailingSlash(values.WEBHOOK_BASE_URL)
       : null,
+    operatorVoiceFallbackUrl: values.TWILIO_VOICE_FALLBACK_URL ?? null,
     mail: resolveMail(values),
     storage: {
       endpoint: values.STORAGE_ENDPOINT ?? null,

@@ -22,8 +22,6 @@ function buildFlow() {
 const telephony = {
   buildVoicemailCompletionTwiml: () =>
     '<Response><Say>Thank you for your message. Goodbye.</Say></Response>',
-  buildFallbackTwiml: () =>
-    '<Response><Say>We could not complete your call.</Say></Response>',
 };
 
 describe('voiceWebhookRoutes', () => {
@@ -315,13 +313,6 @@ describe('voiceWebhookRoutes', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/xml');
     expect(response.body).toContain('Thank you for your message');
-  });
-
-  test('answers the fallback route with an apology', async () => {
-    const response = await post('/webhooks/twilio/voice/fallback', '');
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain('We could not complete your call');
   });
 
   test('requires a Twilio signature unless the check is turned off, even in development', async () => {

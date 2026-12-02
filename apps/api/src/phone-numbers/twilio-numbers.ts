@@ -254,6 +254,8 @@ export interface TwilioNumberManagementOptions {
   publicUrl: string;
   /** Public base URL of the call controller; voice webhooks point there. */
   callControllerPublicUrl: string | null;
+  /** The operator's own voice fallback; null gives every number this API's. */
+  operatorVoiceFallbackUrl: string | null;
   log: FastifyBaseLogger;
   /** Overrides the SDK client built from the credentials. */
   client?: TwilioClientLike;
@@ -341,6 +343,7 @@ export class TwilioNumberManagementService {
   private readonly credentials: TwilioCredentials | null;
   private readonly publicUrl: string;
   private readonly callControllerPublicUrl: string | null;
+  private readonly operatorVoiceFallbackUrl: string | null;
   private readonly log: FastifyBaseLogger;
   private readonly now: () => Date;
 
@@ -348,6 +351,7 @@ export class TwilioNumberManagementService {
     this.credentials = options.credentials;
     this.publicUrl = options.publicUrl;
     this.callControllerPublicUrl = options.callControllerPublicUrl;
+    this.operatorVoiceFallbackUrl = options.operatorVoiceFallbackUrl;
     this.log = options.log;
     this.now = options.now ?? (() => new Date());
     this.client =
@@ -1094,7 +1098,9 @@ export class TwilioNumberManagementService {
 
   /**
    * Webhook targets every owned number must carry. Messaging lands on this
-   * API; voice lands on the call controller.
+   * API; voice lands on the call controller, except its fallback, which
+   * Twilio asks for when the controller failed and so must be served by
+   * something else: the operator's own address, or else this API.
    */
   getExpectedWebhookAddresses(): WebhookAddresses {
     if (!this.callControllerPublicUrl) {
@@ -1107,7 +1113,9 @@ export class TwilioNumberManagementService {
     return {
       messagesInbound: this.messagesInboundUrl(),
       voice: `${this.callControllerPublicUrl}/webhooks/twilio/voice/inbound`,
-      voiceFallback: `${this.callControllerPublicUrl}/webhooks/twilio/voice/fallback`,
+      voiceFallback:
+        this.operatorVoiceFallbackUrl ??
+        `${this.publicUrl}/webhooks/twilio/fallback/voice`,
       voiceStatus: `${this.callControllerPublicUrl}/webhooks/twilio/voice/status`,
     };
   }

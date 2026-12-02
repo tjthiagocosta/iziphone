@@ -132,9 +132,10 @@ Choosing a number opens the confirmation, with the same label, holder and
 primary choices as a purchase. It states what adding the number does:
 
 - **Its calls and texts move here at once.** Twilio points the number's voice,
-  fallback, status and messaging webhooks at this deployment, exactly as for a
-  number bought here, and detaches any TwiML App, application or SIP trunk on
-  it. Whatever answered them before stops getting them.
+  status and messaging webhooks at this deployment, and its voice fallback at
+  the one this deployment uses, exactly as for a number bought here, and
+  detaches any TwiML App, application or SIP trunk on it. Whatever answered
+  them before stops getting them.
 - **What it had is kept in the audit log**, every webhook and every detached
   app or trunk, so it can be put back by hand in the Twilio Console.
 - **Nothing is bought.** The number keeps costing what it costs on your Twilio

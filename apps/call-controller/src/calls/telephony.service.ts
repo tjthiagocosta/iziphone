@@ -1031,16 +1031,6 @@ export class TelephonyService {
     return response.toString();
   }
 
-  buildFallbackTwiml(): string {
-    const response = new twilio.twiml.VoiceResponse();
-    response.say(
-      { voice: 'alice' },
-      'We could not complete your call. Please try again later.',
-    );
-    response.hangup();
-    return response.toString();
-  }
-
   /** The inverse of the label given to every conference participant. */
   parseParticipantLabel(label: string | undefined): CallParticipant | null {
     if (!label) {

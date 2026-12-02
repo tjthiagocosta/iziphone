@@ -35,6 +35,7 @@ every variable with local defaults.
 | `TWILIO_API_KEY`, `TWILIO_API_SECRET` | call-controller | Voice token minting |
 | `TWILIO_TWIML_APP_SID` | call-controller | TwiML app for outbound browser calls |
 | `TWILIO_HOLD_AUDIO_URL` | call-controller | Optional hold music URL |
+| `TWILIO_VOICE_FALLBACK_URL` | api | Optional `https` URL every number's voice fallback points at. Unset, it is the API's own `<api url>/webhooks/twilio/fallback/voice`. See [Twilio configuration](twilio.md#when-the-call-controller-is-down) |
 | `TWILIO_SIGNATURE_CHECK` | api, call-controller | `on` (the default) or `off`. Off accepts unsigned Twilio webhooks, for posting them by hand on a development stack; unless `NODE_ENV=development`, the services refuse to start with it off. See [Twilio configuration](twilio.md#webhook-signatures) |
 
 In production, session cookies are set with the `__Secure-` prefix and require

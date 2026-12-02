@@ -104,6 +104,7 @@ describe('isRateLimitExempt', () => {
   test.each([
     '/webhooks/twilio/messages/inbound',
     '/webhooks/twilio/messages/status',
+    '/webhooks/twilio/fallback/voice',
     '/media/messaging/messages/media-1',
     '/media/greetings/greeting-1',
     '/internal/routing/refresh-cache',

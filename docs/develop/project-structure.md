@@ -8,7 +8,8 @@ iziphone/
 ├── apps/
 │   ├── web/              Next.js app: softphone, inbox, admin console
 │   ├── api/              Business API: auth, users, departments, numbers,
-│   │                     messaging, Twilio messaging webhooks, internal routes
+│   │                     messaging, Twilio messaging webhooks, the voice
+│   │                     fallback, internal routes
 │   └── call-controller/  Voice service: Twilio voice webhooks, TwiML,
 │                         conference control, Socket.IO, voice tokens
 ├── packages/

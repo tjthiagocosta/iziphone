@@ -48,8 +48,8 @@ admin console manages users, departments, phone numbers and the three roles
 ```
 
 The API owns the database and all business logic. The call controller owns
-Twilio's voice webhooks and everything time-sensitive on a live call, and never
-touches the database. Redis carries call events, the routing cache and the
+Twilio's voice webhooks, all but the fallback a caller hears when it is down,
+and everything time-sensitive on a live call, and never touches the database. Redis carries call events, the routing cache and the
 Socket.IO adapter between them. Full picture:
 [docs/develop/architecture.md](docs/develop/architecture.md).
 
