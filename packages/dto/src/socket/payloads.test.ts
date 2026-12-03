@@ -56,14 +56,10 @@ describe('IncomingCallSchema', () => {
     expect(IncomingCallSchema.parse(offer).transferredBy).toBeUndefined();
   });
 
-  test('an offer that is the ring itself says so; one the provider rings says nothing', () => {
-    expect(IncomingCallSchema.parse(offer).ring).toBeUndefined();
-    expect(IncomingCallSchema.parse({ ...offer, ring: 'offer' }).ring).toBe(
-      'offer',
+  test('every offer is the ring, so none says what kind of ring it is', () => {
+    expect(IncomingCallSchema.parse({ ...offer, ring: 'offer' })).toEqual(
+      offer,
     );
-    expect(
-      IncomingCallSchema.safeParse({ ...offer, ring: 'provider' }).success,
-    ).toBe(false);
   });
 
   test('a transferred offer names the teammate by id', () => {

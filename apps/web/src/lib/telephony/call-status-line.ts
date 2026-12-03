@@ -47,7 +47,6 @@ export function callStatusLine(
       return { text: '', tone: 'over' };
     case 'connecting':
       return { text: 'Connecting...', tone: 'connecting' };
-    case 'ringing':
     case 'ringing-out':
       return { text: 'Ringing...', tone: 'ringing' };
     case 'disconnecting':

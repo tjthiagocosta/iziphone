@@ -22,7 +22,7 @@ import { io, type Socket } from 'socket.io-client';
 import { fetchRingingOffers } from '@/lib/api/call-controller';
 import { CALL_CONTROLLER_URL } from '@/lib/api/client';
 import { withdrawsOffer } from '@/lib/telephony/call-roster';
-import { isOwnRing, offerAfterReadBack } from '@/lib/telephony/incoming-offer';
+import { offerAfterReadBack } from '@/lib/telephony/incoming-offer';
 
 type CallSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -156,7 +156,7 @@ export function useCallSocket({
       readRingingOffers();
     });
 
-    // A call that rings by its offer is announced, and withdrawn, only over
+    // A call offered to the user is announced, and withdrawn, only over
     // this socket: what was sent while it was down is read back, as is a
     // call that was already ringing when the page was opened.
     function readRingingOffers(): void {
@@ -177,7 +177,8 @@ export function useCallSocket({
           },
           (error: unknown) => {
             // Left at that: the offers and withdrawals sent from here on
-            // still arrive, and an offer left over goes at its deadline.
+            // still arrive, and an offer left over is read again on the next
+            // connect.
             console.warn(
               `Could not read the calls ringing: ${error instanceof Error ? error.message : 'no reason given'}`,
             );
@@ -218,12 +219,8 @@ export function useCallSocket({
         console.error('Ignored an offer withdrawal with an unexpected payload');
         return;
       }
-      // Only a ring that was the offer itself is withdrawn this way; an
-      // offer the device rings for goes when that ring stops.
       changeOffer((current) =>
-        current &&
-        isOwnRing(current) &&
-        current.conversationUuid === parsed.data.conversationUuid
+        current?.conversationUuid === parsed.data.conversationUuid
           ? null
           : current,
       );

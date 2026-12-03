@@ -48,18 +48,14 @@ import {
   talkingToOnHold,
 } from '@/lib/telephony/call-roster';
 import {
-  isOwnRing,
-  NO_OFFER_MEMORY,
-  OFFER_EXPIRY_MS,
   type OfferStatus,
+  offerBeingAnswered,
   offerFate,
   offerStatusOf,
-  ownRingBeingAnswered,
 } from '@/lib/telephony/incoming-offer';
 import { startRingtone } from '@/lib/telephony/ringtone';
 import {
   callControlsOf,
-  PENDING_ANSWER_TTL_MS,
   readsRosterBack,
 } from '@/lib/telephony/telephony-session';
 import { offerIntroduction } from '@/lib/telephony/transfer-offer';
@@ -121,8 +117,8 @@ export interface CallContextValue {
   /** Takes away why the last attempt to place a call failed. */
   dismissCallError: () => void;
   /**
-   * A call the controller offered this user: one Twilio may be about to ring
-   * the device for, or one that rings by this offer alone.
+   * A call the controller offered this user, while the phone is free to take
+   * it. Nothing else rings for it: answering joins it.
    */
   incomingCall: IncomingCall | null;
   /** What pressing Answer on the offer has come to, if it was pressed. */
@@ -194,7 +190,9 @@ export interface CallContextValue {
   addParty: (target: AddTarget) => void;
   /** Takes the added party off the call, or calls their ring off. */
   removeParty: () => void;
+  /** Answers the offer on screen by joining its call. */
   answerIncoming: () => void;
+  /** Declines the offer on screen. */
   rejectIncoming: () => void;
 }
 
@@ -203,9 +201,9 @@ const CallContext = createContext<CallContextValue | null>(null);
 /**
  * Owns the phone for the signed-in user: the Twilio device and the socket
  * over which the call controller offers calls. The socket shows the offer
- * and the device carries the audio. A call from outside rings by its offer
- * alone, and the device joins it when the user answers; a teammate bringing
- * the user into a call rings the device as well.
+ * and the device carries the audio. Every call offered to the user rings by
+ * its offer alone, a call from outside and a teammate bringing the user into
+ * a call alike, and the device joins it when the user answers.
  *
  * That socket is the only one the app opens, so what the controller pushes
  * about message conversations comes through here too, as
@@ -221,14 +219,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
     userId: user?.id,
     getRealtimeToken,
   });
-  // The offer the call on screen rang for, kept for as long as it is shown;
-  // see `lib/telephony/call-party`.
+  // The offer the call on screen was answered from, kept for as long as it is
+  // shown; see `lib/telephony/call-party`.
   const [callOffer, setCallOffer] = useState<IncomingCall | null>(null);
   const socket = useCallSocket({
     userId: user?.id,
     getRealtimeToken,
     onTransferOutcome: telephony.applyTransferOutcome,
-    // Only the offer names the conversation of a call that rang in.
+    // Only the offer names the conversation of a call answered from it.
     onCallParties: (roster) => telephony.applyCallParties(roster, callOffer),
     onConnected: () => {
       availability.resync();
@@ -266,25 +264,16 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   const { callStatus } = telephony;
   const { incomingCall: offeredCall, clearIncomingCall, rejectCall } = socket;
-  const [heldOffer, setHeldOffer] = useState<IncomingCall | null>(null);
-  // A new object on every press: pressing Answer again makes the session
-  // remember for longer, and the clock here has to restart with it.
-  const [answerPress, setAnswerPress] = useState<{
-    offer: IncomingCall | null;
-  } | null>(null);
   const { offerAnswer } = telephony;
-  // An offer that is the ring itself is answered by asking the controller,
-  // and counts as answered for as long as that is under way.
-  const answeredOffer =
-    ownRingBeingAnswered(offeredCall, offerAnswer) ??
-    answerPress?.offer ??
-    null;
-  const [expiredOffer, setExpiredOffer] = useState<IncomingCall | null>(null);
-  const offerMemory = useRef(NO_OFFER_MEMORY);
+  // An offer is answered by asking the controller, and counts as answered
+  // for as long as that is under way.
+  const answeredOffer = offerBeingAnswered(offeredCall, offerAnswer);
+  const fate = offerFate({ callStatus, offer: offeredCall, answeredOffer });
   const callPartyMemory = useRef(NO_CALL_PARTY);
   const [otherParty, setOtherParty] = useState<string | null>(null);
-  // An offer that arrived during a call waits off screen for the device to ring.
-  const incomingCall = offeredCall === heldOffer ? null : offeredCall;
+  // An offer that arrived during a call waits off screen until the phone is
+  // free, unless the controller withdraws it first.
+  const incomingCall = fate === 'show' ? offeredCall : null;
 
   useEffect(() => {
     if (callStatus !== 'connected') {
@@ -297,56 +286,28 @@ export function CallProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [callStatus]);
 
-  // The controller says a call ended only once the whole conversation is
-  // over, so an offer the device never rings for needs a deadline of its own.
-  useEffect(() => {
-    if (!offeredCall) {
-      return;
-    }
-    const timer = window.setTimeout(
-      () => setExpiredOffer(offeredCall),
-      OFFER_EXPIRY_MS,
-    );
-    return () => window.clearTimeout(timer);
-  }, [offeredCall]);
-
-  // The offer arrives while the phone is still idle, before Twilio rings the
-  // device, so the rule keeps what it saw last time to tell a ring that
-  // stopped from one that has not started. A layout effect, so that an offer
-  // that arrives during a call is held back before the browser paints it.
+  // The phone taken by the call the offer became: the offer has had its day.
+  // A layout effect, so that it is gone before the browser paints the call.
   useLayoutEffect(() => {
-    const { fate, memory } = offerFate({
-      memory: offerMemory.current,
-      callStatus,
-      offer: offeredCall,
-      answeredOffer,
-      expiredOffer,
-    });
-    offerMemory.current = memory;
-
     if (fate === 'dismiss' && offeredCall) {
       clearIncomingCall(offeredCall);
     }
-    setHeldOffer(memory.heldOffer);
-  }, [callStatus, offeredCall, answeredOffer, expiredOffer, clearIncomingCall]);
+  }, [fate, offeredCall, clearIncomingCall]);
 
-  // After the one above, which has just said which offer the ring is for.
   // The offer is gone from the screen once the call is answered, so the rule
   // keeps it for as long as the call is shown.
   const { dialedNumber } = telephony;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the rung offer is read from the memory the effect above has just written, which changes with `offeredCall`.
   useLayoutEffect(() => {
     const party = callPartyOf({
       memory: callPartyMemory.current,
       callStatus,
       dialedNumber,
-      rungOffer: offerMemory.current.rungOffer,
       answeredOffer,
     });
     callPartyMemory.current = party.memory;
     setOtherParty(party.number);
     setCallOffer(party.memory.offer);
-  }, [callStatus, dialedNumber, offeredCall, answeredOffer]);
+  }, [callStatus, dialedNumber, answeredOffer]);
 
   // A teammate brought into a call is sent its first roster as their leg
   // joins, which can be before this device shows the call connected and
@@ -360,34 +321,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     }
   }, [callStatus, callOffer, readCallParties]);
 
-  // The session forgets an early answer the device does not ring for in time;
-  // the offer must stop saying "connecting" when it does.
-  useEffect(() => {
-    if (!answerPress) {
-      return;
-    }
-    const timer = window.setTimeout(
-      () => setAnswerPress(null),
-      PENDING_ANSWER_TTL_MS,
-    );
-    return () => window.clearTimeout(timer);
-  }, [answerPress]);
-
-  // An Answer pressed before the device rang belongs to the offer it was
-  // pressed on. Once that offer is gone — the caller hung up, a colleague took
-  // it, it was declined, or another offer replaced it — the answer goes with
-  // it; the session would otherwise apply it to whichever call rings next
-  // inside its window, and answer a call nobody chose.
-  const { cancelPendingAnswer } = telephony;
-  useEffect(() => {
-    if (!answerPress || answerPress.offer === offeredCall) {
-      return;
-    }
-    cancelPendingAnswer();
-    setAnswerPress(null);
-  }, [answerPress, offeredCall, cancelPendingAnswer]);
-
-  // A call that rings by its offer and turned out to be gone when the user
+  // A call offered to the user that turned out to be gone when they
   // answered it: taken, over, or no longer ringing them. The offer goes
   // with it, and so does the answer, which would otherwise take away an
   // offer that rings them for the same call again.
@@ -403,13 +337,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     forgetOfferAnswer(offerAnswer.conversationUuid);
   }, [offerAnswer, offeredCall, clearIncomingCall, forgetOfferAnswer]);
 
-  // Nothing rings the device for a call that rings by its offer, so the
-  // sound is made here, for as long as the offer is on screen and the user
-  // has not answered it.
-  const ringsHere =
-    incomingCall !== null &&
-    isOwnRing(incomingCall) &&
-    answeredOffer !== incomingCall;
+  // Nothing rings the device for a call offered to the user, so the sound
+  // is made here, for as long as the offer is on screen and the user has not
+  // answered it.
+  const ringsHere = incomingCall !== null && answeredOffer !== incomingCall;
   useEffect(() => {
     if (ringsHere) {
       return startRingtone();
@@ -417,30 +348,17 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [ringsHere]);
 
   const answerIncoming = useCallback(() => {
-    if (incomingCall && isOwnRing(incomingCall)) {
+    if (incomingCall) {
       void telephony.answerOffer(incomingCall.conversationUuid);
-      return;
     }
-    telephony.answerIncoming();
-    // Before the device rings the session can only remember the answer, so
-    // the offer stays up to say so; it is dismissed once the call connects.
-    setAnswerPress({ offer: incomingCall });
-  }, [telephony.answerOffer, telephony.answerIncoming, incomingCall]);
+  }, [telephony.answerOffer, incomingCall]);
 
   const rejectIncoming = useCallback(() => {
-    if (incomingCall && isOwnRing(incomingCall)) {
-      // No device rings for it, so there is no ring to reject on the device:
-      // a rejection remembered there would turn away the next call a
-      // teammate rings it for.
+    if (incomingCall) {
       forgetOfferAnswer(incomingCall.conversationUuid);
       rejectCall(incomingCall.conversationUuid);
-      return;
     }
-    telephony.rejectIncoming();
-    if (incomingCall) {
-      rejectCall(incomingCall.conversationUuid);
-    }
-  }, [telephony.rejectIncoming, forgetOfferAnswer, incomingCall, rejectCall]);
+  }, [forgetOfferAnswer, incomingCall, rejectCall]);
 
   const hangUp = useCallback(() => {
     if (incomingCall) {
@@ -499,8 +417,6 @@ export function CallProvider({ children }: { children: ReactNode }) {
     incomingCall,
     incomingCallStatus: offerStatusOf({
       offer: incomingCall,
-      answeredOffer: answerPress?.offer ?? null,
-      deviceStatus: telephony.deviceStatus,
       offerAnswer,
       userId,
       teammates: directory.teammates,

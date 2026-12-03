@@ -10,7 +10,17 @@ import {
   VoiceHangupResponseSchema,
   VoiceHoldResponseSchema,
 } from '@repo/dto';
-import { department, expect, failure, ok, type Softphone, test } from './app';
+import {
+  answerGranted,
+  answerRoute,
+  department,
+  expect,
+  failure,
+  ok,
+  type Softphone,
+  test,
+} from './app';
+import type { FakeApi } from './fakes/api';
 
 /*
  * The bar at the bottom of the app while the agent is on a call: who the
@@ -61,33 +71,38 @@ async function softphoneOnline(softphone: Softphone) {
   ).toBeVisible();
 }
 
-/** The offer, the ring, and the agent's answer. */
+/**
+ * The offer and the agent's answer: the controller grants the call, the
+ * softphone places one into it, and Twilio connects that.
+ */
 async function answerCall(
-  { page, softphone }: { page: Page; softphone: Softphone },
+  { page, api, softphone }: { page: Page; api: FakeApi; softphone: Softphone },
   callController: {
     send(event: 'incoming_call', data: typeof offer): Promise<void>;
   },
   theOffer: typeof offer = offer,
 ) {
+  api.answer(answerRoute(theOffer.conversationUuid), answerGranted);
   await callController.send('incoming_call', theOffer);
-  await softphone.invite(LEG);
-  await page
-    .getByRole('alertdialog')
-    .getByRole('button', { name: 'Answer' })
-    .click();
+  const card = page.getByRole('alertdialog');
+  await card.getByRole('button', { name: 'Answer' }).click();
+  // The card goes as the softphone places its call into the one offered.
+  await expect(card).toBeHidden();
+  await softphone.placedCallConnects(LEG);
   await expect(control(page, 'Hold')).toBeEnabled();
 }
 
 test.describe('who the call is with', () => {
   test('an answered call shows the caller, not the line it came in on', async ({
     page,
+    api,
     callController,
     softphone,
   }) => {
     await page.goto('/app/inbox');
     await softphoneOnline(softphone);
 
-    await answerCall({ page, softphone }, callController);
+    await answerCall({ page, api, softphone }, callController);
 
     await expect(callBar(page)).toContainText('(555) 010-0123');
     await expect(callBar(page)).not.toContainText('(555) 010-0111');
@@ -103,7 +118,7 @@ test.describe('who the call is with', () => {
     await page.goto('/app/inbox');
     await softphoneOnline(softphone);
 
-    await answerCall({ page, softphone }, callController);
+    await answerCall({ page, api, softphone }, callController);
 
     await expect(callBar(page).getByText('Morgan Pike')).toBeVisible();
     await expect(callBar(page).getByText('(555) 010-0123')).toBeVisible();
@@ -133,8 +148,10 @@ test.describe('who the call is with', () => {
     });
     const card = page.getByRole('alertdialog');
     await expect(card).toContainText('Transferred by Jordan Hale');
-    await softphone.invite(LEG);
+    api.answer(answerRoute(offer.conversationUuid), answerGranted);
     await card.getByRole('button', { name: 'Answer' }).click();
+    await expect(card).toBeHidden();
+    await softphone.placedCallConnects(LEG);
 
     await expect(control(page, 'Hold')).toBeEnabled();
     await expect(callBar(page)).toContainText('(555) 010-0123');
@@ -192,12 +209,13 @@ test.describe('the controls', () => {
 
   test('each control is found by its word, and Mute and Hold say what they do next', async ({
     page,
+    api,
     callController,
     softphone,
   }) => {
     await page.goto('/app/inbox');
     await softphoneOnline(softphone);
-    await answerCall({ page, softphone }, callController);
+    await answerCall({ page, api, softphone }, callController);
 
     for (const word of ['Mute', 'Hold', 'Transfer', 'Add', 'Keypad', 'End']) {
       await expect(control(page, word)).toBeVisible();
@@ -223,7 +241,7 @@ test.describe('the controls', () => {
   }) => {
     await page.goto('/app/inbox');
     await softphoneOnline(softphone);
-    await answerCall({ page, softphone }, callController);
+    await answerCall({ page, api, softphone }, callController);
     const keypad = page.getByRole('dialog', { name: 'Keypad' });
 
     await control(page, 'Keypad').click();
@@ -246,12 +264,13 @@ test.describe('the controls', () => {
 
   test('the keypad sends a key and stays open for the next', async ({
     page,
+    api,
     callController,
     softphone,
   }) => {
     await page.goto('/app/inbox');
     await softphoneOnline(softphone);
-    await answerCall({ page, softphone }, callController);
+    await answerCall({ page, api, softphone }, callController);
 
     await control(page, 'Keypad').click();
     const keypad = page.getByRole('dialog', { name: 'Keypad' });
@@ -317,7 +336,7 @@ test.describe('the controls', () => {
     api.answer(`POST ${conversation}/read`, { status: 204 });
     await page.goto('/app/conversations/conversation-1');
     await softphoneOnline(softphone);
-    await answerCall({ page, softphone }, callController);
+    await answerCall({ page, api, softphone }, callController);
 
     const composer = page.getByPlaceholder('Message from Main line');
     await composer.click();

@@ -1,10 +1,10 @@
 /*
- * Who the agent is on the phone with. Twilio rings the agent's leg from our
- * own line, so the leg never names the other party of a call that rang in:
- * the controller's offer for that call does, in its `from` (for a transfer
- * too, where it is still the customer). For a call the agent placed it is
- * the number dialed. The offer leaves the screen once the call is answered,
- * so the rule keeps it for as long as its call is shown.
+ * Who the agent is on the phone with. The call the softphone places to
+ * answer an offer names nobody, so the other party of an answered call is
+ * named by the controller's offer for it, in its `from` (for a transfer too,
+ * where it is still the customer). For a call the agent dialed it is the
+ * number dialed. The offer leaves the screen once the call is answered, so
+ * the rule keeps it for as long as its call is shown.
  */
 
 import type { Contact, IncomingCall } from '@repo/dto';
@@ -31,9 +31,7 @@ export interface CallPartyInput {
   callStatus: CallStatus;
   /** The number the session dialed, for a call this device placed. */
   dialedNumber: string | null;
-  /** The offer the ring was taken to be for (`OfferMemory.rungOffer`). */
-  rungOffer: IncomingCall | null;
-  /** The offer answered before the device rang, while that answer stands. */
+  /** The offer while its Answer is under way (`offerBeingAnswered`). */
   answeredOffer: IncomingCall | null;
 }
 
@@ -56,7 +54,6 @@ function offerOfCall({
   memory,
   callStatus,
   dialedNumber,
-  rungOffer,
   answeredOffer,
 }: CallPartyInput): IncomingCall | null {
   // A call the agent placed was offered to nobody.
@@ -70,15 +67,8 @@ function offerOfCall({
 
   const wasOnCall =
     memory.callStatus !== 'idle' && memory.callStatus !== 'disconnected';
-  if (callStatus === 'ringing') {
-    // A ring is a new call, even one that takes the phone from a dial still
-    // being set up; an offer that turns up during it is the one it rings for.
-    return memory.callStatus === 'ringing'
-      ? (memory.offer ?? rungOffer)
-      : rungOffer;
-  }
-  // An answer given before the ring is applied in the step the device rings,
-  // so the phone goes from free to taken without being seen ringing.
+  // The phone is taken by an answered offer in the same step its Answer
+  // turns to joining the call.
   if (!wasOnCall) {
     return answeredOffer;
   }

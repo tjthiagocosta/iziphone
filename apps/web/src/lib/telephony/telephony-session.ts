@@ -1,10 +1,11 @@
 /*
  * The softphone's state machine over a Twilio Voice device: registering the
- * browser, ringing, answering, joining a call that rings by its offer,
- * dialing, muting, holding, handing a call to a
- * teammate, adding one more person to it and hanging up. It decides what the
- * UI shows; the hook that owns it wires it to React and to the SDK, so
- * everything here runs and is tested without a browser.
+ * browser, answering a call offered to the user by joining it, dialing,
+ * muting, holding, handing a call to a teammate, adding one more person to it
+ * and hanging up. The device is never rung: every call it carries is one it
+ * placed. It decides what the UI shows; the hook that owns it wires it to
+ * React and to the SDK, so everything here runs and is tested without a
+ * browser.
  */
 
 import {
@@ -33,6 +34,7 @@ import {
   notJoinedText,
   type OwnTransfer,
   type RosterNotice,
+  roleOnCall,
   rosterAnswersAdd,
   rosterNoticeOf,
   withoutAddedParty,
@@ -44,9 +46,7 @@ export type DeviceStatus = 'offline' | 'connecting' | 'ready' | 'error';
 export type CallStatus =
   | 'idle'
   | 'connecting'
-  /** This device is being rung. */
-  | 'ringing'
-  /** The other party of a call this device placed is being rung. */
+  /** The other party of a call this device dialed is being rung. */
   | 'ringing-out'
   | 'connected'
   | 'disconnecting'
@@ -74,8 +74,8 @@ export interface TransferProgress extends OwnTransfer {
 }
 
 /**
- * How answering a call that rings by its offer stands. Such a call rings no
- * device: the softphone asks the controller for it, and joins it by placing
+ * How answering a call offered to the user stands. No device rings for
+ * it: the softphone asks the controller for it, and joins it by placing
  * a call of its own on the grant it is given.
  */
 export type OfferAnswer =
@@ -100,8 +100,8 @@ export interface TelephonyState {
   callStatus: CallStatus;
   /**
    * The number this device dialed, for the call it placed or its last attempt
-   * to place one. Null on a call that rang in: Twilio rings the agent's leg
-   * from our own line, so the other party is named by the controller's offer.
+   * to place one. Null on a call answered from an offer: the call the device
+   * placed to join it names nobody, so the other party is named by the offer.
    */
   dialedNumber: string | null;
   isMuted: boolean;
@@ -117,7 +117,7 @@ export interface TelephonyState {
   /** Why the last transfer did not go through, until the next hold or transfer. */
   notice: string | null;
   /**
-   * The last Answer pressed on a call that rings by its offer, while it is
+   * The last Answer pressed on a call offered to the user, while it is
    * under way; what it came to instead of a call stays for
    * `OFFER_ANSWER_NOTICE_MS`, for the offer to say.
    */
@@ -177,14 +177,9 @@ export const INITIAL_TELEPHONY_STATE: TelephonyState = {
 export interface VoiceCall {
   parameters: Record<string, string>;
   on(event: 'accept', listener: (call: VoiceCall) => void): unknown;
-  on(
-    event: 'ringing' | 'disconnect' | 'cancel' | 'reject',
-    listener: () => void,
-  ): unknown;
+  on(event: 'ringing' | 'disconnect', listener: () => void): unknown;
   on(event: 'mute', listener: (muted: boolean) => void): unknown;
   on(event: 'error', listener: (error: unknown) => void): unknown;
-  accept(): void;
-  reject(): void;
   disconnect(): void;
   mute(shouldMute: boolean): void;
   isMuted(): boolean;
@@ -200,7 +195,6 @@ export interface VoiceDevice {
     listener: () => void,
   ): unknown;
   on(event: 'error', listener: (error: unknown) => void): unknown;
-  on(event: 'incoming', listener: (call: VoiceCall) => void): unknown;
   register(): Promise<void>;
   destroy(): void;
   connect(options: { params: Record<string, string> }): Promise<VoiceCall>;
@@ -263,13 +257,6 @@ export interface TelephonySessionDeps {
 export const ENDED_DISPLAY_MS = 1000;
 
 /**
- * The socket may offer a call before Twilio rings this device, so an answer
- * or rejection is remembered briefly and applied when the ring arrives. Past
- * this window it is forgotten, so it cannot act on an unrelated later call.
- */
-export const PENDING_ANSWER_TTL_MS = 10_000;
-
-/**
  * How long the offer says what an Answer came to when it was not a call:
  * that somebody else is answering, or why it could not be. As long as the
  * controller keeps a call for whoever pressed first, so that "is answering"
@@ -294,9 +281,10 @@ export const STEADY_REGISTRATION_MS = 60_000;
 const CALL_STATE_CLOSED = 'closed';
 
 /**
- * Twilio names the leg `CallSid` on incoming calls and `CallSID` once an
- * outgoing call is accepted. Only these are the SIDs the controller knows;
- * the SDK's own temporary connection ids are of no use to it.
+ * Twilio's SDK sets the leg's SID as `CallSid` once Twilio answers a call
+ * this device placed; `CallSID` is read as well, the name the fakes in the
+ * tests use. Only these are the SIDs the controller knows; the SDK's own
+ * temporary connection ids are of no use to it.
  */
 export function getCallSid(call: VoiceCall | null): string | null {
   if (!call) {
@@ -307,9 +295,9 @@ export function getCallSid(call: VoiceCall | null): string | null {
 
 /**
  * Why the softphone might have missed a roster for the call on screen: its
- * socket was down, and has just connected again; or the call rang in, and a
- * roster sent while it still rang was dropped, since a ringing call shows
- * none.
+ * socket was down, and has just connected again; or the call was answered
+ * from an offer, and a roster sent while the offer still rang was dropped,
+ * since a call not yet on the phone shows none.
  */
 export type RosterReadCause = 'socket-connected' | 'call-connected';
 
@@ -369,8 +357,6 @@ export function callControlsOf(
   });
 }
 
-type PendingAnswer = { action: 'accept' | 'reject'; at: number };
-
 /**
  * A transfer this session asked for and has not seen settled. The
  * controller's answer and its outcome signal travel separately and arrive in
@@ -396,9 +382,6 @@ export class TelephonySession {
   private device: VoiceDevice | null = null;
   /** The call in progress, or being set up. */
   private activeCall: VoiceCall | null = null;
-  /** The call ringing this device, until it is answered or rejected. */
-  private incomingCall: VoiceCall | null = null;
-  private pendingAnswer: PendingAnswer | null = null;
   private transferAttempt: TransferAttempt | null = null;
   private transferAttemptCount = 0;
   /**
@@ -415,7 +398,7 @@ export class TelephonySession {
   /** The call a teammate took over, until Twilio drops this device's leg. */
   private handedOverCall: VoiceCall | null = null;
   /**
-   * The call this device placed to join a call that rang by its offer.
+   * The call this device placed to answer an offer.
    * Twilio reports it ringing as it does a dial, but nobody is being rung.
    */
   private joiningCall: VoiceCall | null = null;
@@ -522,7 +505,7 @@ export class TelephonySession {
       // The device reports its registration with its own events, and an
       // error does not change it: Twilio's device raises the errors of its
       // calls and of its signalling here too, and a device that is still
-      // registered still rings. Those of a call reach that call's own
+      // registered still places calls. Those of a call reach that call's own
       // listener, and Twilio logs the rest itself. A refused token is the one
       // that costs the registration, since Twilio stops renewing it.
       if (!isAccessTokenError(error)) return;
@@ -536,7 +519,6 @@ export class TelephonySession {
       if (this.device !== device) return;
       void this.refreshToken(device);
     });
-    device.on('incoming', (call) => this.ring(call));
 
     this.awaitRegistration(device);
     try {
@@ -590,12 +572,21 @@ export class TelephonySession {
   }
 
   /**
-   * Replaces a failed device unless a call is on it, or being rung or dialed
-   * through it; then it waits, and is asked again when that call ends.
+   * Replaces a failed device unless a call is on it, being placed through
+   * it, or about to be: an Answer whose grant is still being asked for
+   * places its call through the device it started with. It waits, and is
+   * asked again when that call or that answer ends.
    */
   private replaceFailedDeviceWhenFree(): void {
     const failed = this.failedDevice;
-    if (!failed || this.disposed || this.hasCall()) return;
+    if (
+      !failed ||
+      this.disposed ||
+      this.hasCall() ||
+      this.state.offerAnswer?.status === 'asking'
+    ) {
+      return;
+    }
     this.failedDevice = null;
     if (this.device !== failed.device) return;
 
@@ -611,7 +602,7 @@ export class TelephonySession {
     this.startFailed(failed.error, true);
   }
 
-  /** Whether a call is on the device, or being rung or dialed through it. */
+  /** Whether a call is on the device, or being placed through it. */
   private hasCall(): boolean {
     return (
       this.activeCall !== null ||
@@ -667,7 +658,6 @@ export class TelephonySession {
     this.device = null;
     device?.destroy();
     this.activeCall = null;
-    this.incomingCall = null;
     this.joiningCall = null;
     this.transferAttempt = null;
     this.addAttempt = null;
@@ -709,7 +699,7 @@ export class TelephonySession {
 
     try {
       const grant = await this.deps.requestOutboundGrant(to, line);
-      // A call that rang meanwhile has taken the phone; it is not ours to end.
+      // A call answered meanwhile has taken the phone; it is not ours to end.
       if (this.disposed || this.activeCall) return;
 
       const call = await device.connect({
@@ -760,11 +750,6 @@ export class TelephonySession {
     const call = this.activeCall;
     if (!call || this.state.isEndingCall) return;
 
-    if (call === this.incomingCall) {
-      this.rejectIncoming();
-      return;
-    }
-
     this.update({ isEndingCall: true, callError: null });
 
     // A call placed to join that has not joined is no leg the controller
@@ -799,28 +784,8 @@ export class TelephonySession {
     call.disconnect();
   }
 
-  answerIncoming(): void {
-    const call = this.incomingCall;
-    if (!call) {
-      this.pendingAnswer = { action: 'accept', at: Date.now() };
-      return;
-    }
-    this.accept(call);
-  }
-
-  rejectIncoming(): void {
-    const call = this.incomingCall;
-    if (!call) {
-      this.pendingAnswer = { action: 'reject', at: Date.now() };
-      return;
-    }
-    this.incomingCall = null;
-    call.reject();
-    this.ended();
-  }
-
   /**
-   * Answers a call that rings by its offer: no device rings for it, so the
+   * Answers a call offered to the user: no device rings for it, so the
    * controller is asked for the call, and the device joins it by placing a
    * call on the grant that comes back. The first to ask gets the grant;
    * anybody else is told who is answering, and the offer says so
@@ -852,7 +817,7 @@ export class TelephonySession {
       // Declined meanwhile, or the session is gone. A grant not used runs
       // out, and the call goes back to the others.
       if (this.disposed || this.offerAnswerAttempt !== attempt) return;
-      // A call that rang or was dialed meanwhile has taken the phone.
+      // A call dialed meanwhile has taken the phone.
       if (this.hasCall()) {
         this.update({ offerAnswer: null });
         return;
@@ -874,7 +839,7 @@ export class TelephonySession {
       isPlacing = true;
       this.update({
         callStatus: 'connecting',
-        // The other party is named by the offer, as for a call that rang.
+        // The other party is named by the offer.
         dialedNumber: null,
         isMuted: false,
         isEndingCall: false,
@@ -900,7 +865,7 @@ export class TelephonySession {
       if (isPlacing) {
         this.update({ callStatus: 'idle' });
       } else if (this.hasCall()) {
-        // A call that rang or was dialed meanwhile has taken the phone.
+        // A call dialed meanwhile has taken the phone.
         this.update({ offerAnswer: null });
         return;
       }
@@ -909,6 +874,9 @@ export class TelephonySession {
         status: 'failed',
         message: messageOf(error, 'The call could not be answered'),
       });
+    } finally {
+      // A device that failed while the controller was asked waited for this
+      // answer; a call placed on it now holds it in turn.
       this.replaceFailedDeviceWhenFree();
     }
   }
@@ -931,6 +899,9 @@ export class TelephonySession {
     this.offerAnswerAttempt = null;
     this.clearOfferAnswerTimer();
     this.update({ offerAnswer: null });
+    // The answer given up will place no call, so a failed device need not
+    // wait for its grant to come back.
+    this.replaceFailedDeviceWhenFree();
   }
 
   /** An Answer that did not become a call: said for a while, then forgotten. */
@@ -949,27 +920,6 @@ export class TelephonySession {
     if (this.offerAnswerTimer !== null) {
       clearTimeout(this.offerAnswerTimer);
       this.offerAnswerTimer = null;
-    }
-  }
-
-  /**
-   * Forgets an answer that is still waiting for the device to ring, for when
-   * the offer it was given for is gone: without this it would be applied to
-   * whichever call rings next inside its window, and pick up a call nobody
-   * asked to take.
-   *
-   * A rejection waiting the same way is kept. The invite for the call that was
-   * just declined can still arrive, and it has to be turned down rather than
-   * ring the phone of somebody who has already said no. That leaves the
-   * rejection with the fault this method cures for the answer: within its
-   * window it turns down whichever call rings, so a second call arriving right
-   * behind a declined one can be declined with it. Declining a call that would
-   * have been offered is the lesser wrong, and only its own leg ends; being put
-   * on a call nobody chose is not.
-   */
-  cancelPendingAnswer(): void {
-    if (this.pendingAnswer?.action === 'accept') {
-      this.pendingAnswer = null;
     }
   }
 
@@ -1453,6 +1403,9 @@ export class TelephonySession {
         roster,
         makesUserHost: makesHost(change),
         settlesAsk: askSettled,
+        isAddedTeammate:
+          roleOnCall({ roster, offer, userId: this.userId }) ===
+          'added-teammate',
       }),
       ...(rosterNotice !== null ? { notice: null } : {}),
       ...(addAnswered || removalSettled ? { callError: null } : {}),
@@ -1533,46 +1486,9 @@ export class TelephonySession {
     return this.activeCall;
   }
 
-  private ring(call: VoiceCall): void {
-    this.clearEndedTimer();
-    this.bind(call);
-    this.incomingCall = call;
-    this.activeCall = call;
-    this.update({
-      callStatus: 'ringing',
-      // The leg's `From` is our own line, never the other party.
-      dialedNumber: null,
-      isMuted: false,
-      isEndingCall: false,
-      callError: null,
-    });
-
-    const pending = this.takePendingAnswer();
-    if (pending === 'accept') {
-      this.accept(call);
-    } else if (pending === 'reject') {
-      this.rejectIncoming();
-    }
-  }
-
-  private takePendingAnswer(): PendingAnswer['action'] | null {
-    const pending = this.pendingAnswer;
-    this.pendingAnswer = null;
-    if (!pending || Date.now() - pending.at > PENDING_ANSWER_TTL_MS) {
-      return null;
-    }
-    return pending.action;
-  }
-
-  private accept(call: VoiceCall): void {
-    this.update({ callStatus: 'connecting' });
-    call.accept();
-  }
-
   private bind(call: VoiceCall): void {
     call.on('accept', (accepted) => {
       this.activeCall = accepted;
-      this.incomingCall = null;
       this.update({
         callStatus: 'connected',
         isMuted: accepted.isMuted(),
@@ -1589,8 +1505,6 @@ export class TelephonySession {
     });
     call.on('mute', (muted) => this.update({ isMuted: muted }));
     call.on('disconnect', () => this.ended());
-    call.on('cancel', () => this.ended());
-    call.on('reject', () => this.ended());
     call.on('error', (error) => {
       // A call that has left the screen has no bar to say it on, and with
       // the phone free it would read as a call that could not be placed.
@@ -1621,7 +1535,6 @@ export class TelephonySession {
       endedCall !== null && endedCall === this.handedOverCall;
 
     this.activeCall = null;
-    this.incomingCall = null;
     this.joiningCall = null;
     this.handedOverCall = null;
     this.lastEndedCall = endedCall;

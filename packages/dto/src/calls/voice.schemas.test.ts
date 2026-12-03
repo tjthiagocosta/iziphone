@@ -220,7 +220,6 @@ describe('answering an offered call', () => {
       conversationUuid: 'conv-1',
       from: '+15555550123',
       to: '+15555550100',
-      ring: 'offer',
     };
 
     expect(RingingOffersResponseSchema.parse({ offers: [offer] })).toEqual({

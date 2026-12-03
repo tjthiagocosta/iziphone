@@ -10,6 +10,7 @@
 
 import { test as base, expect, type Page } from '@playwright/test';
 import {
+  AnswerOfferResponseSchema,
   AuthMeResponseSchema,
   AuthTokenResponseSchema,
   AvailabilityLookupResponseSchema,
@@ -77,8 +78,8 @@ export class Softphone {
   }
 
   /**
-   * The hold button of the call bar. The bar is there from the first ring;
-   * hold is only enabled once the call is connected.
+   * The hold button of the call bar. The bar is there from the moment the
+   * call is answered; hold is only enabled once the call is connected.
    */
   get hold() {
     return this.page.getByRole('button', { name: 'Hold' });
@@ -117,26 +118,6 @@ export class Softphone {
       }
       device.refuseToken();
     });
-  }
-
-  /**
-   * Twilio delivers the invite of the call the controller offered. The
-   * controller dials the agent's leg from the line the call came in on, so
-   * that is the leg's `From`, never the caller's number.
-   */
-  async invite(callSid: string): Promise<void> {
-    await this.page.evaluate(
-      ([line, sid]) => {
-        const device = window.fakeVoice?.devices.at(-1);
-        if (!device) {
-          throw new Error(
-            'The softphone has no device yet. Wait for it to be online first.',
-          );
-        }
-        device.invite(line, sid);
-      },
-      [department.line, callSid] as const,
-    );
   }
 
   /**
@@ -207,6 +188,22 @@ export class Softphone {
     });
   }
 }
+
+/**
+ * Where the softphone asks the controller for a call it was offered, when
+ * the agent presses Answer. Nothing rings the device for any call: the
+ * softphone joins the call by placing its own on the grant it is given.
+ */
+export function answerRoute(conversationUuid: string): string {
+  return `POST /api/voice/offers/${conversationUuid}/answer`;
+}
+
+/** The controller's answer that the call offered is the agent's to join. */
+export const answerGranted = ok(AnswerOfferResponseSchema, {
+  outcome: 'granted',
+  grant: 'an-answer-grant',
+  expiresInSeconds: 10,
+});
 
 /** The department list as the API answers it when it can. */
 export const departmentsLoaded = ok(UserDepartmentsResponseSchema, {

@@ -283,7 +283,12 @@ export class TelephonyService {
     await client.api.accounts(config.accountSid).fetch();
   }
 
-  /** Access token for the browser softphone; lets it place and receive calls. */
+  /**
+   * Access token for the browser softphone. It may place calls, which is how
+   * it dials out and how it answers an offer, and may not receive any: a call
+   * offered to a user rings by its offer, so a call placed to `client:` must
+   * ring nobody.
+   */
   generateClientJwt(identity: string): string {
     const { config } = this.requireVoice();
     const { AccessToken } = twilio.jwt;
@@ -297,7 +302,7 @@ export class TelephonyService {
     token.addGrant(
       new AccessToken.VoiceGrant({
         outgoingApplicationSid: config.twimlAppSid,
-        incomingAllow: true,
+        incomingAllow: false,
       }),
     );
 

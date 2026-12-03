@@ -2,7 +2,8 @@
  * What `@twilio/voice-sdk` resolves to in a browser test build (see
  * `src/lib/e2e-build.ts`). It runs inside the page, in place of the SDK, and
  * does what a test tells it to through `window.fakeVoice`: register or hang,
- * have Twilio refuse the token, deliver an invite.
+ * have Twilio refuse the token, connect a call the app placed. Nothing rings
+ * a device: the app answers a call by placing one of its own into it.
  *
  * It implements the session's own `VoiceDevice` and `VoiceCall`, so the type
  * checker says when the app starts using a part of the SDK this does not have.
@@ -72,23 +73,14 @@ export class Call implements VoiceCall {
     return this;
   }
 
-  accept(): void {
-    this.state = 'open';
-    this.listeners.tell('accept', this);
-  }
-
   /**
-   * Twilio connects a call the app placed. The SDK names the leg only then,
-   * and under `CallSID`, not the `CallSid` of a call that rang in.
+   * Twilio connects a call the app placed. The SDK names the leg then,
+   * under `CallSID`.
    */
   connectAs(callSid: string): void {
     this.parameters.CallSID = callSid;
-    this.accept();
-  }
-
-  reject(): void {
-    this.state = 'closed';
-    this.listeners.tell('reject');
+    this.state = 'open';
+    this.listeners.tell('accept', this);
   }
 
   disconnect(): void {
@@ -183,13 +175,5 @@ export class Device implements VoiceDevice {
       code: 31005,
       message: 'ConnectionError (31005): Error sent from gateway in HANGUP',
     });
-  }
-
-  /** Twilio delivers the invite of an incoming call. */
-  invite(from: string, callSid: string): Call {
-    const call = new Call({ From: from, CallSid: callSid });
-    this.calls.push(call);
-    this.listeners.tell('incoming', call);
-    return call;
   }
 }

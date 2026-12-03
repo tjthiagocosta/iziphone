@@ -1,4 +1,4 @@
-import { department, expect, test } from './app';
+import { answerGranted, answerRoute, department, expect, test } from './app';
 
 const CALLER = '+15550100123';
 
@@ -24,9 +24,11 @@ test('a softphone whose token Twilio refuses comes back by itself', async ({
 
 test('a softphone is not replaced while a call is on it', async ({
   page,
+  api,
   callController,
   softphone,
 }) => {
+  api.answer(answerRoute('CA-incoming-1'), answerGranted);
   await page.goto('/app/inbox');
   await expect(
     softphone.status('Online - Ready to receive calls'),
@@ -36,8 +38,10 @@ test('a softphone is not replaced while a call is on it', async ({
     from: CALLER,
     to: department.line,
   });
-  await softphone.invite('CA-leg-1');
-  await page.getByRole('button', { name: 'Answer' }).click();
+  const card = page.getByRole('alertdialog');
+  await card.getByRole('button', { name: 'Answer' }).click();
+  await expect(card).toBeHidden();
+  await softphone.placedCallConnects('CA-leg-1');
   await expect(softphone.hold).toBeEnabled();
 
   await softphone.refuseToken();

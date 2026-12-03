@@ -8,8 +8,9 @@ import { department, expect, failure, ok, test } from './app';
 const CALLER = '+15550100123';
 
 /*
- * A call from outside rings by its offer: the controller rings no device for
- * it, and the softphone joins the call when the agent answers.
+ * A call rings by its offer: the controller rings no device for it, and the
+ * softphone joins the call when the agent answers. A call from outside, a
+ * transfer, an ask and an add are all offered this way.
  */
 const offer = {
   conversationUuid: 'CA-incoming-1',
@@ -18,7 +19,6 @@ const offer = {
   routingType: 'DEPARTMENT',
   departmentId: department.id,
   departmentName: department.name,
-  ring: 'offer',
 } as const;
 
 const ANSWER = `POST /api/voice/offers/${offer.conversationUuid}/answer`;
@@ -222,6 +222,50 @@ test('the card stays when the controller withdraws another call', async ({
   await expect(call).toBeVisible();
   await expect(call).toContainText('(555) 010-0123');
 });
+
+for (const { kind, bringing, introduction } of [
+  {
+    kind: 'transfer',
+    bringing: { transferredBy: { userId: 'user-jordan' } },
+    introduction: 'Transferred by Jordan Hale',
+  },
+  {
+    kind: 'add',
+    bringing: { addedBy: { userId: 'user-jordan' } },
+    introduction: 'Jordan Hale is adding you to a call',
+  },
+] as const) {
+  test(`a ${kind} the controller withdraws closes its card`, async ({
+    page,
+    api,
+    callController,
+    softphone,
+  }) => {
+    api.answer(
+      'GET /api/user/teammates',
+      ok(TeammatesResponseSchema, {
+        teammates: [
+          { id: 'user-jordan', name: 'Jordan Hale', departments: ['Support'] },
+        ],
+      }),
+    );
+    await page.reload();
+    await expect(
+      softphone.status('Online - Ready to receive calls'),
+    ).toBeVisible();
+    await callController.send('incoming_call', { ...offer, ...bringing });
+    const call = page.getByRole('alertdialog');
+    await expect(call).toContainText(introduction);
+
+    // Jordan called it off, or it rang out.
+    await callController.send('call_offer_withdrawn', {
+      conversationUuid: offer.conversationUuid,
+    });
+
+    await expect(call).toBeHidden();
+    expect(api.timesAsked(ANSWER)).toBe(0);
+  });
+}
 
 test('a call that was taken by the time it is answered closes the card', async ({
   page,

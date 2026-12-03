@@ -55,7 +55,6 @@ const ringingOffer: IncomingCall = {
   conversationUuid: 'CAcall1',
   from: '+15555550101',
   to: '+15555550102',
-  ring: 'offer',
 };
 
 function buildFlow() {

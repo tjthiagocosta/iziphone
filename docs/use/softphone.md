@@ -316,6 +316,10 @@ Hold, Transfer and Add are not there, and nobody can be removed from your
 list: the call stays your teammate's. If they call the add off, or it stops
 ringing before you answer, the card goes away.
 
+When your teammate puts the call on hold, you hear the hold music too, and
+your bar's status line reads "On hold" with the call's length, as theirs
+does. When they resume, it goes back to the call's length.
+
 ## Related
 
 - [Voicemail and recordings](voicemail-and-recordings.md)

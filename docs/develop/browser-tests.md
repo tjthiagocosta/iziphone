@@ -63,15 +63,25 @@ to steer:
 | --- | --- | --- |
 | `api` | The API, and the call controller's HTTP routes | Say what a route answers: `api.answer('GET /api/user/departments', failure(503, '…'))`. Several answers are given in order and the last one repeats. `refusal(409, 'target-busy', '…')` answers as the controller does when it turns a call control down, with its `code`. `api.timesAsked(route)` counts the requests, and `api.bodiesSent(route)` gives the JSON bodies the page sent to it. |
 | `callController` | The call controller's socket | Say what the controller would: `await callController.send('incoming_call', {…})`, which waits for the page's socket first. `callController.received` is what the softphone sent back, such as `call_reject`. `await callController.dropConnections()` cuts the page's socket as a network drop would and waits for it to reconnect by itself. |
-| `softphone` | Twilio | Have Twilio deliver an invite, connect a call the softphone placed (`placedCallConnects`), refuse the token, never finish a registration, or hang up the other side; and read the softphone's status and what it placed its latest call with (`placedCall`). These fail when there is no device or call to act on, so wait for the softphone to be online first. |
+| `softphone` | Twilio | Have Twilio connect a call the softphone placed (`placedCallConnects`), a dial or the call that joins one it answered, refuse the token, never finish a registration, or hang up the other side; and read the softphone's status and what it placed its latest call with (`placedCall`). These fail when there is no device or call to act on, so wait for the softphone to be online first. |
+
+Nothing rings the device: the softphone answers every call it is offered,
+from outside or from a teammate's transfer, ask or add, by asking the
+controller for it and placing its own call into it. `answerRoute(conversation)`
+is the route that asks, and `answerGranted` the controller's yes.
 
 A test of the admin console calls `signInAsAdmin(api)` before it opens a
 page, which makes the person signed in the administrator instead of the
 agent; `remove-a-number.e2e.ts` shows it in use.
 
 ```ts
-import { AnswerOfferResponseSchema } from '@repo/dto';
-import { department, expect, ok, test } from './app';
+import {
+  answerGranted,
+  answerRoute,
+  department,
+  expect,
+  test,
+} from './app';
 
 test('an incoming call can be answered while the dialer is open', async ({
   page,
@@ -79,14 +89,7 @@ test('an incoming call can be answered while the dialer is open', async ({
   callController,
   softphone,
 }) => {
-  api.answer(
-    'POST /api/voice/offers/CA-incoming-1/answer',
-    ok(AnswerOfferResponseSchema, {
-      outcome: 'granted',
-      grant: 'an-answer-grant',
-      expiresInSeconds: 10,
-    }),
-  );
+  api.answer(answerRoute('CA-incoming-1'), answerGranted);
   await page.goto('/app/inbox');
   // The softphone cannot place the call that answers before it is up.
   await expect(
@@ -94,25 +97,26 @@ test('an incoming call can be answered while the dialer is open', async ({
   ).toBeVisible();
   await page.getByRole('button', { name: 'Make a call' }).click();
 
-  // A call from outside rings by its offer: no device is rung for it.
+  // The call rings by its offer: no device is rung for it.
   await callController.send('incoming_call', {
     conversationUuid: 'CA-incoming-1',
     from: '+15550100123',
     to: department.line,
-    ring: 'offer',
   });
-  await page.getByRole('button', { name: 'Answer' }).click();
+  const card = page.getByRole('alertdialog');
+  await card.getByRole('button', { name: 'Answer' }).click();
+  // The card goes as the softphone places its call into the one offered.
+  await expect(card).toBeHidden();
   await softphone.placedCallConnects('CA-leg-1');
 
   await expect(softphone.hold).toBeEnabled();
 });
 ```
 
-Every ring is by the offer, a call a teammate brings the agent into (a
-transfer, an ask, an add) included: the controller never has Twilio ring the
-device. The tests for those three still build their offers without
-`ring: 'offer'` and ring the device with `softphone.invite('CA-leg-1')`;
-they are to move to the offer as above.
+A transfer, an ask and an add are answered the same way, with
+`transferredBy` or `addedBy` on the offer; `call-bar.e2e.ts`,
+`transfer-ask-first.e2e.ts` and `add-a-party.e2e.ts` do it in their own
+`answerCall`, `onACall` and `answerTheAsk`.
 
 ## Rules for a test
 

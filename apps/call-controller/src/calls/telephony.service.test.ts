@@ -678,6 +678,19 @@ describe('TelephonyService', () => {
     expect(jwt.split('.')).toHaveLength(3);
   });
 
+  test('the softphone token places calls and receives none', () => {
+    const { telephony } = createFakeTelephony();
+
+    const [, payload = ''] = telephony.generateClientJwt('user-1').split('.');
+    const { grants } = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8'),
+    );
+
+    expect(grants.identity).toBe('user-1');
+    expect(grants.voice.outgoing.application_sid).toEqual(expect.any(String));
+    expect(grants.voice.incoming).toBeUndefined();
+  });
+
   test('records the telephony identity with the API', async () => {
     const { telephony } = createFakeTelephony();
 

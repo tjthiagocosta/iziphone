@@ -1,9 +1,8 @@
 /*
- * The sound of a call that rings by its offer. Twilio's device plays its own
- * ring for a call it is rung for; nothing rings the device for these, so the
- * softphone makes the sound itself: the two tones of a telephone ring, two
- * seconds on and four off, generated here so that there is no file to ship
- * or to fail to load.
+ * The sound of a call offered to the user. Nothing rings the Twilio device
+ * for it, so the softphone makes the sound itself: the two tones of a
+ * telephone ring, two seconds on and four off, generated here so that there
+ * is no file to ship or to fail to load.
  */
 
 /** The part of the Web Audio API the ringtone uses. */

@@ -12,6 +12,13 @@ import { EntityIdSchema, IsoDateTimeSchema } from '../common/primitives.js';
 
 // Server → client
 
+/**
+ * A call offered to this user. The offer is the ring: nothing else rings the
+ * softphone, which shows the card, plays the ringtone and answers by placing
+ * its own call into the conversation
+ * (`POST /api/voice/offers/:conversationUuid/answer`). An inbound call, a
+ * transfer, an ask and an added teammate are all offered this way.
+ */
 export const IncomingCallSchema = z.object({
   conversationUuid: z.string(),
   from: z.string(),
@@ -38,16 +45,6 @@ export const IncomingCallSchema = z.object({
    * person. `from` is still the customer; the agent stays on the call.
    */
   addedBy: z.object({ userId: z.string() }).optional(),
-  /**
-   * Set when this offer is the ring itself: nothing else will ring the
-   * softphone, which shows the card, plays the ringtone and answers by
-   * placing its own call into the conversation
-   * (`POST /api/voice/offers/:conversationUuid/answer`). The controller sets
-   * it on every offer it sends, a transfer, an ask and an added teammate
-   * included: the provider no longer rings a softphone. An offer without it
-   * is one the device would be rung for as well.
-   */
-  ring: z.literal('offer').optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
@@ -55,8 +52,7 @@ export const IncomingCallSchema = z.object({
  * The offer of this call is over for this user: somebody else answered, the
  * ring ran out, the caller went, they declined or answered it in another
  * window, or the transfer, ask or add it rang them for was called off,
- * failed or ended with the call. Sent only for an offer that was the ring
- * itself.
+ * failed or ended with the call.
  */
 export const CallOfferWithdrawnSchema = z.object({
   conversationUuid: z.string(),

@@ -340,24 +340,30 @@ export function handoverNoticeOf(change: RosterChange): RosterNotice | null {
 }
 
 /**
- * Whether the customer is on hold once a roster is shown. Its `held` is
- * taken as the truth only when it makes the user the host, who had no hold
- * of their own until then, or settles an ask whose outcome was missed;
- * otherwise the softphone's own hold stands, so a roster that crossed the
- * user's own hold or resume on its way never undoes it.
+ * Whether the call is on hold for the user once a roster is shown. Its
+ * `held` is taken as the truth in three cases: when it makes the user the
+ * host, who had no hold of their own until then; when it settles an ask
+ * whose outcome was missed; and when it names the user the added teammate,
+ * who has no hold button and is held only by the host. Otherwise the
+ * softphone's own hold stands, so a roster that crossed the user's own hold
+ * or resume on its way never undoes it.
  */
 export function holdAfterRoster({
   isOnHold,
   roster,
   makesUserHost,
   settlesAsk,
+  isAddedTeammate,
 }: {
   isOnHold: boolean;
   roster: CallParties;
   makesUserHost: boolean;
   settlesAsk: boolean;
+  isAddedTeammate: boolean;
 }): boolean {
-  return makesUserHost || settlesAsk ? roster.held === true : isOnHold;
+  return makesUserHost || settlesAsk || isAddedTeammate
+    ? roster.held === true
+    : isOnHold;
 }
 
 /**

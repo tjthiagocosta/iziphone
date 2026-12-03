@@ -3392,8 +3392,10 @@ export class CallFlow {
       await this.deps.realtime.withdrawOffer(userIds, conversationUuid);
     } catch (error) {
       // Not retried: the ring is over in the state, which is what decides
-      // who may answer. The card stays until the softphone gives it up, and
-      // an Answer pressed on it is told the call is gone.
+      // who may answer. The offer carries no deadline, so the card stays,
+      // ringing, until the call ends, another offer takes its place, the
+      // user presses Answer (told the call is gone) or Decline, or the
+      // socket reconnects and reads back the rings still running.
       this.deps.log.warn(
         { err: error, conversationUuid, userIds },
         'Failed to tell softphones that a call no longer rings them',
@@ -4374,9 +4376,9 @@ function teammateRingOf(state: CallState, from: Date): TeammateRing {
   return { from, seconds, until: new Date(from.getTime() + seconds * 1000) };
 }
 
-/** The offer of a call that is the ring itself; see `IncomingCallSchema`. */
+/** The offer an inbound call rings a user by; see `IncomingCallSchema`. */
 function ringOfferOf(state: CallState): IncomingCall {
-  return { ...incomingCallOf(state), ring: 'offer' };
+  return incomingCallOf(state);
 }
 
 /** The offer a user's softphone was sent for the ring it is, to read back. */

@@ -11,6 +11,8 @@ import {
 } from '@repo/dto';
 import {
   agent,
+  answerGranted,
+  answerRoute,
   department,
   expect,
   ok,
@@ -18,6 +20,7 @@ import {
   type Softphone,
   test,
 } from './app';
+import type { FakeApi } from './fakes/api';
 import type { FakeCallController } from './fakes/call-controller';
 
 /*
@@ -101,11 +104,13 @@ function barNotice(page: Page) {
 /** The agent at the desk, with Jordan on the team and the call answered. */
 async function onACall({
   page,
+  api,
   softphone,
   callController,
   theOffer = offer,
 }: {
   page: Page;
+  api: FakeApi;
   softphone: Softphone;
   callController: FakeCallController;
   theOffer?: typeof offer & { addedBy?: { userId: string } };
@@ -114,12 +119,13 @@ async function onACall({
   await expect(
     softphone.status('Online - Ready to receive calls'),
   ).toBeVisible();
+  api.answer(answerRoute(CONVERSATION), answerGranted);
   await callController.send('incoming_call', theOffer);
-  await softphone.invite(LEG);
-  await page
-    .getByRole('alertdialog')
-    .getByRole('button', { name: 'Answer' })
-    .click();
+  const card = page.getByRole('alertdialog');
+  await card.getByRole('button', { name: 'Answer' }).click();
+  // The softphone places its call into the one offered, and Twilio connects it.
+  await expect(card).toBeHidden();
+  await softphone.placedCallConnects(LEG);
   await expect(control(page, 'Mute')).toBeEnabled();
 }
 
@@ -146,7 +152,7 @@ test.describe('the agent on the call', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await addJordan(page);
 
@@ -185,7 +191,7 @@ test.describe('the agent on the call', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await control(page, 'Add').click();
     await page
@@ -233,7 +239,7 @@ test.describe('the agent on the call', () => {
         totalPages: 1,
       }),
     );
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await control(page, 'Add').click();
     await page
@@ -258,10 +264,11 @@ test.describe('the agent on the call', () => {
 
   test('an add that was declined names who declined, and the call can take another', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await addJordan(page);
     await callController.send(
       'call_parties',
@@ -286,7 +293,7 @@ test.describe('the agent on the call', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await addJordan(page);
     await callController.send(
       'call_parties',
@@ -344,7 +351,7 @@ test.describe('the agent on the call', () => {
         held: false,
       }),
     );
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     // Nobody is added to a call nobody can hear.
     await control(page, 'Hold').click();
@@ -378,10 +385,11 @@ test.describe('the agent on the call', () => {
 
   test('a roster older than the one shown changes nothing', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await addJordan(page);
     await callController.send(
       'call_parties',
@@ -402,10 +410,11 @@ test.describe('the agent on the call', () => {
 
   test('the customer leaving leaves the agent talking to the added party', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await addJordan(page);
     await callController.send(
       'call_parties',
@@ -431,7 +440,7 @@ test.describe('the agent on the call', () => {
       ADD,
       refusal(409, 'target-busy', 'That teammate is on another call'),
     );
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await addJordan(page);
 
@@ -442,10 +451,11 @@ test.describe('the agent on the call', () => {
 
   test('an ordinary call has no list of people', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await expect(control(page, 'Add')).toBeEnabled();
     await expect(peopleButton(page)).toHaveCount(0);
@@ -453,11 +463,12 @@ test.describe('the agent on the call', () => {
 
   test('on a narrow screen every control stays on one row inside the bar', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
     await page.setViewportSize({ width: 360, height: 740 });
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     const bar = await callBar(page).boundingBox();
     expect(bar).not.toBeNull();
@@ -494,6 +505,7 @@ test.describe('the teammate who was added', () => {
 
   test('is told who is adding them, and on the call can only mute, dial keys and leave', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
@@ -504,8 +516,10 @@ test.describe('the teammate who was added', () => {
     await callController.send('incoming_call', addedOffer);
     const card = page.getByRole('alertdialog');
     await expect(card).toContainText('Jordan Hale is adding you to a call');
-    await softphone.invite(LEG);
+    api.answer(answerRoute(CONVERSATION), answerGranted);
     await card.getByRole('button', { name: 'Answer' }).click();
+    await expect(card).toBeHidden();
+    await softphone.placedCallConnects(LEG);
     await expect(control(page, 'Mute')).toBeEnabled();
 
     await expect(control(page, 'Keypad')).toBeEnabled();
@@ -530,6 +544,56 @@ test.describe('the teammate who was added', () => {
     await expect(list).toContainText('You');
     await expect(list).toContainText('Jordan Hale');
     await expect(list.getByRole('button', { name: /^Remove/ })).toHaveCount(0);
+  });
+
+  test('hears the hold while the host holds the call, and the bar says so until the host resumes', async ({
+    page,
+    api,
+    softphone,
+    callController,
+  }) => {
+    await onACall({
+      page,
+      api,
+      softphone,
+      callController,
+      theOffer: addedOffer,
+    });
+    const jordanHosting: CallParty = {
+      role: 'host',
+      userId: jordan.id,
+      status: 'on-call',
+    };
+    const agentAdded: CallParty = {
+      role: 'added-teammate',
+      userId: agent.id,
+      status: 'on-call',
+    };
+    await callController.send(
+      'call_parties',
+      roster(2, [customer, jordanHosting, agentAdded]),
+    );
+    await expect(callBar(page)).not.toContainText('On hold');
+
+    // Jordan holds the call.
+    await callController.send(
+      'call_parties',
+      CallPartiesSchema.parse({
+        ...roster(3, [customer, jordanHosting, agentAdded]),
+        held: true,
+      }),
+    );
+    await expect(callBar(page)).toContainText(/On hold · \d+:\d\d/);
+    // The hold is the host's: the added teammate still has no button for it.
+    await expect(control(page, 'Hold')).toHaveCount(0);
+
+    // Jordan resumes.
+    await callController.send(
+      'call_parties',
+      roster(4, [customer, jordanHosting, agentAdded]),
+    );
+    await expect(callBar(page)).not.toContainText('On hold');
+    await expect(callBar(page)).toContainText('(555) 010-0123 and Jordan Hale');
   });
 
   test('an offer called off before they answer goes away', async ({

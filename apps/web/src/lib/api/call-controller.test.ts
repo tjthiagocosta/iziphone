@@ -248,7 +248,6 @@ describe('fetchRingingOffers', () => {
       conversationUuid: 'CAconv1',
       from: '+15550100123',
       to: '+15550100111',
-      ring: 'offer',
     };
     const fetchMock = stubFetch(() => ({ offers: [offer] }));
 

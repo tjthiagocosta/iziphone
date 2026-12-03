@@ -12,7 +12,6 @@ import {
   ENDED_DISPLAY_MS,
   getCallSid,
   OFFER_ANSWER_NOTICE_MS,
-  PENDING_ANSWER_TTL_MS,
   REGISTRATION_BOUND_MS,
   readsRosterBack,
   STEADY_REGISTRATION_MS,
@@ -37,13 +36,10 @@ class FakeCall extends EventEmitter implements VoiceCall {
   parameters: Record<string, string>;
   private muted = false;
   private currentStatus = 'pending';
+  /** Twilio connected the call this device placed. */
   accept = vi.fn(() => {
     this.currentStatus = 'open';
     this.emit('accept', this);
-  });
-  reject = vi.fn(() => {
-    this.currentStatus = 'closed';
-    this.emit('reject');
   });
   disconnect = vi.fn(() => {
     // Twilio's call does nothing, and says nothing, once it has closed.
@@ -158,6 +154,23 @@ async function startedSession(overrides: Partial<TelephonySessionDeps> = {}) {
   return context;
 }
 
+/**
+ * Answers an offer the way the softphone does, since nothing rings the
+ * device: the controller grants the call, the device places one into it, and
+ * Twilio connects it. Resolves to the call the device placed.
+ */
+async function answeredCall(
+  device: FakeDevice,
+  session: TelephonySession,
+  parameters: Record<string, string> = { CallSid: 'CA_in' },
+): Promise<FakeCall> {
+  const call = new FakeCall(parameters);
+  device.nextCall = call;
+  await session.answerOffer('CAconv1');
+  call.accept();
+  return call;
+}
+
 /** A promise the test settles when it chooses, to order what arrives when. */
 function deferred<T>() {
   let resolve: (value: T) => void = () => {};
@@ -180,16 +193,16 @@ function httpError(status: number, message: string): Error {
 }
 
 describe('getCallSid', () => {
-  test('prefers the SID Twilio assigns to an accepted outgoing call', () => {
+  test('reads the SID Twilio sets once it answers a call this device placed', () => {
     expect(
-      getCallSid({ parameters: { CallSID: 'CA_out' } } as unknown as VoiceCall),
+      getCallSid({ parameters: { CallSid: 'CA_out' } } as unknown as VoiceCall),
     ).toBe('CA_out');
   });
 
-  test('reads the SID of an incoming call', () => {
+  test('reads the SID under CallSID as well', () => {
     expect(
-      getCallSid({ parameters: { CallSid: 'CA_in' } } as unknown as VoiceCall),
-    ).toBe('CA_in');
+      getCallSid({ parameters: { CallSID: 'CA_out' } } as unknown as VoiceCall),
+    ).toBe('CA_out');
   });
 
   test('has none before Twilio assigned one', () => {
@@ -213,7 +226,6 @@ describe('readsRosterBack', () => {
     }
     for (const callStatus of [
       'idle',
-      'ringing',
       'ringing-out',
       'disconnecting',
       'disconnected',
@@ -508,9 +520,7 @@ describe('TelephonySession', () => {
 
     test('says nothing of an error on the device about the call on it', async () => {
       const { device, session } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in', From: line });
-      device.emit('incoming', call);
-      session.answerIncoming();
+      const call = await answeredCall(device, session);
 
       device.emit('error', new Error('31003: Media issue'), call);
 
@@ -774,9 +784,7 @@ describe('TelephonySession', () => {
     test('never ends a connected call: the device is replaced once the call is over', async () => {
       const context = await startedSession();
       const first = context.device;
-      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
-      first.emit('incoming', call);
-      context.session.answerIncoming();
+      const call = await answeredCall(first, context.session);
 
       first.emit('error', tokenExpired());
       first.emit('registering');
@@ -807,9 +815,7 @@ describe('TelephonySession', () => {
         context.devices.push(device);
         return device;
       });
-      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
-      first.emit('incoming', call);
-      context.session.answerIncoming();
+      const call = await answeredCall(first, context.session);
 
       first.emit('error', tokenExpired());
       first.emit('registering');
@@ -828,25 +834,6 @@ describe('TelephonySession', () => {
       expect(second.destroy).toHaveBeenCalledOnce();
       expect(context.devices).toHaveLength(3);
       expect(context.state.deviceStatus).toBe('ready');
-    });
-
-    test('never replaces a device that is ringing', async () => {
-      const context = await startedSession();
-      const first = context.device;
-      const call = new FakeCall({ CallSid: 'CA_in', From: '+15550100100' });
-      first.emit('incoming', call);
-
-      first.emit('error', tokenExpired());
-      await vi.advanceTimersByTimeAsync(LONGEST_WAIT_MS);
-
-      expect(first.destroy).not.toHaveBeenCalled();
-      expect(context.state.callStatus).toBe('ringing');
-
-      context.session.rejectIncoming();
-      await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
-
-      expect(first.destroy).toHaveBeenCalledOnce();
-      expect(context.devices).toHaveLength(2);
     });
 
     test('never replaces a device a call is being dialed through', async () => {
@@ -914,149 +901,6 @@ describe('TelephonySession', () => {
 
       expect(context.devices).toHaveLength(1);
       expect(context.deps.fetchVoiceToken).toHaveBeenCalledOnce();
-    });
-  });
-
-  describe('incoming calls', () => {
-    test('rings, then connects when the user answers', async () => {
-      const { device, session } = await startedSession();
-      // Twilio rings the agent's leg from our own line.
-      const call = new FakeCall({ CallSid: 'CA_in', From: line });
-
-      device.emit('incoming', call);
-      expect(session.getState()).toMatchObject({
-        callStatus: 'ringing',
-        dialedNumber: null,
-      });
-
-      session.answerIncoming();
-      expect(call.accept).toHaveBeenCalledOnce();
-      expect(session.getState()).toMatchObject({
-        callStatus: 'connected',
-        isMuted: false,
-      });
-    });
-
-    test('rejects a call the user declines and clears the UI after a moment', async () => {
-      const { device, session } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      session.rejectIncoming();
-
-      expect(call.reject).toHaveBeenCalledOnce();
-      expect(session.getState().callStatus).toBe('disconnected');
-
-      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
-      expect(session.getState()).toMatchObject({
-        callStatus: 'idle',
-        dialedNumber: null,
-      });
-    });
-
-    test('applies an answer given before Twilio rang the device', async () => {
-      const { device, session } = await startedSession();
-
-      session.answerIncoming();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      expect(call.accept).toHaveBeenCalledOnce();
-      expect(session.getState().callStatus).toBe('connected');
-    });
-
-    test('applies a rejection given before Twilio rang the device', async () => {
-      const { device, session } = await startedSession();
-
-      session.rejectIncoming();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      expect(call.reject).toHaveBeenCalledOnce();
-    });
-
-    test('a cancelled early answer is not applied to the call that rings next', async () => {
-      const { device, session } = await startedSession();
-      session.answerIncoming();
-
-      session.cancelPendingAnswer();
-      const otherCall = new FakeCall({ CallSid: 'CA_other' });
-      device.emit('incoming', otherCall);
-
-      expect(otherCall.accept).not.toHaveBeenCalled();
-      expect(session.getState().callStatus).toBe('ringing');
-    });
-
-    test('cancelling an answer keeps an early rejection, which the invite still gets', async () => {
-      const { device, session } = await startedSession();
-      session.rejectIncoming();
-
-      session.cancelPendingAnswer();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      expect(call.reject).toHaveBeenCalledOnce();
-    });
-
-    test('cancelling leaves the next answer alone', async () => {
-      const { device, session } = await startedSession();
-
-      session.cancelPendingAnswer();
-      session.answerIncoming();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      expect(call.accept).toHaveBeenCalledOnce();
-    });
-
-    test('forgets an early answer once it is stale', async () => {
-      const { device, session } = await startedSession();
-
-      session.answerIncoming();
-      vi.advanceTimersByTime(PENDING_ANSWER_TTL_MS + 1);
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      expect(call.accept).not.toHaveBeenCalled();
-      expect(session.getState().callStatus).toBe('ringing');
-    });
-
-    test('ends the ring when the caller hangs up first', async () => {
-      const { device, session } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      call.emit('cancel');
-
-      expect(session.getState().callStatus).toBe('disconnected');
-    });
-
-    test('hanging up while ringing rejects instead of asking the controller', async () => {
-      const { device, session, deps } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
-
-      await session.hangUp();
-
-      expect(call.reject).toHaveBeenCalledOnce();
-      expect(deps.requestHangup).not.toHaveBeenCalled();
-    });
-
-    test('a new ring during the ended display replaces it', async () => {
-      const { device, session } = await startedSession();
-      const first = new FakeCall({ CallSid: 'CA_1' });
-      device.emit('incoming', first);
-      first.emit('cancel');
-      expect(session.getState().callStatus).toBe('disconnected');
-
-      const second = new FakeCall({ CallSid: 'CA_2', From: line });
-      device.emit('incoming', second);
-      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
-
-      expect(session.getState()).toMatchObject({
-        callStatus: 'ringing',
-        dialedNumber: null,
-      });
     });
   });
 
@@ -1156,21 +1000,22 @@ describe('TelephonySession', () => {
       expect(device.connect).toHaveBeenCalledOnce();
     });
 
-    test('a call that rings while the grant is asked for keeps the phone; the grant is not used', async () => {
+    test('an offer answered while the grant is asked for is not taken: the dial keeps the phone', async () => {
       const { device, session, deps } = await startedSession();
       const grant = deferred<string>();
       vi.mocked(deps.requestOutboundGrant).mockReturnValueOnce(grant.promise);
 
       const dialing = session.makeCall('+15550100199', line);
-      device.emit('incoming', new FakeCall({ From: line }));
+      await session.answerOffer('CAconv1');
       grant.resolve('a-grant-token');
       await dialing;
 
-      expect(device.connect).not.toHaveBeenCalled();
-      // The number dialed is not the other party of the call that rang.
+      expect(deps.requestAnswerGrant).not.toHaveBeenCalled();
+      expect(device.connect).toHaveBeenCalledOnce();
       expect(session.getState()).toMatchObject({
-        callStatus: 'ringing',
-        dialedNumber: null,
+        callStatus: 'connecting',
+        dialedNumber: '+15550100199',
+        offerAnswer: null,
       });
     });
 
@@ -1342,11 +1187,12 @@ describe('TelephonySession', () => {
       });
 
       test.each(['ended the call', 'failed'])(
-        'a controller that %s once the next call rings leaves that call alone',
+        'a controller that %s once the next call is being answered leaves that call alone',
         async (outcome) => {
           const { device, session, answer, ending } = await endingCall();
-          const next = new FakeCall({ CallSid: 'CA_in', From: line });
-          device.emit('incoming', next);
+          const next = new FakeCall({ CallSid: 'CA_in' });
+          device.nextCall = next;
+          await session.answerOffer('CAconv1');
 
           if (outcome === 'failed') {
             answer.reject(new Error('Request failed with status 502'));
@@ -1357,12 +1203,12 @@ describe('TelephonySession', () => {
 
           expect(next.disconnect).not.toHaveBeenCalled();
           expect(session.getState()).toMatchObject({
-            callStatus: 'ringing',
+            callStatus: 'connecting',
             dialedNumber: null,
             callError: null,
           });
-          session.answerIncoming();
-          expect(next.accept).toHaveBeenCalledOnce();
+          next.accept();
+          expect(session.getState().callStatus).toBe('connected');
         },
       );
     });
@@ -1371,9 +1217,7 @@ describe('TelephonySession', () => {
   describe("the phone's problem and the call's", () => {
     test("a refused token is the phone's, not the call's", async () => {
       const { device, session } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in', From: line });
-      device.emit('incoming', call);
-      session.answerIncoming();
+      await answeredCall(device, session);
 
       device.emit(
         'error',
@@ -1425,9 +1269,7 @@ describe('TelephonySession', () => {
         callError: null,
       });
 
-      const second = new FakeCall({ CallSid: 'CA_in', From: line });
-      device.emit('incoming', second);
-      session.answerIncoming();
+      await answeredCall(device, session);
       first.emit('error', new Error('31003: Media issue'));
 
       expect(session.getState()).toMatchObject({
@@ -1461,14 +1303,14 @@ describe('TelephonySession', () => {
       });
     });
 
-    test('a call that was not placed gives way to the next call that rings', async () => {
-      const { device, session } = await startedSession();
+    test('a call that was not placed gives way to the next offer answered', async () => {
+      const { session } = await startedSession();
       await session.makeCall('+15550100199', '');
 
-      device.emit('incoming', new FakeCall({ CallSid: 'CA_in', From: line }));
+      await session.answerOffer('CAconv1');
 
       expect(session.getState()).toMatchObject({
-        callStatus: 'ringing',
+        callStatus: 'connecting',
         dialedNumber: null,
         callError: null,
       });
@@ -1504,9 +1346,8 @@ describe('TelephonySession', () => {
 
     test('a dial refused while a call shows as ended takes its place', async () => {
       const { device, session } = await startedSession();
-      const call = new FakeCall({ CallSid: 'CA_in', From: line });
-      device.emit('incoming', call);
-      call.emit('cancel');
+      const call = await answeredCall(device, session);
+      call.drop();
       expect(session.getState().callStatus).toBe('disconnected');
 
       await session.makeCall('+15550100199', '');
@@ -1567,7 +1408,9 @@ describe('TelephonySession', () => {
     test('does nothing with digits or mute when no call is connected', async () => {
       const { session, device } = await startedSession();
       const call = new FakeCall({ CallSid: 'CA_in' });
-      device.emit('incoming', call);
+      device.nextCall = call;
+      // Answered, and still joining.
+      await session.answerOffer('CAconv1');
 
       session.toggleMute();
       session.sendDigits('1');
@@ -1700,9 +1543,9 @@ describe('TelephonySession', () => {
       });
     });
 
-    test('does nothing while the call is still ringing', async () => {
-      const { session, device, deps } = await startedSession();
-      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
+    test('does nothing while the call is still joining', async () => {
+      const { session, deps } = await startedSession();
+      await session.answerOffer('CAconv1');
 
       await session.toggleHold();
 
@@ -2941,8 +2784,7 @@ describe('TelephonySession', () => {
 
     async function talkingToAvery() {
       const context = await startedSession();
-      context.device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
-      context.session.answerIncoming();
+      await answeredCall(context.device, context.session);
       context.session.applyCallParties(
         {
           conversationUuid: 'CAconv1',
@@ -3005,8 +2847,7 @@ describe('TelephonySession', () => {
 
     test('a handover with no roster before it still names who handed it over', async () => {
       const { device, session } = await startedSession();
-      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
-      session.answerIncoming();
+      await answeredCall(device, session);
 
       session.applyCallParties(
         { conversationUuid: 'CAconv1', revision: 6, parties: [customer, me] },
@@ -3031,6 +2872,68 @@ describe('TelephonySession', () => {
       });
 
       expect(states).toHaveLength(reported);
+    });
+  });
+
+  describe('being the teammate added', () => {
+    const offer = {
+      conversationUuid: 'CAconv1',
+      from: '+15550100123',
+      to: line,
+      addedBy: { userId: 'user-8' },
+    };
+    const parties = [
+      { role: 'customer', phoneNumber: '+15550100123', status: 'on-call' },
+      { role: 'host', userId: 'user-8', status: 'on-call' },
+      { role: 'added-teammate', userId: USER_ID, status: 'on-call' },
+    ] satisfies CallParty[];
+
+    function roster(revision: number, held?: boolean): CallParties {
+      return {
+        conversationUuid: 'CAconv1',
+        revision,
+        parties,
+        ...(held ? { held } : {}),
+      };
+    }
+
+    async function addedToCall() {
+      const context = await startedSession();
+      await answeredCall(context.device, context.session);
+      context.session.applyCallParties(roster(3), offer);
+      return context;
+    }
+
+    test('is on hold while the host holds the call, and off it once the host resumes', async () => {
+      const { session } = await addedToCall();
+      expect(session.getState().isOnHold).toBe(false);
+
+      session.applyCallParties(roster(4, true), offer);
+      expect(session.getState().isOnHold).toBe(true);
+
+      session.applyCallParties(roster(5), offer);
+      expect(session.getState().isOnHold).toBe(false);
+    });
+
+    test('a roster older than the one shown does not put the hold back', async () => {
+      const { session } = await addedToCall();
+      session.applyCallParties(roster(5), offer);
+
+      session.applyCallParties(roster(4, true), offer);
+
+      expect(session.getState()).toMatchObject({
+        isOnHold: false,
+        roster: { revision: 5 },
+      });
+    });
+
+    test('joining a call the host holds, the first roster puts them on hold', async () => {
+      const { device, session } = await startedSession();
+      await answeredCall(device, session);
+
+      session.applyCallParties(roster(6, true), offer);
+
+      expect(session.getState().isOnHold).toBe(true);
     });
   });
 
@@ -3328,10 +3231,9 @@ describe('TelephonySession', () => {
       expect(session.getState().roster?.revision).toBe(2);
     });
 
-    test('a roster for a call that rang in is matched by the conversation it was offered under', async () => {
+    test('a roster for a call answered from an offer is matched by the conversation it was offered under', async () => {
       const { device, session } = await startedSession();
-      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
-      session.answerIncoming();
+      await answeredCall(device, session);
       const incoming = {
         ...roster(1, [customer, host, jordanRinging]),
         conversationUuid: 'CAconv1',
@@ -3818,6 +3720,66 @@ describe('TelephonySession', () => {
       expect(device.connect).toHaveBeenCalledOnce();
     });
 
+    describe('when the device fails while the controller is asked', () => {
+      /** What Twilio's device reports once its token has run out. */
+      const tokenExpired = () =>
+        Object.assign(new Error('AccessTokenExpired (20104)'), { code: 20104 });
+
+      test('the answer joins through it, and it is replaced once that call ends', async () => {
+        const context = await startedSession();
+        const { device, session, deps } = context;
+        const call = device.nextCall;
+        const answer = deferred<AnswerOfferResponse>();
+        vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+
+        const answering = session.answerOffer(offered);
+        device.emit('error', tokenExpired());
+        expect(device.destroy).not.toHaveBeenCalled();
+
+        answer.resolve(granted);
+        await answering;
+        expect(device.connect).toHaveBeenCalledOnce();
+        call.accept();
+        expect(session.getState().callStatus).toBe('connected');
+        expect(device.destroy).not.toHaveBeenCalled();
+
+        call.drop();
+        expect(device.destroy).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(FIRST_WAIT_MS);
+        expect(context.devices).toHaveLength(2);
+        expect(session.getState().deviceStatus).toBe('ready');
+      });
+
+      test('it is replaced as soon as the answer comes to nothing', async () => {
+        const { device, session, deps } = await startedSession();
+        const answer = deferred<AnswerOfferResponse>();
+        vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+
+        const answering = session.answerOffer(offered);
+        device.emit('error', tokenExpired());
+        answer.resolve({ outcome: 'gone' });
+        await answering;
+
+        expect(device.connect).not.toHaveBeenCalled();
+        expect(device.destroy).toHaveBeenCalledOnce();
+      });
+
+      test('it is replaced as soon as the user declines, without waiting for the controller', async () => {
+        const { device, session, deps } = await startedSession();
+        const answer = deferred<AnswerOfferResponse>();
+        vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+
+        const answering = session.answerOffer(offered);
+        device.emit('error', tokenExpired());
+        session.forgetOfferAnswer(offered);
+        expect(device.destroy).toHaveBeenCalledOnce();
+
+        answer.resolve(granted);
+        await answering;
+        expect(device.connect).not.toHaveBeenCalled();
+      });
+    });
+
     test('a call placed to join rings nobody, so it never reads as ringing out', async () => {
       const { device, session } = await startedSession();
       const call = device.nextCall;
@@ -3974,20 +3936,41 @@ describe('TelephonySession', () => {
       });
     });
 
-    test('a call that rang the device meanwhile keeps the phone, and the grant is not used', async () => {
+    test('a call dialed meanwhile keeps the phone, and the grant is not used', async () => {
       const { device, session, deps } = await startedSession();
       const answer = deferred<AnswerOfferResponse>();
       vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
       const answering = session.answerOffer(offered);
 
-      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
+      await session.makeCall('+15550100199', line);
       answer.resolve(granted);
       await answering;
 
-      expect(device.connect).not.toHaveBeenCalled();
+      expect(device.connect).toHaveBeenCalledOnce();
+      expect(device.connect).toHaveBeenCalledWith({
+        params: { type: 'outbound-pstn', grant: 'a-grant-token' },
+      });
       expect(session.getState()).toMatchObject({
-        callStatus: 'ringing',
+        callStatus: 'connecting',
+        dialedNumber: '+15550100199',
         offerAnswer: null,
+      });
+    });
+
+    test('an offer answered while the last call shows as ended replaces it', async () => {
+      const { device, session } = await startedSession();
+      const first = await answeredCall(device, session);
+      first.drop();
+      expect(session.getState().callStatus).toBe('disconnected');
+
+      const second = new FakeCall({ CallSid: 'CA_2' });
+      device.nextCall = second;
+      await session.answerOffer('CAconv2');
+      vi.advanceTimersByTime(ENDED_DISPLAY_MS);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connecting',
+        dialedNumber: null,
       });
     });
 

@@ -33,7 +33,6 @@ function walk(...steps: Step[]): (string | null)[] {
     const party = callPartyOf({
       memory,
       dialedNumber: null,
-      rungOffer: null,
       answeredOffer: null,
       ...step,
     });
@@ -43,31 +42,19 @@ function walk(...steps: Step[]): (string | null)[] {
 }
 
 describe('callPartyOf', () => {
-  test('a call that rang in is with the caller of its offer, until it leaves the screen', () => {
-    const rang = offer();
-
-    expect(
-      walk(
-        { callStatus: 'ringing', rungOffer: rang },
-        // Answered: the offer is taken off the screen.
-        { callStatus: 'connecting' },
-        { callStatus: 'connected' },
-        { callStatus: 'disconnected' },
-        { callStatus: 'idle' },
-      ),
-    ).toEqual([CALLER, CALLER, CALLER, CALLER, null]);
-  });
-
-  test('a call answered before the device rang is with the caller of the offer answered', () => {
+  test('a call answered from an offer is with its caller, until it leaves the screen', () => {
     const answered = offer();
 
     expect(
       walk(
+        // The phone is taken as the answer turns to joining the call.
         { callStatus: 'connecting', answeredOffer: answered },
+        // Answered: the offer is taken off the screen.
         { callStatus: 'connected' },
         { callStatus: 'disconnected' },
+        { callStatus: 'idle' },
       ),
-    ).toEqual([CALLER, CALLER, CALLER]);
+    ).toEqual([CALLER, CALLER, CALLER, null]);
   });
 
   test('a call transferred in is with the customer, not the teammate who handed it over', () => {
@@ -75,7 +62,7 @@ describe('callPartyOf', () => {
 
     expect(
       walk(
-        { callStatus: 'ringing', rungOffer: transfer },
+        { callStatus: 'connecting', answeredOffer: transfer },
         { callStatus: 'connected' },
       ),
     ).toEqual([CALLER, CALLER]);
@@ -93,28 +80,16 @@ describe('callPartyOf', () => {
     ).toEqual([DIALED, DIALED, DIALED, DIALED, null]);
   });
 
-  test('a ring with no offer is with nobody known, until its offer turns up', () => {
-    const late = offer();
-
+  test('a call that took the phone with no offer answered is with nobody known', () => {
     expect(
-      walk(
-        { callStatus: 'ringing' },
-        { callStatus: 'ringing', rungOffer: late },
-        { callStatus: 'connected' },
-      ),
-    ).toEqual([null, CALLER, CALLER]);
-  });
-
-  test('a call answered with no offer stays with nobody known', () => {
-    expect(
-      walk({ callStatus: 'ringing' }, { callStatus: 'connected' }),
+      walk({ callStatus: 'connecting' }, { callStatus: 'connected' }),
     ).toEqual([null, null]);
   });
 
-  test('an offer that arrives during a call does not name it', () => {
+  test('an offer answered during a call does not name it', () => {
     expect(
       walk(
-        { callStatus: 'ringing', rungOffer: offer() },
+        { callStatus: 'connecting', answeredOffer: offer() },
         { callStatus: 'connected' },
         {
           callStatus: 'connected',
@@ -124,32 +99,26 @@ describe('callPartyOf', () => {
     ).toEqual([CALLER, CALLER, CALLER]);
   });
 
-  test('a ring while the last call shows as ended is a new call', () => {
+  test('an offer answered while the last call shows as ended is a new call', () => {
     expect(
       walk(
-        { callStatus: 'ringing', rungOffer: offer() },
+        { callStatus: 'connecting', answeredOffer: offer() },
         { callStatus: 'disconnected' },
         {
-          callStatus: 'ringing',
-          rungOffer: offer({ conversationUuid: 'CA-2', from: '+15550100124' }),
+          callStatus: 'connecting',
+          answeredOffer: offer({
+            conversationUuid: 'CA-2',
+            from: '+15550100124',
+          }),
         },
       ),
     ).toEqual([CALLER, CALLER, '+15550100124']);
   });
 
-  test('a ring that takes the phone from a dial is with its caller', () => {
+  test('a dial after a call answered from an offer is with the number dialed', () => {
     expect(
       walk(
-        { callStatus: 'connecting', dialedNumber: DIALED },
-        { callStatus: 'ringing', rungOffer: offer() },
-      ),
-    ).toEqual([DIALED, CALLER]);
-  });
-
-  test('a dial after a call that rang in is with the number dialed', () => {
-    expect(
-      walk(
-        { callStatus: 'ringing', rungOffer: offer() },
+        { callStatus: 'connecting', answeredOffer: offer() },
         { callStatus: 'disconnected' },
         { callStatus: 'connecting', dialedNumber: DIALED },
       ),
@@ -159,7 +128,7 @@ describe('callPartyOf', () => {
   test('asking again without a change gives the same answer', () => {
     expect(
       walk(
-        { callStatus: 'ringing', rungOffer: offer() },
+        { callStatus: 'connecting', answeredOffer: offer() },
         { callStatus: 'connected' },
         { callStatus: 'connected' },
       ),

@@ -44,14 +44,10 @@ export interface TelephonyClient extends TelephonyState {
   /** Dials `to` from `line`, the E.164 number of one of the user's lines. */
   makeCall: (to: string, line: string) => Promise<void>;
   hangUp: () => Promise<void>;
-  answerIncoming: () => void;
-  rejectIncoming: () => void;
-  /** Answers a call that rings by its offer, with no device ringing. */
+  /** Answers a call offered to the user by joining it. */
   answerOffer: (conversationUuid: string) => Promise<void>;
   /** Forgets the Answer pressed on an offer that is going; see the session. */
   forgetOfferAnswer: (conversationUuid: string) => void;
-  /** Forgets an Answer that is still waiting for the device to ring. */
-  cancelPendingAnswer: () => void;
   toggleMute: () => void;
   sendDigits: (digits: string) => void;
   toggleHold: () => Promise<void>;
@@ -66,8 +62,8 @@ export interface TelephonyClient extends TelephonyState {
   addParty: (target: AddTarget) => Promise<void>;
   removeParty: () => Promise<void>;
   /**
-   * Who is on a call. `offer` is the offer the call on screen rang for, if
-   * it rang in.
+   * Who is on a call. `offer` is the offer the call on screen was answered
+   * from, or null for a call the user placed.
    */
   applyCallParties: (roster: CallParties, offer: IncomingCall | null) => void;
   /** Reads back who is on the call on screen, for a roster that may have been missed. */
@@ -164,20 +160,11 @@ export function useTelephonyClient({
     () => sessionRef.current?.hangUp() ?? Promise.resolve(),
     [],
   );
-  const answerIncoming = useCallback(() => {
-    sessionRef.current?.answerIncoming();
-  }, []);
   const answerOffer = useCallback(async (conversationUuid: string) => {
     await sessionRef.current?.answerOffer(conversationUuid);
   }, []);
   const forgetOfferAnswer = useCallback((conversationUuid: string) => {
     sessionRef.current?.forgetOfferAnswer(conversationUuid);
-  }, []);
-  const rejectIncoming = useCallback(() => {
-    sessionRef.current?.rejectIncoming();
-  }, []);
-  const cancelPendingAnswer = useCallback(() => {
-    sessionRef.current?.cancelPendingAnswer();
   }, []);
   const toggleMute = useCallback(() => {
     sessionRef.current?.toggleMute();
@@ -233,11 +220,8 @@ export function useTelephonyClient({
     ...state,
     makeCall,
     hangUp,
-    answerIncoming,
-    rejectIncoming,
     answerOffer,
     forgetOfferAnswer,
-    cancelPendingAnswer,
     toggleMute,
     sendDigits,
     toggleHold,

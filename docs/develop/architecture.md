@@ -268,8 +268,8 @@ participants instead of re-dialing.
 **An inbound call rings by its offer.** The controller places no call to a
 softphone to ring it for a call from outside. The call's state names the users
 it rings and when each ring runs out (`rings`), and each of them is sent the
-offer over the socket as `incoming_call` with `ring: 'offer'`; the softphone
-shows the card and plays a ring it generates itself
+offer over the socket as `incoming_call`; the softphone shows the card and
+plays a ring it generates itself
 (`apps/web/src/lib/telephony/ringtone.ts`). Ringing everybody at once and a
 user's own line are one ring for everyone; fixed order, round robin and
 longest idle are the same ring, one member a turn, over a queue fixed when
@@ -331,7 +331,7 @@ says nothing about a call). See
 added teammate ring the teammate the same way, on a call that is already
 answered: the write that takes the transfer or the add records the ring in
 `rings`, with the department's ring time or thirty seconds, and the offer
-goes out with `ring: 'offer'` beside `transferredBy` or `addedBy`. The
+goes out with `transferredBy` or `addedBy`. The
 teammate answers with the same grant and their own call, and what that leg
 becomes is decided as it joins the conference, by the rules of
 [0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md)
@@ -340,7 +340,10 @@ decline, the deadline, a cancel, the customer or the host leaving and the
 call ending each end the ring in their own write and withdraw the offer; a
 ring that runs out is a transfer or add with no answer. `ring.ts` says what
 a ring on a call is for (`ringPurposeOf`). The controller never asks Twilio
-to call a softphone. See
+to call a softphone, and the voice token it issues lets a softphone place
+calls but receive none, so a call to `client:` would ring nobody. Every offer
+is of one kind, and the softphone has one way to answer: it asks for the
+grant and places its own call. See
 [0039](../decisions/0039-a-teammate-is-rung-by-the-offer-too.md).
 
 **A second call waits behind the first.** With call waiting on (a user's own

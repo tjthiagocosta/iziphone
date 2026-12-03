@@ -465,7 +465,7 @@ describe('CallFlow', () => {
       // The offer is the ring: nobody is called to be rung.
       expect(realtime.offerCall).toHaveBeenCalledWith(
         ['user-1', 'user-2'],
-        expect.objectContaining({ ring: 'offer' }),
+        expect.objectContaining({ conversationUuid: 'CAcall1' }),
       );
       expect(twilio.created).toEqual([]);
       expect(events.callIncoming).toHaveBeenCalledWith(
@@ -701,7 +701,6 @@ describe('CallFlow', () => {
           conversationUuid: 'CAcall1',
           from: caller,
           to: businessNumber,
-          ring: 'offer',
         }),
       ]);
       // Nobody is told of a call that does not ring them.
@@ -1087,14 +1086,14 @@ describe('CallFlow', () => {
       });
       expect(realtime.offerCall).toHaveBeenCalledExactlyOnceWith(
         ['user-1'],
-        expect.objectContaining({ ring: 'offer' }),
+        expect.objectContaining({ conversationUuid: 'CAcall1' }),
       );
 
       await ringsRunOut(flow);
 
       expect(realtime.offerCall).toHaveBeenLastCalledWith(
         ['user-2'],
-        expect.objectContaining({ ring: 'offer' }),
+        expect.objectContaining({ conversationUuid: 'CAcall1' }),
       );
       expect(realtime.withdrawOffer).toHaveBeenCalledExactlyOnceWith(
         ['user-1'],
@@ -1949,7 +1948,7 @@ describe('CallFlow', () => {
 
       expect(realtime.offerCall).toHaveBeenLastCalledWith(
         ['user-2'],
-        expect.objectContaining({ ring: 'offer' }),
+        expect.objectContaining({ conversationUuid: 'CAcall1' }),
       );
       expect(twilio.redirects()).toHaveLength(0);
       await expect(ringingUsers(context)).resolves.toEqual(['user-2']);
@@ -2280,7 +2279,6 @@ describe('CallFlow', () => {
         departmentName: 'Support',
         transferredBy: { userId: 'user-1' },
         metadata: { provider: 'twilio' },
-        ring: 'offer',
       });
       expect(twilio.holds()).toEqual([true]);
       expect(events.callHeld).toHaveBeenCalledTimes(1);
@@ -3048,7 +3046,6 @@ describe('CallFlow', () => {
             from: customer,
             callerId: customer,
             transferredBy: { userId: 'user-1' },
-            ring: 'offer',
           }),
         );
         expect(twilio.participantUpdates).toEqual([
@@ -3186,7 +3183,6 @@ describe('CallFlow', () => {
             from: caller,
             callerId: caller,
             transferredBy: { userId: 'user-1', askFirst: true },
-            ring: 'offer',
           }),
         );
         await expect(
@@ -3228,7 +3224,6 @@ describe('CallFlow', () => {
           expect.objectContaining({
             conversationUuid: 'CAcall1',
             transferredBy: { userId: 'user-1', askFirst: true },
-            ring: 'offer',
           }),
         ]);
       });
@@ -4130,7 +4125,6 @@ describe('CallFlow', () => {
           expect.objectContaining({
             from: customer,
             transferredBy: { userId: 'user-1', askFirst: true },
-            ring: 'offer',
           }),
         );
 
@@ -4316,7 +4310,6 @@ describe('CallFlow', () => {
         departmentName: 'Support',
         addedBy: { userId: 'user-1' },
         metadata: { provider: 'twilio' },
-        ring: 'offer',
       });
       expect(twilio.holds()).toEqual([]);
       expect(events.callHeld).not.toHaveBeenCalled();
@@ -6479,7 +6472,7 @@ describe('CallFlow', () => {
 
       expect(realtime.offerCall).toHaveBeenLastCalledWith(
         ['user-2'],
-        expect.objectContaining({ ring: 'offer' }),
+        expect.objectContaining({ conversationUuid: 'CAcall1' }),
       );
       const state = await telephony.getCallState('CAcall1');
       expect(state).toMatchObject({ currentQueueIndex: 1 });

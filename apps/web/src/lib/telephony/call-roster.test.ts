@@ -475,11 +475,16 @@ describe('the roster that hands the asked teammate the call', () => {
 describe('holdAfterRoster', () => {
   const held = roster(8, [customer, host], { held: true });
   const notHeld = roster(8, [customer, host]);
+  const none = {
+    makesUserHost: false,
+    settlesAsk: false,
+    isAddedTeammate: false,
+  };
 
   test('a roster that makes the user host, or settles an ask, says whether they hold the customer', () => {
     for (const reason of [
-      { makesUserHost: true, settlesAsk: false },
-      { makesUserHost: false, settlesAsk: true },
+      { ...none, makesUserHost: true },
+      { ...none, settlesAsk: true },
     ]) {
       expect(
         holdAfterRoster({ isOnHold: false, roster: held, ...reason }),
@@ -490,14 +495,23 @@ describe('holdAfterRoster', () => {
     }
   });
 
-  test("any other roster leaves the user's own hold as it is", () => {
-    const neither = { makesUserHost: false, settlesAsk: false };
-    expect(holdAfterRoster({ isOnHold: false, roster: held, ...neither })).toBe(
-      false,
+  test('a roster that names the user the added teammate says whether the host holds them', () => {
+    const addedTo = { ...none, isAddedTeammate: true };
+    expect(holdAfterRoster({ isOnHold: false, roster: held, ...addedTo })).toBe(
+      true,
     );
     expect(
-      holdAfterRoster({ isOnHold: true, roster: notHeld, ...neither }),
-    ).toBe(true);
+      holdAfterRoster({ isOnHold: true, roster: notHeld, ...addedTo }),
+    ).toBe(false);
+  });
+
+  test("any other roster leaves the user's own hold as it is", () => {
+    expect(holdAfterRoster({ isOnHold: false, roster: held, ...none })).toBe(
+      false,
+    );
+    expect(holdAfterRoster({ isOnHold: true, roster: notHeld, ...none })).toBe(
+      true,
+    );
   });
 });
 

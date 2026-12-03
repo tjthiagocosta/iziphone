@@ -162,10 +162,6 @@ describe('callStatusLine', () => {
   });
 
   test('a call being set up or torn down shows that, whatever else is set', () => {
-    expect(callStatusLine({ ...connected, callStatus: 'ringing' }, 0)).toEqual({
-      text: 'Ringing...',
-      tone: 'ringing',
-    });
     expect(
       callStatusLine({ ...connected, callStatus: 'ringing-out' }, 0),
     ).toEqual({ text: 'Ringing...', tone: 'ringing' });

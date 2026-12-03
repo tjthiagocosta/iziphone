@@ -411,7 +411,6 @@ describe('transferOfferOf', () => {
       departmentName: 'Support',
       transferredBy: { userId: 'user-1' },
       metadata: { provider: 'twilio' },
-      ring: 'offer',
     });
   });
 
@@ -700,7 +699,6 @@ describe('with a party added to the call', () => {
       departmentName: 'Support',
       addedBy: { userId: 'user-1' },
       metadata: { provider: 'twilio' },
-      ring: 'offer',
     });
   });
 

@@ -5,7 +5,6 @@ import type { CallStatus } from './telephony-session';
 describe('callDockOf', () => {
   test.each<CallStatus>([
     'connecting',
-    'ringing',
     'ringing-out',
     'connected',
     'disconnecting',

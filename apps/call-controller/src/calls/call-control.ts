@@ -513,7 +513,6 @@ export function transferOfferOf(
     transferredBy: state.transferAsksFirst
       ? { userId: initiatedBy, askFirst: true }
       : { userId: initiatedBy },
-    ring: 'offer',
   };
 }
 
@@ -525,7 +524,6 @@ export function addOfferOf(state: CallState, addedBy: string): IncomingCall {
   return {
     ...offerOfCallInProgress(state),
     addedBy: { userId: addedBy },
-    ring: 'offer',
   };
 }
 

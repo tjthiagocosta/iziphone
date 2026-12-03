@@ -14,6 +14,8 @@ import {
 } from '@repo/dto';
 import {
   agent,
+  answerGranted,
+  answerRoute,
   department,
   expect,
   ok,
@@ -21,6 +23,7 @@ import {
   type Softphone,
   test,
 } from './app';
+import type { FakeApi } from './fakes/api';
 import type { FakeCallController } from './fakes/call-controller';
 
 /*
@@ -121,23 +124,33 @@ async function softphoneOnline(page: Page, softphone: Softphone) {
   ).toBeVisible();
 }
 
+/**
+ * The softphone answers the offer on screen: the controller grants the call,
+ * the softphone places one into it, and Twilio connects that.
+ */
+async function answerOffer(page: Page, api: FakeApi, softphone: Softphone) {
+  api.answer(answerRoute(CONVERSATION), answerGranted);
+  const card = page.getByRole('alertdialog');
+  await card.getByRole('button', { name: 'Answer' }).click();
+  await expect(card).toBeHidden();
+  await softphone.placedCallConnects(LEG);
+}
+
 /** The agent at the desk answers a customer's call. */
 async function onACall({
   page,
+  api,
   softphone,
   callController,
 }: {
   page: Page;
+  api: FakeApi;
   softphone: Softphone;
   callController: FakeCallController;
 }) {
   await softphoneOnline(page, softphone);
   await callController.send('incoming_call', offer);
-  await softphone.invite(LEG);
-  await page
-    .getByRole('alertdialog')
-    .getByRole('button', { name: 'Answer' })
-    .click();
+  await answerOffer(page, api, softphone);
   await expect(control(page, 'Hold')).toBeEnabled();
 }
 
@@ -209,7 +222,7 @@ test.describe('the agent who transfers', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await pickJordan(page);
 
@@ -237,7 +250,7 @@ test.describe('the agent who transfers', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await askJordan(page, callController);
 
@@ -262,7 +275,7 @@ test.describe('the agent who transfers', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await talkingToJordan(page, callController);
 
     await expect(callBar(page)).toContainText('(555) 010-0123');
@@ -295,7 +308,7 @@ test.describe('the agent who transfers', () => {
     await page.route(`**/api/voice/calls/${LEG}/transfer/complete`, (route) =>
       route.request().method() === 'OPTIONS' ? route.fallback() : undefined,
     );
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await talkingToJordan(page, callController);
 
     await control(page, 'Complete').click();
@@ -314,7 +327,7 @@ test.describe('the agent who transfers', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await talkingToJordan(page, callController);
 
     await callBar(page).getByRole('button', { name: 'Cancel' }).click();
@@ -339,10 +352,11 @@ test.describe('the agent who transfers', () => {
 
   test('the teammate leaving gives the call back and says so', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await talkingToJordan(page, callController);
 
     await callController.send(
@@ -358,10 +372,11 @@ test.describe('the agent who transfers', () => {
 
   test('a teammate who declines while ringing is said as for any transfer', async ({
     page,
+    api,
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await askJordan(page, callController);
 
     await callController.send(
@@ -387,7 +402,7 @@ test.describe('the agent who transfers', () => {
         'The teammate has not answered the transfer yet',
       ),
     );
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await talkingToJordan(page, callController);
 
     await control(page, 'Complete').click();
@@ -414,21 +429,21 @@ test.describe('the teammate being asked', () => {
   /** Jordan asks the agent at the desk, who answers. */
   async function answerTheAsk({
     page,
+    api,
     softphone,
     callController,
   }: {
     page: Page;
+    api: FakeApi;
     softphone: Softphone;
     callController: FakeCallController;
   }) {
     await softphoneOnline(page, softphone);
     await callController.send('incoming_call', askOffer);
-    const card = page.getByRole('alertdialog');
-    await expect(card).toContainText(
+    await expect(page.getByRole('alertdialog')).toContainText(
       'Jordan Hale is asking to transfer this call to you',
     );
-    await softphone.invite(LEG);
-    await card.getByRole('button', { name: 'Answer' }).click();
+    await answerOffer(page, api, softphone);
     await expect(control(page, 'Mute')).toBeEnabled();
   }
 
@@ -444,7 +459,7 @@ test.describe('the teammate being asked', () => {
       refusal(403, 'not-on-call', 'You are not on this call'),
     );
 
-    await answerTheAsk({ page, softphone, callController });
+    await answerTheAsk({ page, api, softphone, callController });
 
     await expect(callBar(page)).toContainText('(555) 010-0123');
     await expect(callBar(page)).toContainText(
@@ -491,7 +506,7 @@ test.describe('the teammate being asked', () => {
         held: false,
       }),
     );
-    await answerTheAsk({ page, softphone, callController });
+    await answerTheAsk({ page, api, softphone, callController });
 
     await callController.send(
       'call_parties',
@@ -523,7 +538,7 @@ test.describe('the teammate being asked', () => {
       PARTIES,
       refusal(403, 'not-on-call', 'You are not on this call'),
     );
-    await answerTheAsk({ page, softphone, callController });
+    await answerTheAsk({ page, api, softphone, callController });
 
     await callController.send(
       'call_transfer_outcome',
@@ -563,11 +578,7 @@ test.describe('a roster the softphone may have missed', () => {
       'call_parties',
       roster(6, [customer, agentHosting]),
     );
-    await softphone.invite(LEG);
-    await page
-      .getByRole('alertdialog')
-      .getByRole('button', { name: 'Answer' })
-      .click();
+    await answerOffer(page, api, softphone);
 
     await expect(barMessage(page)).toHaveText(
       'Jordan Hale transferred the call to you',
@@ -582,7 +593,7 @@ test.describe('a roster the softphone may have missed', () => {
     softphone,
     callController,
   }) => {
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
     await askJordan(page, callController);
     await expect(control(page, 'Complete')).toHaveCount(0);
 
@@ -606,7 +617,7 @@ test.describe('a roster the softphone may have missed', () => {
       PARTIES,
       ok(CallPartiesSchema, roster(1, [customer, agentHosting])),
     );
-    await onACall({ page, softphone, callController });
+    await onACall({ page, api, softphone, callController });
 
     await callController.dropConnections();
     await expect.poll(() => api.timesAsked(PARTIES)).toBe(1);
