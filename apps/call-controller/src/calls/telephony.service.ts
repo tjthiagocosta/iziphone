@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { callLine, normalizePhoneNumber } from '@repo/dto';
+import { normalizePhoneNumber } from '@repo/dto';
 import {
   ANSWER_GRANT,
   CALL_EVENT_STREAM,
@@ -27,7 +27,6 @@ import {
 } from './call-control.js';
 import { type CallEvent, encodeForWrite } from './call-events.js';
 import {
-  type AddedParty,
   type CallParticipant,
   type CallState,
   type LegMetadata,
@@ -248,12 +247,6 @@ export interface RingOptions {
   fromNumber: string;
   /** Seconds to ring before Twilio gives up on the leg. */
   ringingTimer?: number;
-}
-
-/** A leg dialed to a user's softphone. */
-export interface AgentLeg {
-  userId: string;
-  legUuid: string;
 }
 
 export function createTelephonyService(deps: {
@@ -637,96 +630,6 @@ export class TelephonyService {
 
   // Legs ---------------------------------------------------------------------
 
-  /**
-   * Ring a user's softphone into the conference. Resolves to the new leg id,
-   * or to null when the call ended, or began to, while the leg was being
-   * dialed: the leg is hung up again and the call never records it.
-   */
-  async createAgentLeg(
-    conversationUuid: string,
-    userId: string,
-    options: RingOptions,
-  ): Promise<string | null> {
-    const state = await this.requireCallState(conversationUuid);
-    if (state.ending) {
-      throw new Error(
-        `Cannot create an agent leg while call ${conversationUuid} is ending`,
-      );
-    }
-
-    const leg = await this.dialAgent(state, userId, options);
-    const recorded = await this.registerAgentLegs(conversationUuid, [leg]);
-
-    return recorded ? leg.legUuid : null;
-  }
-
-  private async dialAgent(
-    state: CallState,
-    userId: string,
-    options: RingOptions,
-  ): Promise<AgentLeg> {
-    const { conversationUuid } = state;
-    await this.ensureUser(userId);
-
-    const participant: CallParticipant = {
-      participantType: 'agent',
-      participantId: userId,
-    };
-    const target = new URLSearchParams({
-      conversationUuid,
-      participantType: 'agent',
-      participantId: userId,
-    });
-    const legUuid = await this.createConferenceParticipant(state, {
-      fromNumber: options.fromNumber,
-      participant,
-      to: `client:${userId}?${target.toString()}`,
-      timeout:
-        options.ringingTimer ?? state.ringDuration ?? DEFAULT_RING_SECONDS,
-    });
-
-    await this.setLegMetadata(legUuid, { conversationUuid, ...participant });
-
-    return { userId, legUuid };
-  }
-
-  /**
-   * Record dialed legs as ringing, or hang them up if the call ended
-   * meanwhile. Resolves to whether the call recorded them.
-   */
-  private async registerAgentLegs(
-    conversationUuid: string,
-    legs: readonly AgentLeg[],
-  ): Promise<boolean> {
-    if (legs.length === 0) {
-      return true;
-    }
-
-    const update = await this.updateCallState(conversationUuid, (draft) => {
-      if (draft.ending) {
-        return { result: false };
-      }
-      // A teammate a transfer asks first whose answer was recorded before
-      // their ring was has a leg here already, and it is not ringing.
-      const ringing = legs
-        .map((leg) => leg.legUuid)
-        .filter((legUuid) => !(legUuid in draft.agentLegs));
-      for (const leg of legs) {
-        draft.agentLegs[leg.legUuid] = leg.userId;
-      }
-      draft.pendingAgentLegUuids = [
-        ...new Set([...draft.pendingAgentLegUuids, ...ringing]),
-      ];
-      return { result: true };
-    });
-
-    if (!update?.result) {
-      await Promise.all(legs.map((leg) => this.safeHangup(leg.legUuid)));
-      return false;
-    }
-    return true;
-  }
-
   /** Dial an outside number into the conference. Resolves to the new leg id. */
   async createExternalLeg(
     conversationUuid: string,
@@ -757,15 +660,15 @@ export class TelephonyService {
   }
 
   /**
-   * Dial the party the agent on a call is adding to it: a teammate's
-   * softphone or an outside number, from the line the call is on. Resolves
-   * to the new leg id once Twilio has it. The call state is not written:
-   * the flow took the add before asking for the leg and records the ring
-   * itself, or hangs the leg up when the add is gone by then.
+   * Dial the outside number the agent on a call is adding to it, from the
+   * line the call is on. Resolves to the new leg id once Twilio has it. The
+   * call state is not written: the flow took the add before asking for the
+   * leg and records the ring itself, or hangs the leg up when the add is gone
+   * by then. A teammate is never dialed: their ring is the offer.
    */
-  async dialAddedParty(
+  async dialAddedNumber(
     conversationUuid: string,
-    party: AddedParty,
+    phoneNumber: string,
     options: RingOptions,
   ): Promise<string> {
     const state = await this.requireCallState(conversationUuid);
@@ -775,11 +678,7 @@ export class TelephonyService {
       );
     }
 
-    if (party.kind === 'teammate') {
-      const leg = await this.dialAgent(state, party.userId, options);
-      return leg.legUuid;
-    }
-    return this.dialNumber(state, party.phoneNumber, options);
+    return this.dialNumber(state, phoneNumber, options);
   }
 
   private async dialNumber(
@@ -910,34 +809,6 @@ export class TelephonyService {
       }
       return { legUuid, answer: 'failed', error };
     }
-  }
-
-  /**
-   * Ring the teammate a transfer is pending for; it completes when they join.
-   * The call flow marks the transfer before it asks for the ring, and the
-   * teammate can turn it down from the offer alone, so the marker is read
-   * again here. Resolves to null, without ringing, when it is no longer set.
-   */
-  async transferConversation(
-    conversationUuid: string,
-    targetUserId: string,
-    initiatedBy: string,
-  ): Promise<string | null> {
-    const state = await this.requireCallState(conversationUuid);
-
-    if (
-      state.pendingTransferToUserId !== targetUserId ||
-      state.transferInitiatedBy !== initiatedBy
-    ) {
-      return null;
-    }
-
-    return this.createAgentLeg(conversationUuid, targetUserId, {
-      // The line the call is on, whichever way the call went: on an outbound
-      // call `to` is the other party, whose number is not ours to present.
-      fromNumber: callLine(state),
-      ringingTimer: state.ringDuration,
-    });
   }
 
   /**
@@ -1315,6 +1186,16 @@ export class TelephonyService {
       );
     }
 
+    // Over the account's call rate Twilio queues the call instead of
+    // refusing it, and says so only here. Ringing late is otherwise silent.
+    const queueTimeMs = queueTimeOf(participant);
+    if (queueTimeMs > 0) {
+      this.deps.log.warn(
+        { conversationUuid: state.conversationUuid, queueTimeMs },
+        'Twilio queued a call the controller placed; the account call rate held it back',
+      );
+    }
+
     return participant.callSid;
   }
 
@@ -1367,6 +1248,17 @@ export class TelephonyService {
 function participantLabel(participant: CallParticipant): string {
   const nonce = Math.random().toString(36).slice(2, 10);
   return `${participant.participantType}|${encodeURIComponent(participant.participantId)}|${nonce}`;
+}
+
+/**
+ * How long Twilio held a call it was asked to place before placing it, in
+ * ms: the `queue_time` of a participant it created. The SDK types it as a
+ * string, and it is only in the answer to the create; 0 when absent or not a
+ * number.
+ */
+function queueTimeOf(participant: { queueTime?: unknown }): number {
+  const queueTimeMs = Number(participant.queueTime);
+  return Number.isFinite(queueTimeMs) ? queueTimeMs : 0;
 }
 
 function responseStatus(error: unknown): number | undefined {

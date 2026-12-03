@@ -99,17 +99,22 @@ under Voice, Settings, General in the Console. Twilio lets an account with an
 approved Business Profile raise it there, and charges for the higher rate;
 there is no API that reads or sets it.
 
-Ringing a department does not use that budget. A call from outside rings the
-softphones over iziphone's own connection, everybody at the same moment, and
-the member who answers joins with a call their own browser places, which is
-not a call asked for through the API. See
-[0035](../decisions/0035-an-inbound-call-rings-by-its-offer.md).
+Ringing a softphone does not use that budget. A call from outside, a
+transfer, an ask and a teammate being added all ring over iziphone's own
+connection, everybody at the same moment, and whoever answers joins with a
+call their own browser places, which is not a call asked for through the
+API. See [0035](../decisions/0035-an-inbound-call-rings-by-its-offer.md) and
+[0039](../decisions/0039-a-teammate-is-rung-by-the-offer-too.md).
 
-What the rate still governs are the calls the call controller places: the
-leg to the number an agent dials, a call forwarded to an outside number, and
-the ring of a teammate a call is transferred to or who is added to it. At
-one a second, two of those asked for in the same second are placed a second
-apart. A busy stack that sees transfers ring late should raise the setting.
+What the rate still governs are the calls the call controller places to the
+outside world: the leg to the number an agent dials, a call forwarded to an
+outside number, and an outside number being added to a call. At one a
+second, two of those asked for in the same second are placed a second
+apart. When Twilio reports that it held one of them back, the call
+controller logs a warning, "Twilio queued a call the controller placed; the
+account call rate held it back", with the conversation and the wait in
+milliseconds (`queueTimeMs`), never the number. A stack that logs it often,
+or whose agents' outside calls start late, should raise the setting.
 
 ## Texts the webhook missed
 

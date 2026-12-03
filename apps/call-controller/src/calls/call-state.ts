@@ -24,28 +24,38 @@ export interface LegMetadata extends CallParticipant {
 }
 
 /** Who the agent on a call may add to it: a teammate or an outside number. */
-export type AddedParty =
-  | { kind: 'teammate'; userId: string }
-  | { kind: 'number'; phoneNumber: string };
+export type AddedParty = AddedTeammate | AddedNumber;
+export interface AddedTeammate {
+  kind: 'teammate';
+  userId: string;
+}
+export interface AddedNumber {
+  kind: 'number';
+  phoneNumber: string;
+}
 
 /**
  * The one party the agent hosting a call has added to it, from the moment
  * the add is asked for until the party is gone. Each stage holds only what
- * is true of it: no leg before one is dialed, no join time before a join.
+ * is true of it: no leg before one exists, no join time before a join.
  *
- * - `dialing`: the add is taken, so that a second add at the same moment is
- *   refused and a teammate who turns the offer down finds it; no leg yet.
- * - `ringing`: the party's leg is out.
+ * - `dialing`: an outside number's add is taken, so that a second add at the
+ *   same moment is refused; its leg is being placed.
+ * - `ringing`: a teammate's ring is in `rings`, with no leg (`ring.ts`); an
+ *   outside number's leg is out.
  * - `joined`: the party is on the call, beside the host and the customer.
  *
- * An added teammate is not the call's agent: their leg is here and not in
- * `agentLegs`, and the host keeps `activeAgentUserId` and `agentLegUuid`.
+ * An added teammate is not the call's agent: once joined their leg is here
+ * and not in `agentLegs`, and the host keeps `activeAgentUserId` and
+ * `agentLegUuid`. The call their softphone places to answer is in
+ * `agentLegs` while it is on its way, like any answer's.
  */
-export type PartyAddition = AddRequest &
+export type PartyAddition = Omit<AddRequest, 'party'> &
   (
-    | { stage: 'dialing' }
-    | { stage: 'ringing'; legUuid: string }
-    | { stage: 'joined'; legUuid: string; joinedAt: string }
+    | { party: AddedTeammate; stage: 'ringing' }
+    | { party: AddedNumber; stage: 'dialing' }
+    | { party: AddedNumber; stage: 'ringing'; legUuid: string }
+    | { party: AddedParty; stage: 'joined'; legUuid: string; joinedAt: string }
   );
 
 /** One request to add a party, the same through every stage of it. */
@@ -92,15 +102,16 @@ export interface CallState {
   /** Every agent leg dialed for this call, leg id to user id. */
   agentLegs: Record<string, string>;
   /**
-   * Agent legs that have not joined yet: a leg Twilio is ringing (a
-   * transfer, an ask), or the call a softphone placed to answer, on its way
-   * into the conference.
+   * Agent legs that have not joined yet: the call a softphone placed to
+   * answer, on its way into the conference.
    */
   pendingAgentLegUuids: string[];
   /**
-   * The users an inbound call is ringing before anybody answers, user id to
-   * when their ring runs out. A ring is the controller's own: no leg exists
-   * for it, and the softphone shows the offer it was sent. See `ring.ts`.
+   * The users the call is ringing, user id to when their ring runs out:
+   * those an inbound call rings before anybody answers, or, on a call
+   * already answered, the teammate a transfer or an add rings. A ring is the
+   * controller's own: no leg exists for it, and the softphone shows the
+   * offer it was sent. See `ring.ts`.
    */
   rings?: Record<string, { until: string }>;
   /**
@@ -131,7 +142,10 @@ export interface CallState {
   voicemail: boolean;
   /** The other party is on hold, by the hold button or by a pending transfer. */
   held?: boolean;
-  /** The teammate a transfer is ringing. Set for as long as it is undecided. */
+  /**
+   * The teammate a transfer is for. Set for as long as it is undecided:
+   * while their ring is in `rings`, and, asked first, while they talk.
+   */
   pendingTransferToUserId?: string;
   transferInitiatedBy?: string;
   /** The leg of the agent handing the call over, until they leave. */
@@ -170,9 +184,9 @@ export function parseConversationName(
   return conversationName.slice(CONFERENCE_NAME_PREFIX.length) || undefined;
 }
 
-/** The added party's leg, once it is dialed. */
+/** The added party's leg, once there is one: dialed, or joined. */
 export function addedLegOf(state: CallState): string | undefined {
-  return state.addition && state.addition.stage !== 'dialing'
+  return state.addition && 'legUuid' in state.addition
     ? state.addition.legUuid
     : undefined;
 }
@@ -249,10 +263,9 @@ export function talkTimeOf(
  * it (on hold or not, and from the moment they dial out), everybody whose leg
  * joined it and has not dropped yet (the agent who handed it to a teammate,
  * until their leg is gone), everybody it is still ringing before anyone
- * answers, and the teammate a transfer is ringing. Once nobody will pick up
- * (voicemail) it keeps nobody. Ending changes none of this: each keeps their
- * place until their leg drops, and a ring that lost to an answer stays let go
- * although its leg is not reported gone yet.
+ * answers, and the teammate a transfer or an add is ringing. Once nobody will
+ * pick up (voicemail) it keeps nobody. Ending changes none of this: each
+ * keeps their place until their leg drops.
  */
 export function occupantsOf(state: CallState): string[] {
   if (state.voicemail) {
@@ -263,7 +276,9 @@ export function occupantsOf(state: CallState): string[] {
   const joined = Object.entries(state.agentLegs)
     .filter(([legUuid]) => !state.pendingAgentLegUuids.includes(legUuid))
     .map(([, userId]) => userId);
-  // After an answer the rings that lost are only waiting to be reported gone.
+  // The answer ended the call's own rings. A teammate a transfer or an add
+  // rings on an answered call is kept as its target below, whether or not
+  // their call to answer is on its way.
   const ringing = state.answered
     ? []
     : [

@@ -4,7 +4,6 @@ import {
   addOfferOf,
   callPartiesOf,
   holdableLegsOf,
-  lostRingsOf,
   ownLegOf,
   planHangup,
   planTransferFailure,
@@ -185,7 +184,7 @@ describe('refuseTransfer', () => {
     );
   });
 
-  test('allows a teammate whose lost ring Twilio has not reported gone yet', () => {
+  test('does not count a call a teammate placed to answer as on the call before it joins', () => {
     const state = connectedCall({
       agentLegs: { CAagent1: 'user-1', CAleg2: 'user-2' },
       pendingAgentLegUuids: ['CAleg2'],
@@ -401,7 +400,7 @@ describe('transferFailureReasonOf', () => {
 });
 
 describe('transferOfferOf', () => {
-  test('shows the caller of an inbound call and who hands it over', () => {
+  test('shows the caller of an inbound call and who hands it over, as the ring itself', () => {
     expect(transferOfferOf(connectedCall(), 'user-1')).toEqual({
       conversationUuid: 'CAcall1',
       from: customer,
@@ -412,6 +411,7 @@ describe('transferOfferOf', () => {
       departmentName: 'Support',
       transferredBy: { userId: 'user-1' },
       metadata: { provider: 'twilio' },
+      ring: 'offer',
     });
   });
 
@@ -533,7 +533,7 @@ describe('with a party added to the call', () => {
       ).toBe('target-on-call');
     });
 
-    test('allows a teammate whose lost ring Twilio has not reported gone yet', () => {
+    test('does not count a call a teammate placed to answer as on the call before it joins', () => {
       expect(
         refuseAddParty(
           connectedCall({
@@ -679,15 +679,7 @@ describe('with a party added to the call', () => {
     ).toEqual(['CAleg2']);
   });
 
-  test('lostRingsOf names the rings of a teammate that lost, never the leg the agent talks on', () => {
-    const call = connectedCall({
-      agentLegs: { CAagent1: 'user-1', CAlost: 'user-2', CAother: 'user-3' },
-    });
-    expect(lostRingsOf(call, 'user-2')).toEqual(['CAlost']);
-    expect(lostRingsOf(call, 'user-1')).toEqual([]);
-  });
-
-  test('addOfferOf shows the call in progress and who is adding the teammate', () => {
+  test('addOfferOf shows the call in progress and who is adding the teammate, as the ring itself', () => {
     expect(addOfferOf(connectedCall(), 'user-1')).toEqual({
       conversationUuid: 'CAcall1',
       from: customer,
@@ -698,6 +690,7 @@ describe('with a party added to the call', () => {
       departmentName: 'Support',
       addedBy: { userId: 'user-1' },
       metadata: { provider: 'twilio' },
+      ring: 'offer',
     });
   });
 

@@ -1,6 +1,11 @@
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createFakeLogger } from '../test/fake-logger.js';
+import { createFakeTelephony } from '../test/fake-telephony.js';
 import { createControllerRouteApp } from '../test/route-test-helpers.js';
+import { CallFlow, type CallRealtime } from './call-flow.js';
+import { type CallState, conversationNameFor } from './call-state.js';
+import { recordRings } from './ring.js';
 import {
   type VoiceWebhookFlow,
   voiceWebhookRoutes,
@@ -256,6 +261,167 @@ describe('voiceWebhookRoutes', () => {
       expect(flow.joinOfferedCall).not.toHaveBeenCalled();
       await signed.close();
     });
+  });
+
+  describe('a teammate answering the ring of an answered call', () => {
+    /** The call user-1 answered and is talking on, on CAagent1. */
+    function answeredCall(overrides: Partial<CallState>): CallState {
+      return {
+        version: 1,
+        conversationUuid: 'CAcall1',
+        conversationName: conversationNameFor('CAcall1'),
+        direction: 'inbound',
+        routingType: 'DEPARTMENT',
+        from: '+15555550101',
+        to: '+15555550102',
+        callerLegUuid: 'CAcall1',
+        agentLegUuid: 'CAagent1',
+        activeAgentUserId: 'user-1',
+        agentLegs: { CAagent1: 'user-1' },
+        pendingAgentLegUuids: [],
+        answered: true,
+        voicemail: false,
+        ending: false,
+        createdAt: new Date().toISOString(),
+        ...overrides,
+      };
+    }
+
+    const rings: Array<[string, Partial<CallState>]> = [
+      [
+        'a transfer',
+        {
+          held: true,
+          pendingTransferToUserId: 'user-2',
+          transferInitiatedBy: 'user-1',
+          transferOriginLegUuid: 'CAagent1',
+        },
+      ],
+      [
+        'an ask',
+        {
+          held: true,
+          pendingTransferToUserId: 'user-2',
+          transferInitiatedBy: 'user-1',
+          transferOriginLegUuid: 'CAagent1',
+          transferAsksFirst: true,
+        },
+      ],
+      [
+        'an add',
+        {
+          addition: {
+            id: 'add-1',
+            party: { kind: 'teammate', userId: 'user-2' },
+            addedBy: 'user-1',
+            stage: 'ringing',
+          },
+        },
+      ],
+    ];
+
+    /** The real flow over a fake Twilio, ringing user-2 for this call. */
+    async function ringingTeammate(overrides: Partial<CallState>) {
+      const fake = createFakeTelephony();
+      const state = answeredCall(overrides);
+      recordRings(state, ['user-2'], 30, new Date());
+      await fake.telephony.createCallState(state);
+      const realtime: CallRealtime = {
+        offerCall: vi.fn(async (userIds: string[]) => ({
+          offered: userIds,
+          refused: [],
+        })),
+        occupy: vi.fn(async () => undefined),
+        release: vi.fn(async () => undefined),
+        renew: vi.fn(async () => undefined),
+        trackCallParticipants: vi.fn(async () => undefined),
+        notifyTransferOutcome: vi.fn(async () => undefined),
+        notifyCallParties: vi.fn(async () => undefined),
+        withdrawOffer: vi.fn(async () => undefined),
+      };
+      const realFlow = new CallFlow({
+        telephony: fake.telephony,
+        routing: { lookupByPhone: vi.fn(async () => null) },
+        events: {
+          callParticipantStatus: vi.fn(async () => undefined),
+          callRecordingReady: vi.fn(async () => undefined),
+          callTranscriptionReady: vi.fn(async () => undefined),
+          announceCallEnded: vi.fn(async () => undefined),
+        },
+        realtime,
+        log: createFakeLogger(),
+        later: vi.fn(),
+      });
+      const routes = await createControllerRouteApp(voiceWebhookRoutes, {
+        config: { checkTwilioSignatures: false },
+        registerOptions: { flow: realFlow, telephony: fake.telephony },
+      });
+      return { ...fake, flow: realFlow, routes };
+    }
+
+    async function grantOf(flow: CallFlow, userId: string): Promise<string> {
+      const answer = await flow.answerOffer('CAcall1', userId);
+      if (answer.outcome !== 'granted') {
+        throw new Error(`The answer was not granted: ${answer.outcome}`);
+      }
+      return answer.grant;
+    }
+
+    test.each(rings)(
+      'joins the teammate rung for %s to the conference, as a leg on its way',
+      async (_for, overrides) => {
+        const {
+          flow: realFlow,
+          routes,
+          telephony: calls,
+        } = await ringingTeammate(overrides);
+        const grant = await grantOf(realFlow, 'user-2');
+
+        const response = await routes.inject({
+          method: 'POST',
+          url: '/webhooks/twilio/voice/inbound',
+          headers: formHeaders,
+          payload: `CallSid=CAanswer2&From=client%3Auser-2&type=answer-offer&grant=${grant}`,
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toContain('<Conference');
+        expect(response.body).toContain(conversationNameFor('CAcall1'));
+        await expect(calls.getCallState('CAcall1')).resolves.toMatchObject({
+          agentLegs: { CAagent1: 'user-1', CAanswer2: 'user-2' },
+          pendingAgentLegUuids: ['CAanswer2'],
+        });
+        await routes.close();
+      },
+    );
+
+    test.each(rings)(
+      'turns away the teammate whose ring for %s ended before their call arrived',
+      async (_for, overrides) => {
+        const {
+          flow: realFlow,
+          routes,
+          telephony: calls,
+        } = await ringingTeammate(overrides);
+        const grant = await grantOf(realFlow, 'user-2');
+        await realFlow.declineOfferedCall('CAcall1', 'user-2');
+
+        const response = await routes.inject({
+          method: 'POST',
+          url: '/webhooks/twilio/voice/inbound',
+          headers: formHeaders,
+          payload: `CallSid=CAanswer2&From=client%3Auser-2&type=answer-offer&grant=${grant}`,
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toContain('<Hangup');
+        expect(response.body).not.toContain('<Conference');
+        const state = await calls.getCallState('CAcall1');
+        expect(state?.agentLegs).toEqual({ CAagent1: 'user-1' });
+        expect(state?.pendingAgentLegUuids).toEqual([]);
+        await routes.close();
+      },
+    );
   });
 
   describe('status', () => {

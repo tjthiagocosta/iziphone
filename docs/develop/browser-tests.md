@@ -108,9 +108,11 @@ test('an incoming call can be answered while the dialer is open', async ({
 });
 ```
 
-A call a teammate brings the agent into (a transfer, an ask, an add) is
-offered without `ring: 'offer'` and Twilio rings the device for it:
-`await softphone.invite('CA-leg-1')` delivers that ring.
+Every ring is by the offer, a call a teammate brings the agent into (a
+transfer, an ask, an add) included: the controller never has Twilio ring the
+device. The tests for those three still build their offers without
+`ring: 'offer'` and ring the device with `softphone.invite('CA-leg-1')`;
+they are to move to the offer as above.
 
 ## Rules for a test
 

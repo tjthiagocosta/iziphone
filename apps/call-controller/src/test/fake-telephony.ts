@@ -299,6 +299,7 @@ export function createFakeTwilioClient() {
   const legHoldFailures = new Map<string, unknown>();
   let holdAnswer: boolean | undefined;
   let conferenceSids = ['CFconference1'];
+  let nextQueueTime: string | undefined;
 
   const client = {
     api: {
@@ -361,7 +362,12 @@ export function createFakeTwilioClient() {
               const failure = failures.get(String(params.to));
               if (failure) throw failure;
               created.push({ conferenceSid, ...params });
-              return { callSid: `CAleg${nextLeg++}` };
+              const queueTime = nextQueueTime;
+              nextQueueTime = undefined;
+              return {
+                callSid: `CAleg${nextLeg++}`,
+                ...(queueTime === undefined ? {} : { queueTime }),
+              };
             },
           },
         ),
@@ -384,6 +390,13 @@ export function createFakeTwilioClient() {
     /** `calls(sid).update(...)` calls: hangups and TwiML redirects. */
     updates,
     participantUpdates,
+    /**
+     * The next participant Twilio creates says it waited this long, in
+     * milliseconds, as Twilio does when the account's call rate holds it.
+     */
+    queueNextCreate(queueTimeMs: string) {
+      nextQueueTime = queueTimeMs;
+    },
     /** Run something (a hangup, say) while Twilio is creating a participant. */
     whileCreating(hook: () => Promise<void>) {
       beforeCreate = hook;

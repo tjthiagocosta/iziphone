@@ -8,13 +8,16 @@ import {
   admitAnswerLeg,
   afterRingsEnded,
   answerRefusalMessage,
+  answerTeammateRing,
   decideAnswer,
   endRings,
   isRingable,
   parseStoredAnswerGrant,
   recordRings,
   ringingUsersOf,
+  ringPurposeOf,
   ringsDue,
+  ringsUser,
   ringsWithdrawn,
   ringTimeLeft,
   settleRingsOnAnswer,
@@ -43,6 +46,50 @@ function buildState(overrides: Partial<CallState> = {}): CallState {
     createdAt: start.toISOString(),
     ...overrides,
   };
+}
+
+/** The call user-1 answered and is talking on, on CAagent1. */
+function answeredState(overrides: Partial<CallState> = {}): CallState {
+  return buildState({
+    answered: true,
+    agentLegUuid: 'CAagent1',
+    activeAgentUserId: 'user-1',
+    agentLegs: { CAagent1: 'user-1' },
+    ...overrides,
+  });
+}
+
+/**
+ * The answered call with user-1 handing it to user-2, whose ring the write
+ * that took the transfer recorded for thirty seconds from the start.
+ */
+function transferRingingState(overrides: Partial<CallState> = {}): CallState {
+  const state = answeredState({
+    held: true,
+    pendingTransferToUserId: 'user-2',
+    transferInitiatedBy: 'user-1',
+    transferOriginLegUuid: 'CAagent1',
+    ...overrides,
+  });
+  recordRings(state, ['user-2'], 30, start);
+  return state;
+}
+
+/**
+ * The answered call with user-1 adding user-2, whose ring the write that
+ * took the add recorded for thirty seconds from the start.
+ */
+function addRingingState(): CallState {
+  const state = answeredState({
+    addition: {
+      id: 'add-1',
+      party: { kind: 'teammate', userId: 'user-2' },
+      addedBy: 'user-1',
+      stage: 'ringing',
+    },
+  });
+  recordRings(state, ['user-2'], 30, start);
+  return state;
 }
 
 /** The call ringing user-1 and user-2 for thirty seconds from the start. */
@@ -487,5 +534,168 @@ describe('settleRingsOnAnswer', () => {
 
     expect(state.agentLegs).toEqual({ CAanswer1: 'user-1' });
     expect(state.pendingAgentLegUuids).toEqual([]);
+  });
+});
+
+describe('ringPurposeOf', () => {
+  test('an inbound call nobody answered rings its members for the call itself', () => {
+    expect(ringPurposeOf(ringingState(), 'user-1')).toEqual({
+      kind: 'incoming',
+    });
+  });
+
+  test('an answered call rings the teammate a transfer is for, naming who hands it over', () => {
+    const state = transferRingingState();
+
+    expect(ringPurposeOf(state, 'user-2')).toEqual({
+      kind: 'transfer',
+      initiatedBy: 'user-1',
+    });
+    expect(ringsUser(state, 'user-2')).toBe(true);
+    // The agent handing the call over is not rung by it.
+    expect(ringsUser(state, 'user-1')).toBe(false);
+  });
+
+  test('an answered call rings the teammate being added, naming who adds them', () => {
+    const state = addRingingState();
+
+    expect(ringPurposeOf(state, 'user-2')).toEqual({
+      kind: 'add',
+      addedBy: 'user-1',
+    });
+    expect(ringsUser(state, 'user-1')).toBe(false);
+  });
+
+  test('a ring left on an answered call that nothing is ringing for rings nobody', () => {
+    const state = answeredState();
+    recordRings(state, ['user-2'], 30, start);
+
+    expect(ringPurposeOf(state, 'user-2')).toBeUndefined();
+  });
+
+  test('an outside number being added rings no softphone', () => {
+    const state = answeredState({
+      addition: {
+        id: 'add-1',
+        party: { kind: 'number', phoneNumber: '+15555550103' },
+        addedBy: 'user-1',
+        stage: 'dialing',
+      },
+    });
+
+    expect(ringsUser(state, 'user-1')).toBe(false);
+    expect(ringsUser(state, 'user-2')).toBe(false);
+  });
+
+  test.each([[{ ending: true }], [{ voicemail: true }]] satisfies [
+    Partial<CallState>,
+  ][])(
+    'a call that is %o rings nobody, whatever its state still lists',
+    (overrides) => {
+      expect(ringsUser(transferRingingState(overrides), 'user-2')).toBe(false);
+      expect(ringsUser(ringingState(overrides), 'user-1')).toBe(false);
+    },
+  );
+
+  test('a user with no ring is rung for nothing', () => {
+    expect(ringPurposeOf(transferRingingState(), 'user-3')).toBeUndefined();
+  });
+});
+
+describe.each([
+  ['a transfer', transferRingingState],
+  ['an add', addRingingState],
+])('the ring of the teammate for %s', (_for, ringing) => {
+  test('is recorded with its deadline', () => {
+    const state = ringing();
+
+    expect(state.rings).toEqual({
+      'user-2': { until: secondsIn(30).toISOString() },
+    });
+    expect(ringsDue(state, secondsIn(29))).toEqual([]);
+    expect(ringsDue(state, secondsIn(30))).toEqual(['user-2']);
+  });
+
+  test('grants the teammate’s Answer and keeps the call for them', () => {
+    const state = ringing();
+
+    expect(decideAnswer(state, 'user-2', secondsIn(10))).toEqual({
+      outcome: 'granted',
+      until: new Date(secondsIn(10).getTime() + ANSWER_HOLD_MS).toISOString(),
+    });
+    expect(state.answering?.userId).toBe('user-2');
+  });
+
+  test('tells the teammate’s second window that the first is answering', () => {
+    const state = ringing();
+    decideAnswer(state, 'user-2', secondsIn(10));
+
+    expect(decideAnswer(state, 'user-2', secondsIn(11))).toEqual({
+      outcome: 'being-answered',
+      answeringUserId: 'user-2',
+    });
+  });
+
+  test('grants nothing to anybody else', () => {
+    const state = ringing();
+
+    expect(decideAnswer(state, 'user-1', secondsIn(10))).toEqual({
+      outcome: 'gone',
+    });
+    expect(decideAnswer(state, 'user-3', secondsIn(10))).toEqual({
+      outcome: 'gone',
+    });
+    expect(state.answering).toBeUndefined();
+  });
+
+  test('admits the call the teammate’s softphone placed as a leg on its way', () => {
+    const state = ringing();
+
+    expect(admitAnswerLeg(state, 'user-2', 'CAanswer2')).toBe(true);
+    expect(admitAnswerLeg(state, 'user-1', 'CAanswer1')).toBe(false);
+
+    expect(state.agentLegs).toEqual({
+      CAagent1: 'user-1',
+      CAanswer2: 'user-2',
+    });
+    expect(state.pendingAgentLegUuids).toEqual(['CAanswer2']);
+  });
+
+  test('ends when the teammate joins, and the call another window of theirs placed lost', () => {
+    const state = ringing();
+    decideAnswer(state, 'user-2', secondsIn(10));
+    admitAnswerLeg(state, 'user-2', 'CAanswer2');
+    admitAnswerLeg(state, 'user-2', 'CAanswer3');
+
+    expect(answerTeammateRing(state, 'user-2', 'CAanswer2')).toEqual({
+      losingLegUuids: ['CAanswer3'],
+    });
+
+    expect(state.rings).toBeUndefined();
+    expect(state.answering).toBeUndefined();
+    expect(state.pendingAgentLegUuids).toEqual([]);
+    expect(state.agentLegs).toEqual({
+      CAagent1: 'user-1',
+      CAanswer2: 'user-2',
+    });
+  });
+
+  test('ended while an Answer is under way gives back the call that has not joined, to hang up', () => {
+    const state = ringing();
+    decideAnswer(state, 'user-2', secondsIn(10));
+    admitAnswerLeg(state, 'user-2', 'CAanswer2');
+
+    expect(endRings(state, ['user-2'])).toEqual({
+      hangUpLegUuids: ['CAanswer2'],
+    });
+
+    expect(state.rings).toBeUndefined();
+    expect(state.answering).toBeUndefined();
+    expect(state.agentLegs).toEqual({ CAagent1: 'user-1' });
+    expect(ringsWithdrawn(ringing(), state)).toEqual(['user-2']);
+  });
+
+  test('is withdrawn from the teammate when the call ends', () => {
+    expect(ringsWithdrawn(ringing(), null)).toEqual(['user-2']);
   });
 });

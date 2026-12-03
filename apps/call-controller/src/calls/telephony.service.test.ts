@@ -695,62 +695,83 @@ describe('TelephonyService', () => {
     );
   });
 
-  test('rings an agent into the conference and remembers the leg', async () => {
+  test('dials the number being added from the line the call is on, and leaves the state to the flow', async () => {
     const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(inboundState({ ringDuration: 25 }));
+    await telephony.createCallState(
+      inboundState({ answered: true, ringDuration: 25 }),
+    );
 
-    const legUuid = await telephony.createAgentLeg('CAcall1', 'user-1', {
-      fromNumber: '+15555550102',
+    const legUuid = await telephony.dialAddedNumber('CAcall1', '+15555550199', {
+      fromNumber: line,
     });
 
     expect(legUuid).toBe('CAleg1');
-    expect(twilio.created[0]).toMatchObject({
-      conferenceSid: 'call-CAcall1',
-      from: '+15555550102',
-      to: 'client:user-1?conversationUuid=CAcall1&participantType=agent&participantId=user-1',
-      timeout: 25,
-      statusCallback:
-        'https://calls.example.com/webhooks/twilio/voice/status?conversationUuid=CAcall1&source=participant',
-    });
-    expect(twilio.created[0]?.label).toMatch(/^agent\|user-1\|/);
+    expect(twilio.created).toEqual([
+      expect.objectContaining({
+        conferenceSid: 'call-CAcall1',
+        from: line,
+        to: '+15555550199',
+        timeout: 25,
+        statusCallback:
+          'https://calls.example.com/webhooks/twilio/voice/status?conversationUuid=CAcall1&source=participant',
+      }),
+    ]);
     await expect(telephony.getLegMetadata('CAleg1')).resolves.toEqual({
       conversationUuid: 'CAcall1',
-      participantType: 'agent',
-      participantId: 'user-1',
+      participantType: 'external',
+      participantId: '+15555550199',
     });
-    await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
-      agentLegs: { CAleg1: 'user-1' },
-      pendingAgentLegUuids: ['CAleg1'],
-    });
-  });
-
-  test('hangs a freshly created leg up again when the call ended meanwhile, and says it rings nobody', async () => {
-    const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(inboundState());
-    twilio.whileCreating(async () => {
-      await telephony.updateCallState('CAcall1', (draft) => {
-        draft.ending = true;
-        return { result: undefined };
-      });
-    });
-
-    await expect(
-      telephony.createAgentLeg('CAcall1', 'user-1', { fromNumber: line }),
-    ).resolves.toBeNull();
-
-    expect(twilio.hangups()).toContain('CAleg1');
     await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
       agentLegs: {},
+      pendingAgentLegUuids: [],
     });
   });
 
-  test('refuses to ring while the call is ending', async () => {
-    const { telephony } = createFakeTelephony();
-    await telephony.createCallState(inboundState({ ending: true }));
+  test('refuses to dial a number being added while the call is ending', async () => {
+    const { telephony, twilio } = createFakeTelephony();
+    await telephony.createCallState(
+      inboundState({ answered: true, ending: true }),
+    );
 
     await expect(
-      telephony.createAgentLeg('CAcall1', 'user-1', { fromNumber: line }),
+      telephony.dialAddedNumber('CAcall1', '+15555550199', {
+        fromNumber: line,
+      }),
     ).rejects.toThrow(/is ending/);
+    expect(twilio.created).toEqual([]);
+  });
+
+  test('warns when Twilio queued a call it was asked to place, with the wait and no number', async () => {
+    const { telephony, twilio, telephonyLog } = createFakeTelephony();
+    await telephony.createCallState(inboundState({ answered: true }));
+    twilio.queueNextCreate('1500');
+
+    await telephony.dialAddedNumber('CAcall1', '+15555550199', {
+      fromNumber: line,
+    });
+
+    expect(vi.mocked(telephonyLog.warn)).toHaveBeenCalledTimes(1);
+    const [fields, message] = vi.mocked(telephonyLog.warn).mock.calls[0] ?? [];
+    expect(fields).toEqual({ conversationUuid: 'CAcall1', queueTimeMs: 1500 });
+    expect(message).toMatch(/queued/);
+    expect(JSON.stringify(vi.mocked(telephonyLog.warn).mock.calls)).not.toMatch(
+      /555/,
+    );
+  });
+
+  test('says nothing of a call Twilio placed at once', async () => {
+    const { telephony, twilio, telephonyLog } = createFakeTelephony();
+    await telephony.createCallState(inboundState({ answered: true }));
+    twilio.queueNextCreate('0');
+
+    await telephony.createExternalLeg('CAcall1', '+15555550199', {
+      fromNumber: line,
+    });
+    await telephony.dialAddedNumber('CAcall1', '+15555550198', {
+      fromNumber: line,
+    });
+
+    expect(vi.mocked(telephonyLog.warn)).not.toHaveBeenCalled();
   });
 
   test('dials an external number in E.164 and refuses anything else', async () => {
@@ -786,7 +807,7 @@ describe('TelephonyService', () => {
       }),
     ).rejects.toThrow(/without the line it is on as caller id/);
     await expect(
-      telephony.createAgentLeg('CAcall1', 'user-2', { fromNumber: '' }),
+      telephony.dialAddedNumber('CAcall1', '+15555550198', { fromNumber: '' }),
     ).rejects.toThrow(/without the line it is on as caller id/);
     expect(twilio.created).toHaveLength(0);
   });
@@ -874,84 +895,6 @@ describe('TelephonyService', () => {
       null,
     );
     expect(twilio.participantUpdates).toEqual([]);
-  });
-
-  test('a transfer rings the teammate only while it is still pending for them', async () => {
-    const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(
-      inboundState({
-        answered: true,
-        agentLegUuid: 'CAagent1',
-        activeAgentUserId: 'user-1',
-        agentLegs: { CAagent1: 'user-1' },
-      }),
-    );
-
-    await expect(
-      telephony.transferConversation('CAcall1', 'user-2', 'user-1'),
-    ).resolves.toBeNull();
-    expect(twilio.created).toEqual([]);
-
-    await telephony.createCallState(
-      inboundState({
-        answered: true,
-        agentLegUuid: 'CAagent1',
-        activeAgentUserId: 'user-1',
-        agentLegs: { CAagent1: 'user-1' },
-        pendingTransferToUserId: 'user-2',
-        transferInitiatedBy: 'user-1',
-        transferOriginLegUuid: 'CAagent1',
-      }),
-    );
-
-    const targetLeg = await telephony.transferConversation(
-      'CAcall1',
-      'user-2',
-      'user-1',
-    );
-
-    expect(targetLeg).toBe('CAleg1');
-    expect(twilio.created).toEqual([
-      expect.objectContaining({
-        to: expect.stringMatching(/^client:user-2\?/),
-        from: '+15555550102',
-      }),
-    ]);
-    await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
-      agentLegs: { CAagent1: 'user-1', CAleg1: 'user-2' },
-      pendingAgentLegUuids: ['CAleg1'],
-      pendingTransferToUserId: 'user-2',
-    });
-  });
-
-  test('a transfer of an outbound call rings the teammate from our line, not from the number that was dialed', async () => {
-    const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(
-      inboundState({
-        direction: 'outbound',
-        routingType: 'OUTBOUND',
-        from: line,
-        to: '+15555550199',
-        callerLegUuid: undefined,
-        externalLegUuid: 'CAexternal1',
-        answered: true,
-        agentLegUuid: 'CAagent1',
-        activeAgentUserId: 'user-1',
-        agentLegs: { CAagent1: 'user-1' },
-        pendingTransferToUserId: 'user-2',
-        transferInitiatedBy: 'user-1',
-        transferOriginLegUuid: 'CAagent1',
-      }),
-    );
-
-    await telephony.transferConversation('CAcall1', 'user-2', 'user-1');
-
-    expect(twilio.created).toEqual([
-      expect.objectContaining({
-        from: line,
-        to: expect.stringMatching(/^client:user-2\?/),
-      }),
-    ]);
   });
 
   test('refusal TwiML tells the agent why the call was not placed and hangs up', () => {

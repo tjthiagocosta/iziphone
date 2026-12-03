@@ -42,9 +42,10 @@ export const IncomingCallSchema = z.object({
    * Set when this offer is the ring itself: nothing else will ring the
    * softphone, which shows the card, plays the ringtone and answers by
    * placing its own call into the conversation
-   * (`POST /api/voice/offers/:conversationUuid/answer`). Absent while the
-   * provider rings the device as well, which is how a transfer, an ask and
-   * an added teammate still arrive.
+   * (`POST /api/voice/offers/:conversationUuid/answer`). The controller sets
+   * it on every offer it sends, a transfer, an ask and an added teammate
+   * included: the provider no longer rings a softphone. An offer without it
+   * is one the device would be rung for as well.
    */
   ring: z.literal('offer').optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
@@ -52,8 +53,10 @@ export const IncomingCallSchema = z.object({
 
 /**
  * The offer of this call is over for this user: somebody else answered, the
- * ring ran out, the caller went, or they declined or answered it in another
- * window. Sent only for an offer that was the ring itself.
+ * ring ran out, the caller went, they declined or answered it in another
+ * window, or the transfer, ask or add it rang them for was called off,
+ * failed or ended with the call. Sent only for an offer that was the ring
+ * itself.
  */
 export const CallOfferWithdrawnSchema = z.object({
   conversationUuid: z.string(),

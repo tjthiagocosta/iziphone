@@ -4,12 +4,18 @@ import type { VoicemailReason } from '../routing/index.js';
 import type { CallState } from './call-state.js';
 
 /*
- * An inbound call's ring. Nobody places a call to a softphone to ring it:
- * the call's state names the users it is ringing and when each ring runs
- * out, the offer the softphone shows is sent over the socket, and the one
- * who presses Answer joins the call by placing a call of their own, on a
- * grant. Who is ringing, who answers, when a ring is over and what follows
- * are therefore decided here, from the call's state alone.
+ * A softphone's ring. Nobody places a call to a softphone to ring it: the
+ * call's state names the users it is ringing and when each ring runs out,
+ * the offer the softphone shows is sent over the socket, and the one who
+ * presses Answer joins the call by placing a call of their own, on a grant.
+ * Who is ringing, who answers, when a ring is over and what follows are
+ * therefore decided here, from the call's state alone.
+ *
+ * A call rings for one of three things (`RingPurpose`): an inbound call
+ * nobody has answered rings the members its routing names; an answered call
+ * rings the teammate a transfer is for, or the teammate being added to it.
+ * The first needs a call nobody answered and the others an answered one, so
+ * the two kinds are never in the state together.
  *
  * Everything in this file is a decision: the functions that take a `draft`
  * change it to match what they decided and nothing else. Recording the
@@ -44,9 +50,55 @@ export function recordRings(
   draft.rings = rings;
 }
 
-/** Whether the call can still be rung and answered at all. */
+/** Whether an inbound call can still be rung and answered at all. */
 export function isRingable(state: CallState): boolean {
   return !state.ending && !state.answered && !state.voicemail;
+}
+
+/** What a user's ring is for, and so which offer they were shown. */
+export type RingPurpose =
+  /** An inbound call nobody has answered yet. */
+  | { kind: 'incoming' }
+  /** The teammate a transfer is for; see `transferOfferOf`. */
+  | { kind: 'transfer'; initiatedBy: string }
+  /** The teammate the agent on the call is adding; see `addOfferOf`. */
+  | { kind: 'add'; addedBy: string };
+
+/**
+ * What the call rings this user for, or undefined when it does not ring
+ * them: no ring of theirs, or the call is ending or in voicemail, or the ring
+ * left in the state belongs to nothing that is still under way.
+ */
+export function ringPurposeOf(
+  state: CallState,
+  userId: string,
+): RingPurpose | undefined {
+  if (!state.rings?.[userId] || state.ending || state.voicemail) {
+    return undefined;
+  }
+  if (!state.answered) {
+    return { kind: 'incoming' };
+  }
+  if (
+    state.pendingTransferToUserId === userId &&
+    state.transferInitiatedBy !== undefined
+  ) {
+    return { kind: 'transfer', initiatedBy: state.transferInitiatedBy };
+  }
+  const { addition } = state;
+  if (
+    addition?.stage === 'ringing' &&
+    addition.party.kind === 'teammate' &&
+    addition.party.userId === userId
+  ) {
+    return { kind: 'add', addedBy: addition.addedBy };
+  }
+  return undefined;
+}
+
+/** Whether the call rings this user now, for whatever reason. */
+export function ringsUser(state: CallState, userId: string): boolean {
+  return ringPurposeOf(state, userId) !== undefined;
 }
 
 /** The users the call is ringing. */
@@ -90,7 +142,7 @@ export function decideAnswer(
   now: Date,
 ): AnswerDecision {
   const ring = draft.rings?.[userId];
-  if (!isRingable(draft) || !ring) {
+  if (!ring || !ringsUser(draft, userId)) {
     return { outcome: 'gone' };
   }
 
@@ -286,7 +338,7 @@ export function admitAnswerLeg(
   userId: string,
   legUuid: string,
 ): boolean {
-  if (!isRingable(draft) || !draft.rings?.[userId]) {
+  if (!ringsUser(draft, userId)) {
     return false;
   }
 
@@ -320,4 +372,24 @@ export function settleRingsOnAnswer(
     (legUuid) => !losingLegUuids.includes(legUuid),
   );
   return { losingLegUuids };
+}
+
+/**
+ * The teammate an answered call rings (a transfer, an add) joined on
+ * `legUuid`, the call their softphone placed to answer: it is no longer on
+ * its way, and their ring is over. Calls other windows of theirs placed to
+ * answer the same ring lost: they are forgotten here, because nothing
+ * reports the end of a leg that never joined, and returned for the caller
+ * to hang up. The leg stays in `agentLegs`; what it is to the call is the
+ * caller's to decide.
+ */
+export function answerTeammateRing(
+  draft: CallState,
+  userId: string,
+  legUuid: string,
+): { losingLegUuids: string[] } {
+  draft.pendingAgentLegUuids = draft.pendingAgentLegUuids.filter(
+    (pending) => pending !== legUuid,
+  );
+  return { losingLegUuids: endRings(draft, [userId]).hangUpLegUuids };
 }

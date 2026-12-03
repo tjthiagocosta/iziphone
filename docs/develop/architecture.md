@@ -117,7 +117,7 @@ Channel names live in `packages/events`:
 | `call:transferred` | call-controller | Transfer completed. The teammate is added to the call's participants; the call's `userId` stays as it was ([0026](../decisions/0026-a-call-names-every-agent-who-handled-it.md)) |
 | `call:party-added` | call-controller | A teammate or an outside number the host added joined the call. Either is added to the call's participants as `ADDED`, a teammate by user, a number by the number with no user ([0038](../decisions/0038-a-call-names-an-outside-number-that-was-added-to-it.md)); both kinds go on the timeline; the call's `userId` and agent leg stay the host's ([0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md)) |
 | `call:held`, `call:resumed` | call-controller | The other party was put on hold, or taken off it (with an added party on the call, both are) |
-| `call:participant-status` | call-controller | Participant joined, left, muted, held. A ring that is the offer itself has no leg, so it reports nothing here: a member an inbound call rang and who did not answer leaves no entry |
+| `call:participant-status` | call-controller | Participant joined, left, muted, held. A ring that is the offer itself has no leg, so it reports nothing here: a member an inbound call rang, or a teammate a transfer, an ask or an add rang, and who did not answer leaves no entry |
 | `call:recording-ready` | call-controller | Recording available |
 | `call:transcription-ready` | call-controller | Transcript available |
 | `call:conversation-migrated` | call-controller | Call SID changed mid-call |
@@ -293,10 +293,24 @@ instance let pass. Every softphone whose ring ended is told
 `GET /api/voice/offers` reads back the calls ringing a user for a softphone
 that connects in the middle of one or missed a withdrawal while its socket
 was down. The decisions are pure functions in
-`apps/call-controller/src/calls/ring.ts`. A transfer, an ask and an added
-teammate are still rung by a call Twilio places to the softphone, and their
-offer carries no `ring`. See
+`apps/call-controller/src/calls/ring.ts`. See
 [0035](../decisions/0035-an-inbound-call-rings-by-its-offer.md).
+
+**A teammate is rung by the offer too.** A blind transfer, an ask and an
+added teammate ring the teammate the same way, on a call that is already
+answered: the write that takes the transfer or the add records the ring in
+`rings`, with the department's ring time or thirty seconds, and the offer
+goes out with `ring: 'offer'` beside `transferredBy` or `addedBy`. The
+teammate answers with the same grant and their own call, and what that leg
+becomes is decided as it joins the conference, by the rules of
+[0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md)
+and [0033](../decisions/0033-a-transfer-can-ask-the-teammate-first.md). A
+decline, the deadline, a cancel, the customer or the host leaving and the
+call ending each end the ring in their own write and withdraw the offer; a
+ring that runs out is a transfer or add with no answer. `ring.ts` says what
+a ring on a call is for (`ringPurposeOf`). The controller never asks Twilio
+to call a softphone. See
+[0039](../decisions/0039-a-teammate-is-rung-by-the-offer-too.md).
 
 **Realtime to the browser.** The call controller runs Socket.IO with the Redis
 adapter, so it can scale horizontally. Users authenticate to the socket with a

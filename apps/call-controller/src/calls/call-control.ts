@@ -152,10 +152,8 @@ function refuseWhileAdding(state: CallState): CallControlRefusal | null {
 
 /**
  * Whether a teammate is on the call: talking on it, added to it and joined,
- * or with a leg that joined it and has not dropped yet. A leg that only rang
- * is not on the call. The ring an agent lost to whoever answered stays in the
- * state until Twilio reports it gone, and must not keep that agent from being
- * handed the call, or added to it, in the meantime.
+ * or with a leg that joined it and has not dropped yet. A call their
+ * softphone placed to answer and that has not joined is not on the call.
  */
 function isOnCall(state: CallState, userId: string): boolean {
   const hasJoined = Object.entries(state.agentLegs).some(
@@ -166,21 +164,6 @@ function isOnCall(state: CallState, userId: string): boolean {
     addedTeammateOf(state) === userId && state.addition?.stage === 'joined';
 
   return state.activeAgentUserId === userId || hasJoined || isAddedAndJoined;
-}
-
-/**
- * The legs of this teammate's that the call still lists although they are
- * not the one talking: rings they lost to whoever answered, not reported
- * gone yet. A call handed or added to them forgets these first, so that the
- * end of one is not taken for the end of the ring about to start.
- */
-export function lostRingsOf(state: CallState, userId: string): string[] {
-  return Object.entries(state.agentLegs)
-    .filter(
-      ([legUuid, legUserId]) =>
-        legUserId === userId && legUuid !== state.agentLegUuid,
-    )
-    .map(([legUuid]) => legUuid);
 }
 
 export function refuseHold(
@@ -505,6 +488,7 @@ function offerOfCallInProgress(state: CallState): IncomingCall {
 /**
  * What the teammate is shown while a transfer rings: who is handing it over,
  * and whether they are asking first, which makes the call not theirs yet.
+ * The offer is the ring itself, answered on a grant (`ring.ts`).
  */
 export function transferOfferOf(
   state: CallState,
@@ -515,12 +499,20 @@ export function transferOfferOf(
     transferredBy: state.transferAsksFirst
       ? { userId: initiatedBy, askFirst: true }
       : { userId: initiatedBy },
+    ring: 'offer',
   };
 }
 
-/** What a teammate being added is shown: who is adding them. */
+/**
+ * What a teammate being added is shown: who is adding them. The offer is
+ * the ring itself, answered on a grant (`ring.ts`).
+ */
 export function addOfferOf(state: CallState, addedBy: string): IncomingCall {
-  return { ...offerOfCallInProgress(state), addedBy: { userId: addedBy } };
+  return {
+    ...offerOfCallInProgress(state),
+    addedBy: { userId: addedBy },
+    ring: 'offer',
+  };
 }
 
 /**
