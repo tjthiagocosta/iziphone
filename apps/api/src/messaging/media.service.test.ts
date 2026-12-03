@@ -351,7 +351,7 @@ function buildDbMock(
           consumedAt: null,
           createdAt: new Date(),
         };
-        preparedMediaStore.set(record.id as string, record);
+        preparedMediaStore.set(data.id as string, record);
         return record;
       }),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {

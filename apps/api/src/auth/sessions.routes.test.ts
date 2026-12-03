@@ -6,8 +6,8 @@ import { sessionRoutes } from './sessions.routes.js';
 describe('sessionRoutes', () => {
   let app: FastifyInstance;
 
-  const findMany = vi.fn(async () => []);
-  const findFirst = vi.fn(async () => null);
+  const findMany = vi.fn(async (): Promise<unknown[]> => []);
+  const findFirst = vi.fn(async (): Promise<unknown> => null);
   const deleteSession = vi.fn(async () => undefined);
   const deleteMany = vi.fn(async () => ({ count: 0 }));
 

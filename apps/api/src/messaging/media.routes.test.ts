@@ -1,6 +1,14 @@
 import { Readable } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type MockInstance,
+  test,
+  vi,
+} from 'vitest';
 import { createApiRouteApp } from '../test/route-test-helpers.js';
 import { messageMediaRoutes } from './media.routes.js';
 import { MessagingMediaError, MessagingMediaService } from './media.service.js';
@@ -17,8 +25,12 @@ function storedFile(mimeType: string, content: string) {
 
 describe('messageMediaRoutes', () => {
   let app: FastifyInstance;
-  let openPreparedMediaSpy: ReturnType<typeof spyOn>;
-  let openMessageMediaSpy: ReturnType<typeof spyOn>;
+  let openPreparedMediaSpy: MockInstance<
+    MessagingMediaService['openPreparedMedia']
+  >;
+  let openMessageMediaSpy: MockInstance<
+    MessagingMediaService['openMessageMedia']
+  >;
 
   beforeEach(async () => {
     openPreparedMediaSpy = vi

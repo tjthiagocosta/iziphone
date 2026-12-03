@@ -1,7 +1,15 @@
 import formbody from '@fastify/formbody';
 import type { FastifyInstance } from 'fastify';
 import twilio from 'twilio';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type MockInstance,
+  test,
+  vi,
+} from 'vitest';
 import { ZodError } from 'zod';
 import {
   createApiRouteApp,
@@ -16,8 +24,12 @@ const CONTACT_NUMBER = '+15555550123';
 
 describe('twilioMessagesWebhookRoutes', () => {
   let app: FastifyInstance;
-  let processInboundSpy: ReturnType<typeof spyOn>;
-  let processStatusSpy: ReturnType<typeof spyOn>;
+  let processInboundSpy: MockInstance<
+    MessageWebhookService['processInboundEvent']
+  >;
+  let processStatusSpy: MockInstance<
+    MessageWebhookService['processStatusEvent']
+  >;
 
   beforeEach(async () => {
     processInboundSpy = vi

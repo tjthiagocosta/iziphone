@@ -1,4 +1,6 @@
+import type { PrismaClient } from '@repo/db';
 import { describe, expect, test, vi } from 'vitest';
+import { partialFake } from '../test/partial-fake.js';
 import {
   buildCallListWhere,
   buildCallScope,
@@ -93,7 +95,9 @@ describe('buildCallScope', () => {
 describe('loadCallScope', () => {
   test('reads department memberships only for agents', async () => {
     const findMany = vi.fn(async () => [{ departmentId: 'dept-9' }]);
-    const db = { userDepartment: { findMany } };
+    const db = partialFake<Pick<PrismaClient, 'userDepartment'>>({
+      userDepartment: { findMany },
+    });
 
     await expect(
       loadCallScope(db, { id: 'user-2', role: 'SUPERVISOR' }),

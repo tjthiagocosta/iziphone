@@ -21,6 +21,7 @@ import type { CallEventPublisher } from './call-events.js';
 import {
   CallFlow,
   type CallOffer,
+  type CallRealtime,
   RECONCILE_CONCURRENCY,
 } from './call-flow.js';
 import { startClaimRenewal } from './claim-renewal.js';
@@ -117,7 +118,9 @@ function createFakeRealtime(online: Set<string>) {
     }),
     trackCallParticipants: vi.fn(async () => undefined),
     notifyTransferOutcome: vi.fn(async () => undefined),
-    notifyCallParties: vi.fn(async () => undefined),
+    notifyCallParties: vi.fn<CallRealtime['notifyCallParties']>(
+      async () => undefined,
+    ),
     withdrawOffer: vi.fn(
       async (_userIds: string[], _conversationUuid: string) => undefined,
     ),
@@ -5658,9 +5661,9 @@ describe('CallFlow', () => {
       );
       for (const logger of [log, telephonyLog]) {
         const written = [
-          ...logger.warn.mock.calls,
-          ...logger.info.mock.calls,
-          ...logger.error.mock.calls,
+          ...vi.mocked(logger.warn).mock.calls,
+          ...vi.mocked(logger.info).mock.calls,
+          ...vi.mocked(logger.error).mock.calls,
         ].map(([fields, message]) => {
           const { err: _err, ...rest } = (fields ?? {}) as Record<
             string,

@@ -1,5 +1,6 @@
 import type { PrismaClient } from '@repo/db';
 import { describe, expect, test, vi } from 'vitest';
+import { partialFake } from '../test/partial-fake.js';
 import {
   buildConversationScope,
   canAccessConversation,
@@ -263,7 +264,12 @@ describe('loadDepartmentIds', () => {
     const findMany = vi.fn(async () => [{ departmentId: 'dept-1' }]);
 
     await expect(
-      loadDepartmentIds({ userDepartment: { findMany } }, 'user-1'),
+      loadDepartmentIds(
+        partialFake<Pick<PrismaClient, 'userDepartment'>>({
+          userDepartment: { findMany },
+        }),
+        'user-1',
+      ),
     ).resolves.toEqual(['dept-1']);
     expect(findMany).toHaveBeenCalledWith({
       where: { userId: 'user-1', department: { deletedAt: null } },

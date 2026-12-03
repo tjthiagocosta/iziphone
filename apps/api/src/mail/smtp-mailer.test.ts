@@ -1,6 +1,6 @@
 import type { Transporter } from 'nodemailer';
 import { describe, expect, test, vi } from 'vitest';
-import { MAIL_NOT_CONFIGURED, NullMailer } from './mailer.js';
+import { MAIL_NOT_CONFIGURED, type Mailer, NullMailer } from './mailer.js';
 import { SmtpMailer } from './smtp-mailer.js';
 
 const message = {
@@ -131,7 +131,9 @@ describe('SmtpMailer', () => {
 
 describe('NullMailer', () => {
   test('reports that email is not configured, and nothing worse', async () => {
-    expect(await new NullMailer().send(message)).toEqual({
+    const mailer: Mailer = new NullMailer();
+
+    expect(await mailer.send(message)).toEqual({
       sent: false,
       reason: MAIL_NOT_CONFIGURED,
     });

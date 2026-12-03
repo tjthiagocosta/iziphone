@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { isSameMessageOwner } from './message-owner.js';
+import type { MessageOwner } from './messaging.schemas.js';
 
 const alex = { type: 'user', id: 'user-alex' } as const;
 const sales = { type: 'department', id: 'dept-sales' } as const;
@@ -30,9 +31,10 @@ describe('isSameMessageOwner', () => {
   });
 
   test('ignores whatever else an owner carries, such as its name', () => {
-    expect(
-      isSameMessageOwner({ ...alex, name: 'Alex' }, { ...alex, name: 'A.' }),
-    ).toBe(true);
+    const named: MessageOwner = { ...alex, name: 'Alex' };
+    const renamed: MessageOwner = { ...alex, name: 'A.' };
+
+    expect(isSameMessageOwner(named, renamed)).toBe(true);
   });
 
   test('never matches a missing owner, even another missing one', () => {

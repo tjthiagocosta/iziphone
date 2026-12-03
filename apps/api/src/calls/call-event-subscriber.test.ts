@@ -44,7 +44,7 @@ function abortedBy(signal: AbortSignal | null | undefined): Promise<never> {
  * a stored file's is. `headers` replaces that whole set.
  */
 function audio(
-  body: BodyInit = audioBytes,
+  body: ConstructorParameters<typeof Response>[0] = audioBytes,
   headers: Record<string, string> = {
     'content-type': 'audio/mpeg',
     'content-length': String(audioBytes.byteLength),
@@ -189,7 +189,9 @@ function createHarness() {
       ),
     },
     callEvent: {
-      create: vi.fn(async () => ({ id: 'event-1' })),
+      create: vi.fn(async (_args: Prisma.CallEventCreateArgs) => ({
+        id: 'event-1',
+      })),
     },
     callParticipant: {
       createMany: vi.fn(

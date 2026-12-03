@@ -1,3 +1,4 @@
+import { Readable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import type { PrismaClient } from '@repo/db';
 import type { FastifyBaseLogger } from 'fastify';
@@ -141,7 +142,7 @@ describe('DepartmentGreetingService.upload', () => {
     expect(mediaStore.keys()).toEqual([`greetings/dept-1/${greetingId}.mp3`]);
     const stored = await mediaStore.get(`greetings/dept-1/${greetingId}.mp3`);
     expect(stored?.contentType).toBe('audio/mpeg');
-    expect(await buffer(stored?.body ?? [])).toEqual(MP3);
+    expect(await buffer(stored?.body ?? Readable.from([]))).toEqual(MP3);
     expect(auditCreate).toHaveBeenCalledWith(
       {
         action: 'department.greeting_uploaded',
@@ -458,7 +459,7 @@ describe('DepartmentGreetingService.open', () => {
       contentType: 'audio/mpeg',
       contentLength: MP3.byteLength,
     });
-    expect(await buffer(greeting?.body ?? [])).toEqual(MP3);
+    expect(await buffer(greeting?.body ?? Readable.from([]))).toEqual(MP3);
   });
 
   test('resolves null for an id no department uses', async () => {

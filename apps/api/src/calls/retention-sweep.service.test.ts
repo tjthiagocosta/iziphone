@@ -54,12 +54,12 @@ function row(id: string, overrides: Partial<Row> = {}): Row {
 
 /** Answers `findMany` from `rows`, applying the filters the sweep uses. */
 function createDb(rows: Row[]) {
-  const findMany = vi.fn(async (args: Record<string, never>) => {
-    const where = (args as { where: Record<string, unknown> }).where;
-    const take = (args as unknown as { take: number }).take;
-
-    return rows.filter((candidate) => matches(candidate, where)).slice(0, take);
-  });
+  const findMany = vi.fn(
+    async (args: { where: Record<string, unknown>; take: number }) =>
+      rows
+        .filter((candidate) => matches(candidate, args.where))
+        .slice(0, args.take),
+  );
 
   return { callRecording: { findMany } };
 }
@@ -86,6 +86,12 @@ function matches(candidate: Row, where: Record<string, unknown>): boolean {
   });
 }
 
+/** What a deletion by the sweep stores against the row. */
+const sweptDeletion = {
+  reason: 'RETENTION_POLICY',
+  at: now.toISOString(),
+} as const;
+
 const keepEverything: RecordingRetention = {
   voicemail: 'KEEP_UNTIL_DELETED',
   callRecordings: 'KEEP_UNTIL_DELETED',
@@ -99,7 +105,9 @@ function createSweep(
   } = {},
 ) {
   const db = createDb(rows);
-  const set = vi.fn(async () => (options.lockHeldElsewhere ? null : 'OK'));
+  const set = vi.fn(async (..._args: unknown[]) =>
+    options.lockHeldElsewhere ? null : 'OK',
+  );
   const evalScript = vi.fn(async () => 1);
   const readRecordingRetention = vi.fn(
     async () => options.retention ?? keepEverything,
@@ -108,6 +116,7 @@ function createSweep(
     async (): Promise<RecordingDeletion> => ({
       outcome: 'deleted',
       providerDeleted: false,
+      deletion: sweptDeletion,
     }),
   );
   const copy = vi.fn(async () => ({ copied: true, providerDeleted: true }));
@@ -201,6 +210,7 @@ describe('RecordingRetentionSweep.run', () => {
     deleteAudio.mockResolvedValue({
       outcome: 'deleted',
       providerDeleted: true,
+      deletion: sweptDeletion,
     });
     // The row the fake database answers with is the one read before the
     // deletion; the later passes find nothing left to do with it.
@@ -298,7 +308,11 @@ describe('RecordingRetentionSweep.run', () => {
     // A provider answering slowly: six minutes of a ten-minute budget each.
     deleteAudio.mockImplementation(async () => {
       vi.setSystemTime(new Date(Date.now() + 6 * 60 * 1000));
-      return { outcome: 'deleted', providerDeleted: false };
+      return {
+        outcome: 'deleted',
+        providerDeleted: false,
+        deletion: sweptDeletion,
+      };
     });
 
     const outcome = await sweep.run();

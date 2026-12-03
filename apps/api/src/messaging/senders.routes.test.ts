@@ -1,5 +1,13 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type MockInstance,
+  test,
+  vi,
+} from 'vitest';
 import {
   createApiRouteApp,
   withAuthenticatedUser,
@@ -9,7 +17,9 @@ import { messageSenderRoutes } from './senders.routes.js';
 
 describe('messageSenderRoutes', () => {
   let app: FastifyInstance;
-  let listAllowedSendersSpy: ReturnType<typeof spyOn>;
+  let listAllowedSendersSpy: MockInstance<
+    MessageSenderService['listAllowedSenders']
+  >;
 
   beforeEach(async () => {
     listAllowedSendersSpy = vi

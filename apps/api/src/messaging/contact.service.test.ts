@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@repo/db';
+import type { Prisma, PrismaClient } from '@repo/db';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { MessagingContactService } from './contact.service.js';
 
@@ -10,7 +10,9 @@ describe('MessagingContactService.listForUser', () => {
   const userDepartmentFindMany = vi.fn(async () => [
     { departmentId: 'dept-1' },
   ]);
-  const contactFindMany = vi.fn(async () => [] as unknown[]);
+  const contactFindMany = vi.fn(
+    async (_args: Prisma.ContactFindManyArgs) => [] as unknown[],
+  );
   const contactCount = vi.fn(async () => 0);
 
   let service: MessagingContactService;

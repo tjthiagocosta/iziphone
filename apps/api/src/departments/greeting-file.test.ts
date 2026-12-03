@@ -79,7 +79,7 @@ describe('inspectGreetingFile', () => {
     ['image/png', 'not audio at all'],
     ['', 'an empty type'],
     [undefined, 'no type'],
-  ])('refuses %s (%s) before looking at the bytes', (contentType) => {
+  ])('refuses %s (%s) before looking at the bytes', (contentType, _why) => {
     expect(inspectGreetingFile(contentType, WAV)).toEqual({
       ok: false,
       rejection: { reason: 'unsupported_type', contentType },

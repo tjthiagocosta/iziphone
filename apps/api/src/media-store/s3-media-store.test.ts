@@ -95,7 +95,7 @@ describe('createS3Client', () => {
 
 describe('S3MediaStore', () => {
   test('puts a buffer with its type and length', async () => {
-    const send = vi.fn(async () => ({}));
+    const send = vi.fn(async (_command: unknown) => ({}));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'media',
       keyPrefix: null,
@@ -119,7 +119,7 @@ describe('S3MediaStore', () => {
   });
 
   test('puts a stream with the announced length', async () => {
-    const send = vi.fn(async () => ({}));
+    const send = vi.fn(async (_command: unknown) => ({}));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'media',
       keyPrefix: null,
@@ -142,7 +142,7 @@ describe('S3MediaStore', () => {
   });
 
   test('namespaces every key under the configured prefix', async () => {
-    const send = vi.fn(async () => ({}));
+    const send = vi.fn(async (_command: unknown) => ({}));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'shared',
       keyPrefix: '/iziphone/',
@@ -159,7 +159,7 @@ describe('S3MediaStore', () => {
   });
 
   test('refuses keys that would escape the layout', async () => {
-    const send = vi.fn(async () => ({}));
+    const send = vi.fn(async (_command: unknown) => ({}));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'media',
       keyPrefix: null,
@@ -171,7 +171,7 @@ describe('S3MediaStore', () => {
   });
 
   test('gets an object as a stream with its type and length', async () => {
-    const send = vi.fn(async () => ({
+    const send = vi.fn(async (_command: unknown) => ({
       Body: Readable.from(Buffer.from('png-bytes')),
       ContentType: 'image/png',
       ContentLength: 9,
@@ -198,7 +198,7 @@ describe('S3MediaStore', () => {
   });
 
   test('resolves null when the key does not exist', async () => {
-    const send = vi.fn(async () => {
+    const send = vi.fn(async (_command: unknown) => {
       throw noSuchKey();
     });
     const store = new S3MediaStore(stubbedClient(send), {
@@ -210,7 +210,7 @@ describe('S3MediaStore', () => {
   });
 
   test('resolves null on a bare 404 from get as well', async () => {
-    const send = vi.fn(async () => {
+    const send = vi.fn(async (_command: unknown) => {
       throw notFound();
     });
     const store = new S3MediaStore(stubbedClient(send), {
@@ -222,7 +222,7 @@ describe('S3MediaStore', () => {
   });
 
   test('heads an object for its type and length without a body', async () => {
-    const send = vi.fn(async () => ({
+    const send = vi.fn(async (_command: unknown) => ({
       ContentType: 'image/png',
       ContentLength: 3,
     }));
@@ -261,7 +261,9 @@ describe('S3MediaStore', () => {
   });
 
   test('rejects a head response without a length instead of guessing', async () => {
-    const send = vi.fn(async () => ({ ContentType: 'image/png' }));
+    const send = vi.fn(async (_command: unknown) => ({
+      ContentType: 'image/png',
+    }));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'media',
       keyPrefix: null,
@@ -273,7 +275,7 @@ describe('S3MediaStore', () => {
   });
 
   test('propagates every other error from get', async () => {
-    const send = vi.fn(async () => {
+    const send = vi.fn(async (_command: unknown) => {
       throw accessDenied();
     });
     const store = new S3MediaStore(stubbedClient(send), {
@@ -288,7 +290,10 @@ describe('S3MediaStore', () => {
 
   test('rejects a response without a length instead of guessing', async () => {
     const body = Readable.from(Buffer.from('x'));
-    const send = vi.fn(async () => ({ Body: body, ContentType: 'image/png' }));
+    const send = vi.fn(async (_command: unknown) => ({
+      Body: body,
+      ContentType: 'image/png',
+    }));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'media',
       keyPrefix: null,
@@ -301,7 +306,7 @@ describe('S3MediaStore', () => {
   });
 
   test('is ready when the bucket answers HeadBucket', async () => {
-    const send = vi.fn(async () => ({}));
+    const send = vi.fn(async (_command: unknown) => ({}));
     const store = new S3MediaStore(stubbedClient(send), {
       bucket: 'media',
       keyPrefix: null,
@@ -315,7 +320,7 @@ describe('S3MediaStore', () => {
   });
 
   test('is not ready when HeadBucket fails, and says why', async () => {
-    const send = vi.fn(async () => {
+    const send = vi.fn(async (_command: unknown) => {
       throw accessDenied();
     });
     const store = new S3MediaStore(stubbedClient(send), {

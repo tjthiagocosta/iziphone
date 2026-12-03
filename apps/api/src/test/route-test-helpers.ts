@@ -10,6 +10,7 @@ import { type ApiConfig, loadApiConfig } from '../config.js';
 import { apiErrorHandler } from '../infra/index.js';
 import { InMemoryMailer, type Mailer } from '../mail/index.js';
 import { InMemoryMediaStore, type MediaStore } from '../media-store/index.js';
+import { type PartialFake, partialFake } from './partial-fake.js';
 
 export const defaultAuthUser: AuthUser = {
   id: 'user-1',
@@ -40,8 +41,8 @@ export const testApiConfig: ApiConfig = loadApiConfig({
 
 interface CreateApiRouteAppOptions {
   config?: Partial<ApiConfig>;
-  db?: Partial<PrismaClient>;
-  redis?: Partial<Redis>;
+  db?: PartialFake<PrismaClient>;
+  redis?: PartialFake<Redis>;
   /** Defaults to an in-memory store, so routes that keep media run unchanged. */
   mediaStore?: Partial<MediaStore>;
   /** Defaults to an in-memory mailer, whose `sent` array the test can read. */
@@ -62,8 +63,8 @@ export async function createApiRouteApp(
 
   app.setErrorHandler(apiErrorHandler);
   app.decorate('config', { ...testApiConfig, ...options.config });
-  app.decorate('db', (options.db ?? {}) as PrismaClient);
-  app.decorate('redis', (options.redis ?? {}) as Redis);
+  app.decorate('db', partialFake<PrismaClient>(options.db ?? {}));
+  app.decorate('redis', partialFake<Redis>(options.redis ?? {}));
   app.decorate(
     'mediaStore',
     (options.mediaStore ?? new InMemoryMediaStore()) as MediaStore,
@@ -110,7 +111,7 @@ export async function createApiRouteApp(
     };
   });
 
-  await app.register(plugin, options.registerOptions);
+  await app.register(plugin, options.registerOptions ?? {});
   await app.ready();
 
   return app;

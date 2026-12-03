@@ -48,7 +48,7 @@ describe('adminSettingsRoutes', () => {
     });
   }
 
-  function save(body: unknown) {
+  function save(body: object) {
     return app.inject({
       method: 'PUT',
       url: '/recording-retention',

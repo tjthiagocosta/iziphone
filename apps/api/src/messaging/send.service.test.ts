@@ -1,7 +1,9 @@
 import type { PrismaClient } from '@repo/db';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
+import type { MessageConversationService } from './conversation.service.js';
 import { MessagingMediaError } from './media.service.js';
 import { MessageSendService } from './send.service.js';
+import type { MessageSenderService } from './sender.service.js';
 import { normalizeTwilioStatusEvent } from './twilio/messages.schemas.js';
 import {
   TwilioMessagesApiError,
@@ -1149,12 +1151,20 @@ function createHarness() {
   let storedThreadOwner = 'user-1';
 
   const senderService = {
-    getAllowedSmsSender: vi.fn(async () => buildSender({ mmsEnabled: false })),
-    getAllowedMmsSender: vi.fn(async () => buildSender({ mmsEnabled: true })),
+    getAllowedSmsSender: vi.fn<MessageSenderService['getAllowedSmsSender']>(
+      async () => buildSender({ mmsEnabled: false }),
+    ),
+    getAllowedMmsSender: vi.fn<MessageSenderService['getAllowedMmsSender']>(
+      async () => buildSender({ mmsEnabled: true }),
+    ),
   };
   const conversationService = {
-    getAccessibleRecordForUser: vi.fn(async () => buildConversation()),
-    findOrCreateFor: vi.fn(async () => buildConversation()),
+    getAccessibleRecordForUser: vi.fn<
+      MessageConversationService['getAccessibleRecordForUser']
+    >(async () => buildConversation()),
+    findOrCreateFor: vi.fn<MessageConversationService['findOrCreateFor']>(
+      async () => buildConversation(),
+    ),
   };
   const mediaService = {
     getPreparedMediaForSend: vi.fn(async () => ({
@@ -1357,7 +1367,7 @@ function createHarness() {
       return found ? { id: message.conversationId } : null;
     },
   );
-  const messageSuppressionFindFirst = vi.fn(async () => null);
+  const messageSuppressionFindFirst = vi.fn(async (): Promise<unknown> => null);
   // The lines as the send transaction reads them; by default each is held by
   // the owner its sender was loaded with.
   const lines = new Map<string, LineRow | null>([

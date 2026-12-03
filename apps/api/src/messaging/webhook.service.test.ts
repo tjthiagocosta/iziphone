@@ -1,6 +1,7 @@
 import type { PrismaClient } from '@repo/db';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { MessageConversationSendRecord } from './conversation.service.js';
+import type { MessagingTransportInboundEvent } from './transport.js';
 import { MessageWebhookService } from './webhook.service.js';
 
 const CONTACT_NUMBER = '+15555550123';
@@ -790,11 +791,17 @@ function createHarness() {
   let storedStatus = 'ACCEPTED';
   /** When the carrier took it, as a status report said; null until one does. */
   let storedSentAt: Date | null = null;
-  const messageFindUnique = vi.fn(async () => ({
-    id: 'message-1',
-    conversationId: 'conversation-1',
-    status: storedStatus,
-  }));
+  const messageFindUnique = vi.fn(
+    async (): Promise<{
+      id: string;
+      conversationId: string;
+      status: string;
+    } | null> => ({
+      id: 'message-1',
+      conversationId: 'conversation-1',
+      status: storedStatus,
+    }),
+  );
   const messageUpdateMany = vi.fn(
     async ({
       where,
@@ -899,7 +906,7 @@ function buildInboundEvent(
   };
 }
 
-function buildInboundEventBase() {
+function buildInboundEventBase(): MessagingTransportInboundEvent {
   return {
     provider: 'TWILIO' as const,
     channel: 'SMS' as const,

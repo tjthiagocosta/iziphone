@@ -3,8 +3,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { MessageSenderService } from './sender.service.js';
 
 describe('MessageSenderService', () => {
-  const findMany = vi.fn(async () => []);
-  const findFirst = vi.fn(async () => null);
+  const findMany = vi.fn(async (): Promise<unknown[]> => []);
+  const findFirst = vi.fn(async (): Promise<unknown> => null);
   let service: MessageSenderService;
 
   beforeEach(() => {

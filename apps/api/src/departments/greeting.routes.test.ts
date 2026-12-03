@@ -1,7 +1,5 @@
-import type { PrismaClient } from '@repo/db';
 import { ROUTING_CACHE } from '@repo/events';
 import type { FastifyInstance } from 'fastify';
-import type { Redis } from 'ioredis';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { InMemoryMediaStore } from '../media-store/index.js';
 import {
@@ -109,8 +107,8 @@ function buildApps(initial: SettingsRow) {
   };
   const mediaStore = new InMemoryMediaStore();
   const shared = {
-    db: db as unknown as Partial<PrismaClient>,
-    redis: { pipeline: () => pipeline } as unknown as Partial<Redis>,
+    db,
+    redis: { pipeline: () => pipeline },
     mediaStore,
   };
 
@@ -449,7 +447,7 @@ describe('department greeting HEAD route for a soft-deleted department', () => {
     });
     const getSpy = vi.spyOn(mediaStore, 'get');
     const app = await createApiRouteApp(departmentGreetingRoutes, {
-      db: db as unknown as Partial<PrismaClient>,
+      db,
       mediaStore,
       user: null,
     });
@@ -481,7 +479,7 @@ describe('department greeting routes for a missing department', () => {
       {
         db: {
           departmentSettings: { findFirst: vi.fn(async () => null) },
-        } as unknown as Partial<PrismaClient>,
+        },
         mediaStore,
       },
     );

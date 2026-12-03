@@ -1,5 +1,13 @@
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type MockInstance,
+  test,
+  vi,
+} from 'vitest';
 import {
   createApiRouteApp,
   withAuthenticatedUser,
@@ -13,11 +21,13 @@ const routesUnderTest: FastifyPluginAsync = async (fastify) => {
 
 describe('messageConversationRoutes', () => {
   let app: FastifyInstance;
-  let listForUserSpy: ReturnType<typeof spyOn>;
-  let getForUserSpy: ReturnType<typeof spyOn>;
-  let markReadSpy: ReturnType<typeof spyOn>;
-  let listMessagesSpy: ReturnType<typeof spyOn>;
-  let countUnreadSpy: ReturnType<typeof spyOn>;
+  let listForUserSpy: MockInstance<MessageConversationService['listForUser']>;
+  let getForUserSpy: MockInstance<MessageConversationService['getForUser']>;
+  let markReadSpy: MockInstance<MessageConversationService['markRead']>;
+  let listMessagesSpy: MockInstance<MessageConversationService['listMessages']>;
+  let countUnreadSpy: MockInstance<
+    MessageConversationService['countUnreadForUser']
+  >;
 
   beforeEach(async () => {
     listForUserSpy = vi

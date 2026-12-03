@@ -45,8 +45,9 @@ describe('a party added to the call', () => {
       addition: {
         ...add,
         party: teammate,
-        stage: 'ringing',
+        stage: 'joined',
         legUuid: 'CAleg3',
+        joinedAt: '2026-09-08T12:01:00.000Z',
       },
     });
     const withNumber = buildState({
@@ -65,13 +66,13 @@ describe('a party added to the call', () => {
   });
 
   test('a teammate is occupied from the moment the add is taken, before any leg', () => {
-    const dialing = buildState({
+    const ringing = buildState({
       activeAgentUserId: 'user-1',
-      addition: { ...add, party: teammate, stage: 'dialing' },
+      addition: { ...add, party: teammate, stage: 'ringing' },
     });
 
-    expect(occupantsOf(dialing)).toEqual(['user-1', 'user-3']);
-    expect(usersLetGo(dialing, { ...dialing, addition: undefined })).toEqual([
+    expect(occupantsOf(ringing)).toEqual(['user-1', 'user-3']);
+    expect(usersLetGo(ringing, { ...ringing, addition: undefined })).toEqual([
       'user-3',
     ]);
   });

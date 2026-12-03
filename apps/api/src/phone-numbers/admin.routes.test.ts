@@ -507,6 +507,7 @@ describe('adminPhoneNumberRoutes', () => {
         state: 'checked',
         needsReconnect: ['voice-application'],
         texting: null,
+        messagingService: null,
       })
       .mockResolvedValueOnce(null);
 
@@ -518,6 +519,7 @@ describe('adminPhoneNumberRoutes', () => {
       state: 'checked',
       needsReconnect: ['voice-application'],
       texting: null,
+      messagingService: null,
     });
     expect(missing.statusCode).toBe(404);
     expect(connection).toHaveBeenCalledWith('phone-1');

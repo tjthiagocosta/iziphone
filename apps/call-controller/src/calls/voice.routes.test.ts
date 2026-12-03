@@ -258,7 +258,7 @@ describe('voiceRoutes', () => {
   });
 
   describe('POST /api/voice/outbound-grants', () => {
-    const ask = (payload: unknown, headers = { authorization }) =>
+    const ask = (payload: object, headers = { authorization }) =>
       app.inject({
         method: 'POST',
         url: '/api/voice/outbound-grants',

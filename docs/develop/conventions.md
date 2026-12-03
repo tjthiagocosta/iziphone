@@ -14,7 +14,7 @@ pnpm build               # build every package and app
 pnpm clean               # remove build outputs
 pnpm lint                # Biome: lint + format check
 pnpm lint:fix            # apply Biome's fixes
-pnpm typecheck           # tsc --noEmit in every app
+pnpm typecheck           # tsc in every workspace; the API, the call controller and the packages with their tests
 pnpm test                # Vitest in every workspace
 pnpm check               # lint, typecheck and test
 pnpm test:e2e            # the web app's browser tests (not part of check)
@@ -26,6 +26,11 @@ TypeScript project references to it. Running `tsc` or `vitest` directly inside
 an app on a fresh clone fails until the packages are built; go through the root
 scripts. Task results are cached, so a second `pnpm check` with no changes is
 instant.
+
+In the API, the call controller and the shared packages, `typecheck` reads
+`tsconfig.typecheck.json`: the workspace's `tsconfig.json` with the test files
+added and nothing emitted. `build` keeps `tsconfig.json`, which leaves the
+tests out, so no test file reaches `dist/` or an image.
 
 ## Conventions
 

@@ -2,6 +2,7 @@ import type { PrismaClient } from '@repo/db';
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { InMemoryMailer } from '../mail/index.js';
+import type { PartialFake } from '../test/partial-fake.js';
 import { createApiRouteApp } from '../test/route-test-helpers.js';
 import { hashAccessToken } from './access-link.js';
 import { accessLinkRoutes } from './access-link.routes.js';
@@ -25,9 +26,9 @@ function storedLink(overrides: Record<string, unknown> = {}) {
 }
 
 function fakeDb(
-  overrides: Record<string, unknown> = {},
-): Partial<PrismaClient> {
-  const db = {
+  overrides: PartialFake<PrismaClient> = {},
+): PartialFake<PrismaClient> {
+  const db: PartialFake<PrismaClient> = {
     setPasswordToken: {
       findUnique: vi.fn(async () => null),
       updateMany: vi.fn(async () => ({ count: 1 })),
@@ -40,11 +41,10 @@ function fakeDb(
     session: { deleteMany: vi.fn(async () => ({ count: 0 })) },
     user: { findFirst: vi.fn(async () => null) },
     ...overrides,
-  } as Record<string, unknown>;
+    $transaction: async (run: (tx: unknown) => unknown) => run(db),
+  };
 
-  db.$transaction = async (run: (tx: unknown) => unknown) => run(db);
-
-  return db as Partial<PrismaClient>;
+  return db;
 }
 
 function signInStub(cookie: string | null) {

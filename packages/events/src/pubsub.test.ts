@@ -30,11 +30,11 @@ function fakeSubscribeConnection() {
   return { connection, subscribe, deliver };
 }
 
-function fakeLogger(): ChannelLogger & {
-  warn: ReturnType<typeof vi.fn>;
-  error: ReturnType<typeof vi.fn>;
-} {
-  return { warn: vi.fn(), error: vi.fn() };
+function fakeLogger() {
+  return {
+    warn: vi.fn<ChannelLogger['warn']>(),
+    error: vi.fn<ChannelLogger['error']>(),
+  } satisfies ChannelLogger;
 }
 
 const endedEvent = {

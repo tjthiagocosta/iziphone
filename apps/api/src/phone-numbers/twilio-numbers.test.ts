@@ -1572,18 +1572,7 @@ describe('TwilioNumberManagementService', () => {
           },
         ]),
       }),
-      messaging: {
-        v1: {
-          services: Object.assign(
-            vi.fn(() => ({ phoneNumbers: { list: vi.fn() } })),
-            {
-              list: vi.fn(async () => {
-                throw new Error('Forbidden');
-              }),
-            },
-          ),
-        },
-      },
+      messaging: unreadableMessagingServices(),
     }).getReadinessReport([{ phoneNumber: OWNED_LINE, type: 'LOCAL' }]);
 
     expect(report.status).toBe('ok');
@@ -2229,6 +2218,21 @@ function buildPricingResource(fetch: Mock): TwilioClientLike['pricing'] {
   return { v1: { phoneNumbers: { countries: vi.fn(() => ({ fetch })) } } };
 }
 
+/** An account whose messaging services cannot be listed. */
+function unreadableMessagingServices(): TwilioClientLike['messaging'] {
+  const { v1 } = buildMessagingResource([]);
+
+  return {
+    v1: {
+      services: Object.assign(v1.services, {
+        list: vi.fn(async () => {
+          throw new Error('Forbidden');
+        }),
+      }),
+    },
+  };
+}
+
 function buildIncomingPhoneNumbersResource(overrides?: {
   list?: Mock;
   create?: Mock;
@@ -2253,17 +2257,12 @@ function buildIncomingPhoneNumbersResource(overrides?: {
     overrides?.fetch ??
     vi.fn(async () => ({ sid: OWNED_SID, phoneNumber: OWNED_LINE }));
 
-  const resource = ((_: string) => ({
-    update,
-    remove,
-    fetch,
-  })) as ReturnType<typeof buildIncomingPhoneNumbersResource> & {
-    create: typeof create;
-    list: typeof list;
-  };
-
-  resource.create = create;
-  resource.list = list;
-
-  return resource;
+  return Object.assign(
+    (_: string) => ({
+      update,
+      remove,
+      fetch,
+    }),
+    { create, list },
+  );
 }

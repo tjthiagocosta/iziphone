@@ -481,7 +481,12 @@ describe('AccessLinkService', () => {
 
   test('still hands back the link when there is no mail server', async () => {
     const store = fakeStore({ users: [invitedUser] });
-    const { service } = buildService(store, new NullMailer());
+    const service = new AccessLinkService(
+      store.db,
+      new NullMailer(),
+      WEB_URL,
+      silentLogger,
+    );
 
     const link = await service.issue({ userId: 'user-1', purpose: 'INVITE' });
     const delivered = await service.deliver(link, {

@@ -1,6 +1,14 @@
 import type { Message } from '@repo/dto';
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  type MockInstance,
+  test,
+  vi,
+} from 'vitest';
 import {
   createApiRouteApp,
   withAuthenticatedUser,
@@ -19,11 +27,15 @@ const routesUnderTest: FastifyPluginAsync = async (fastify) => {
 
 describe('messageRoutes', () => {
   let app: FastifyInstance;
-  let sendSmsSpy: ReturnType<typeof spyOn>;
-  let sendMmsSpy: ReturnType<typeof spyOn>;
-  let requestUploadSlotSpy: ReturnType<typeof spyOn>;
-  let uploadPreparedMediaSpy: ReturnType<typeof spyOn>;
-  let completeUploadSpy: ReturnType<typeof spyOn>;
+  let sendSmsSpy: MockInstance<MessageSendService['sendSms']>;
+  let sendMmsSpy: MockInstance<MessageSendService['sendMms']>;
+  let requestUploadSlotSpy: MockInstance<
+    MessagingMediaService['requestUploadSlot']
+  >;
+  let uploadPreparedMediaSpy: MockInstance<
+    MessagingMediaService['uploadPreparedMedia']
+  >;
+  let completeUploadSpy: MockInstance<MessagingMediaService['completeUpload']>;
 
   beforeEach(async () => {
     sendSmsSpy = vi

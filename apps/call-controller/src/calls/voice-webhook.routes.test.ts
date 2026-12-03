@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import twilio from 'twilio';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { RingOrderStore } from '../routing/index.js';
+import { RingOrderStore, type TeammateLookup } from '../routing/index.js';
 import { createFakeLogger } from '../test/fake-logger.js';
 import { createFakeRingOrderRedis } from '../test/fake-ring-order-redis.js';
 import { createFakeTelephony } from '../test/fake-telephony.js';
@@ -346,7 +346,12 @@ describe('voiceWebhookRoutes', () => {
       };
       const realFlow = new CallFlow({
         telephony: fake.telephony,
-        routing: { lookupByPhone: vi.fn(async () => null) },
+        routing: {
+          lookupByPhone: vi.fn(async () => null),
+          lookupTeammate: vi.fn(
+            async (): Promise<TeammateLookup> => 'teammate',
+          ),
+        },
         ringOrders: new RingOrderStore(createFakeRingOrderRedis().redis),
         events: {
           callParticipantStatus: vi.fn(async () => undefined),
@@ -608,7 +613,12 @@ describe('voiceWebhookRoutes', () => {
       prepare(fake);
       const realFlow = new CallFlow({
         telephony: fake.telephony,
-        routing: { lookupByPhone: vi.fn(async () => null) },
+        routing: {
+          lookupByPhone: vi.fn(async () => null),
+          lookupTeammate: vi.fn(
+            async (): Promise<TeammateLookup> => 'teammate',
+          ),
+        },
         ringOrders: new RingOrderStore(createFakeRingOrderRedis().redis),
         events: {
           callParticipantStatus: vi.fn(async () => undefined),

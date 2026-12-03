@@ -6,7 +6,9 @@ import {
   readEvents,
 } from '@repo/events';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { RingOrderStore, type TeammateLookup } from '../routing/index.js';
 import { createFakeLogger } from '../test/fake-logger.js';
+import { createFakeRingOrderRedis } from '../test/fake-ring-order-redis.js';
 import { createFakeTelephony } from '../test/fake-telephony.js';
 import type { CallEventPublisher } from './call-events.js';
 import {
@@ -141,6 +143,11 @@ function buildFlow(routing: CachedRouting, online: string[] = ['user-1']) {
     });
     for (const entry of entries) {
       readUpTo = entry.id;
+      if (!entry.ok) {
+        throw new Error(
+          `The flow appended an unreadable event: ${entry.reason}`,
+        );
+      }
       appended.push(entry.channel);
     }
   });
@@ -156,7 +163,11 @@ function buildFlow(routing: CachedRouting, online: string[] = ['user-1']) {
   const log = createFakeLogger();
   const flow = new CallFlow({
     telephony: fake.telephony,
-    routing: { lookupByPhone: vi.fn(async () => routing) },
+    routing: {
+      lookupByPhone: vi.fn(async () => routing),
+      lookupTeammate: vi.fn(async (): Promise<TeammateLookup> => 'teammate'),
+    },
+    ringOrders: new RingOrderStore(createFakeRingOrderRedis().redis),
     events: publisher,
     realtime,
     log,

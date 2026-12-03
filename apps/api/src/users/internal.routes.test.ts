@@ -11,7 +11,7 @@ import { internalUserRoutes } from './internal.routes.js';
 describe('internalUserRoutes', () => {
   let app: FastifyInstance;
 
-  const findFirst = vi.fn(async () => null);
+  const findFirst = vi.fn(async (): Promise<unknown> => null);
   const update = vi.fn(async () => undefined);
 
   beforeEach(async () => {

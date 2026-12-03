@@ -62,7 +62,7 @@ const voicemailBytes = Buffer.from('fictional mp3 bytes');
 const copiedBytes = Buffer.from('fictional mp3 bytes of the copy');
 
 function audio(
-  body: BodyInit = voicemailBytes,
+  body: ConstructorParameters<typeof Response>[0] = voicemailBytes,
   headers: Record<string, string> = {
     'content-type': 'audio/mpeg',
     'content-length': String(voicemailBytes.byteLength),

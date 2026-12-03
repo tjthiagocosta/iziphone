@@ -10,9 +10,9 @@ const DIRECT_LINE = '+15555550102';
 describe('internalRoutingRoutes', () => {
   let app: FastifyInstance;
 
-  const phoneFindFirst = vi.fn(async () => null);
-  const departmentFindMany = vi.fn(async () => []);
-  const phoneFindMany = vi.fn(async () => []);
+  const phoneFindFirst = vi.fn(async (): Promise<unknown> => null);
+  const departmentFindMany = vi.fn(async (): Promise<unknown[]> => []);
+  const phoneFindMany = vi.fn(async (): Promise<unknown[]> => []);
   const pipelineSet = vi.fn();
   const pipelineExec = vi.fn(async () => []);
 

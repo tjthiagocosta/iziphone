@@ -6,14 +6,16 @@ import {
 } from './conversation.service.js';
 
 describe('MessageConversationService', () => {
-  const userDepartmentFindMany = vi.fn(async () => []);
-  const messageConversationFindUnique = vi.fn(async () => null);
+  const userDepartmentFindMany = vi.fn(async (): Promise<unknown[]> => []);
+  const messageConversationFindUnique = vi.fn(
+    async (): Promise<unknown> => null,
+  );
   const messageConversationUpdate = vi.fn(async () => ({}));
   const messageConversationUpsert = vi.fn(async () => ({}));
   const messageConversationCount = vi.fn(async () => 0);
-  const messageFindMany = vi.fn(async () => []);
-  const messageSuppressionFindMany = vi.fn(async () => []);
-  const phoneNumberFindUnique = vi.fn(async () => null);
+  const messageFindMany = vi.fn(async (): Promise<unknown[]> => []);
+  const messageSuppressionFindMany = vi.fn(async (): Promise<unknown[]> => []);
+  const phoneNumberFindUnique = vi.fn(async (): Promise<unknown> => null);
   const contactFindOrCreateByPhoneNumber = vi.fn(async () => ({
     id: 'contact-1',
     phoneNumber: '+15555550123',

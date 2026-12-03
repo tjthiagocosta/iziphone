@@ -380,8 +380,19 @@ function buildService(
 }
 
 /** When a mock was first called, across every mock; NaN when it never was. */
-function firstCall(mock: Mock): number {
-  return mock.mock.invocationCallOrder[0] ?? Number.NaN;
+function firstCall(fake: (...args: never[]) => unknown): number {
+  return vi.mocked(fake).mock.invocationCallOrder[0] ?? Number.NaN;
+}
+
+/** A fake's own behaviour, for one that changes the world around it to call. */
+function implementationOf<T extends (...args: never[]) => unknown>(
+  fake: Mock<T>,
+) {
+  const implementation = fake.getMockImplementation();
+  if (!implementation) {
+    throw new Error('The fake has no implementation to call');
+  }
+  return implementation;
 }
 
 function purchaseOf(
@@ -599,9 +610,9 @@ describe('PhoneNumberService.purchase', () => {
         deletedAt: new Date('2026-06-01T00:00:00.000Z'),
       }),
     ]);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // The other purchase brings it back between our read and our write.
       Object.assign(rows[0] ?? {}, {
         deletedAt: null,
@@ -720,8 +731,10 @@ describe('PhoneNumberService.purchase', () => {
       [],
       fakeProvider({
         getOwnedNumberMetadata: vi.fn(async () => ({
+          phoneNumber: NEW_LINE,
           friendlyName: '(555) 555-0101',
           type: 'LOCAL' as const,
+          providerType: 'local' as const,
           locality: 'Springfield',
           region: 'IL',
           country: 'US',
@@ -1611,6 +1624,7 @@ describe('PhoneNumberService.connection', () => {
         state: 'checked' as const,
         needsReconnect: ['voice-application' as const],
         texting: { kind: 'unregistered' as const },
+        messagingService: null,
       })),
     });
     const { service } = buildService(
@@ -1622,6 +1636,7 @@ describe('PhoneNumberService.connection', () => {
       state: 'checked',
       needsReconnect: ['voice-application'],
       texting: { kind: 'unregistered' },
+      messagingService: null,
     });
     expect(provider.checkConnection).toHaveBeenCalledWith(
       NEW_LINE,
@@ -1710,9 +1725,9 @@ describe('PhoneNumberService.update', () => {
 
   test('should refuse the move when the number changed hands after it was read', async () => {
     const { service, rows, table, routingCache } = buildService([phoneRow()]);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // Another admin gives the number to Blair between our read and write.
       Object.assign(rows[0] ?? {}, { userId: 'user-blair', status: 'ACTIVE' });
       return seen;
@@ -1837,9 +1852,9 @@ describe('PhoneNumberService.update', () => {
 
   test('should save a label even when somebody moved the number meanwhile', async () => {
     const { service, rows, table } = buildService([phoneRow()]);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // Another admin gives the number to Blair between our read and write.
       Object.assign(rows[0] ?? {}, { userId: 'user-blair', status: 'ACTIVE' });
       return seen;
@@ -1874,9 +1889,9 @@ describe('PhoneNumberService.update', () => {
     const { service, rows, table } = buildService([
       phoneRow({ departmentId: 'dept-sales', status: 'ACTIVE' }),
     ]);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       Object.assign(rows[0] ?? {}, {
         departmentId: 'dept-support',
         isPrimary: false,
@@ -2159,9 +2174,9 @@ describe('PhoneNumberService.release', () => {
   test('should tell a second release of the same number that one is under way', async () => {
     const provider = fakeProvider();
     const { service, rows, table } = buildService([phoneRow()], provider);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // Another admin's release marks it between our read and our mark.
       Object.assign(rows[0] ?? {}, { status: 'RELEASED' });
       return seen;
@@ -2189,9 +2204,9 @@ describe('PhoneNumberService.release', () => {
   test('should not release a number somebody was given while the release began', async () => {
     const provider = fakeProvider();
     const { service, rows, table } = buildService([phoneRow()], provider);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // Another admin gives the number to Sales between our read and claim.
       Object.assign(rows[0] ?? {}, {
         departmentId: 'dept-sales',
@@ -2246,9 +2261,9 @@ describe('PhoneNumberService.release', () => {
 
   test('should not give away a number a release took between the read and the write', async () => {
     const { service, rows, table } = buildService([phoneRow()]);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // Another admin starts releasing it between our read and our write.
       Object.assign(rows[0] ?? {}, { status: 'RELEASED' });
       return seen;
@@ -2269,9 +2284,9 @@ describe('PhoneNumberService.release', () => {
 
   test('should tell a label saved while a release began that the number is being released', async () => {
     const { service, rows, table } = buildService([phoneRow()]);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       Object.assign(rows[0] ?? {}, { status: 'RELEASED' });
       return seen;
     });
@@ -2415,9 +2430,9 @@ describe('PhoneNumberService.release', () => {
         }),
       }),
     );
-    const write = table.updateMany.getMockImplementation();
+    const write = implementationOf(table.updateMany);
     table.updateMany
-      .mockImplementationOnce(async (args) => write?.(args))
+      .mockImplementationOnce(async (args) => write(args))
       .mockRejectedValueOnce(new Error('database is down'));
 
     await expect(service.release('phone-1', 'admin-1')).rejects.toMatchObject({
@@ -2685,9 +2700,9 @@ describe('PhoneNumberService.remove', () => {
   test('should tell a second removal of the same number that one is under way', async () => {
     const provider = fakeProvider();
     const { service, rows, table } = buildService([phoneRow()], provider);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       // Another admin's removal marks it between our read and our mark.
       Object.assign(rows[0] ?? {}, { status: 'REMOVED' });
       return seen;
@@ -2703,9 +2718,9 @@ describe('PhoneNumberService.remove', () => {
   test('should not remove a number somebody was given while the removal began', async () => {
     const provider = fakeProvider();
     const { service, rows, table } = buildService([phoneRow()], provider);
-    const read = table.findUnique.getMockImplementation();
+    const read = implementationOf(table.findUnique);
     table.findUnique.mockImplementationOnce(async (args) => {
-      const seen = await read?.(args);
+      const seen = await read(args);
       Object.assign(rows[0] ?? {}, {
         departmentId: 'dept-sales',
         status: 'ACTIVE',

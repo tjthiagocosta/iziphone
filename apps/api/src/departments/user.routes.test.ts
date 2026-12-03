@@ -7,7 +7,7 @@ import { userDepartmentRoutes } from './user.routes.js';
 describe('userDepartmentRoutes', () => {
   let app: FastifyInstance;
 
-  const findMany = vi.fn(async () => []);
+  const findMany = vi.fn(async (): Promise<unknown[]> => []);
   const authenticatedUser: AuthUser = {
     id: 'user-7',
     email: 'agent@example.com',
