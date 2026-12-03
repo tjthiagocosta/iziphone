@@ -8,6 +8,7 @@ import {
   requestAnswerGrant,
   requestAskToVoicemail,
   requestDoNotDisturb,
+  requestResume,
   requestTransfer,
   requestTransferComplete,
   requestTransferToVoicemail,
@@ -258,9 +259,26 @@ describe('answering an offered call', () => {
     expect(init.body).toBeUndefined();
   });
 
+  test('behind a call, names the leg of the call to set aside in the body', async () => {
+    const fetchMock = stubFetch(() => ({
+      outcome: 'granted',
+      grant: 'an-answer-grant',
+      expiresInSeconds: 10,
+    }));
+
+    await requestAnswerGrant('realtime-token', 'CAconv2', 'CA_first');
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(JSON.parse(String(init.body))).toEqual({ setAside: 'CA_first' });
+  });
+
   test.each([
     [{ outcome: 'being-answered', answeringUserId: 'user-2' }],
     [{ outcome: 'gone' }],
+    [{ outcome: 'refused', reason: 'cannot-hold' }],
   ])('resolves to %o, which is an answer and not a failure', async (answer) => {
     stubFetch(() => answer);
 
@@ -298,5 +316,46 @@ describe('fetchRingingOffers', () => {
     stubFetch(() => ({ offers: [{ conversationUuid: 'CAconv1' }] }));
 
     await expect(fetchRingingOffers('realtime-token')).rejects.toThrow();
+  });
+});
+
+describe('requestResume', () => {
+  test('brings the call of the leg back, naming the leg of the call to set aside in its place', async () => {
+    const fetchMock = stubFetch(() => ({
+      success: true,
+      conversationUuid: 'CAconv1',
+      setAside: 'CAconv2',
+    }));
+
+    await requestResume('realtime-token', 'CA/first', 'CA_second');
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(new URL(url).pathname).toBe('/api/voice/calls/CA%2Ffirst/resume');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({ setAside: 'CA_second' });
+  });
+
+  test('with no call on the phone, names none', async () => {
+    const fetchMock = stubFetch(() => ({
+      success: true,
+      conversationUuid: 'CAconv1',
+    }));
+
+    await requestResume('realtime-token', 'CA_first');
+
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(JSON.parse(String(init.body))).toEqual({});
+  });
+
+  test('refuses an answer that is not a resume', async () => {
+    stubFetch(() => ({ success: true }));
+
+    await expect(requestResume('realtime-token', 'CA_first')).rejects.toThrow();
   });
 });

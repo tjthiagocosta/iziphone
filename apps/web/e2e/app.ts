@@ -90,6 +90,23 @@ export class Softphone {
     return this.page.evaluate(() => window.fakeVoice?.devices.length ?? 0);
   }
 
+  /** The calls the softphone has placed itself, on any device, ended or not. */
+  callsPlaced(): Promise<number> {
+    return this.page.evaluate(
+      () =>
+        window.fakeVoice?.devices.flatMap((device) => device.calls).length ?? 0,
+    );
+  }
+
+  /** The devices the app has created and not destroyed. */
+  devicesInUse(): Promise<number> {
+    return this.page.evaluate(
+      () =>
+        window.fakeVoice?.devices.filter((device) => !device.destroyed)
+          .length ?? 0,
+    );
+  }
+
   /**
    * From the next page load on, a device's registration never finishes and
    * reports no error. Call it before opening a page.
@@ -173,6 +190,22 @@ export class Softphone {
         window.fakeVoice?.devices.flatMap((device) => device.calls).at(-1)
           ?.digitsSent ?? [],
     );
+  }
+
+  /**
+   * The other side hangs up the call of this leg, which need not be the
+   * latest: with a call set aside, the softphone carries two.
+   */
+  async hangUpFromTheOtherSide(callSid: string): Promise<void> {
+    await this.page.evaluate((sid) => {
+      const call = window.fakeVoice?.devices
+        .flatMap((device) => device.calls)
+        .find((placed) => placed.parameters.CallSID === sid);
+      if (!call) {
+        throw new Error(`The softphone has no call ${sid} to hang up.`);
+      }
+      call.disconnect();
+    }, callSid);
   }
 
   /** The other side hangs up the call the softphone is on. */

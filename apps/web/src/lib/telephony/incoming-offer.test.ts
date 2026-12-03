@@ -112,6 +112,25 @@ describe('offerFate', () => {
       fatesOver([at('connecting', next, { answeredOffer: offer })]),
     ).toEqual(['hold']);
   });
+
+  test('shows an offer that may wait behind the call on the phone, while that call is connected', () => {
+    const behind = (callStatus: CallStatus, answeredOffer = false) =>
+      offerFate({
+        callStatus,
+        offer: next,
+        answeredOffer: answeredOffer ? next : null,
+        mayWaitBehind: true,
+      });
+
+    expect(behind('connected')).toBe('show');
+    // Answer pressed: the controller is setting the call aside.
+    expect(behind('connected', true)).toBe('show');
+    // The call it was answered into takes the phone.
+    expect(behind('connecting', true)).toBe('dismiss');
+    // A call still being placed or ended is no call to wait behind.
+    expect(behind('connecting')).toBe('hold');
+    expect(behind('disconnecting')).toBe('hold');
+  });
 });
 
 describe('an offer over the life of a call', () => {
@@ -208,7 +227,8 @@ describe('offerStatusOf', () => {
     came:
       | { status: 'asking' | 'joining' | 'gone' | 'phone-not-ready' }
       | { status: 'being-answered'; answeringUserId: string }
-      | { status: 'failed'; message: string },
+      | { status: 'failed'; message: string }
+      | Extract<OfferAnswer, { status: 'refused' }>,
   ): OfferAnswer => ({ conversationUuid: offer.conversationUuid, ...came });
 
   test('says nothing until Answer was pressed', () => {
@@ -268,6 +288,27 @@ describe('offerStatusOf', () => {
       ),
     ).toEqual({ text: 'The call service is unavailable', isAnswering: false });
   });
+
+  test.each([
+    ['on-call-elsewhere', 'You are on a call in another window'],
+    ['cannot-hold', 'The call you are on cannot be put on hold right now'],
+    ['two-calls', 'You are already on two calls'],
+    ['provider-error', 'The call you are on could not be put on hold'],
+  ] as const)(
+    'says why the call the user is on could not be set aside for it (%s), and leaves Answer to press again',
+    (reason, text) => {
+      expect(
+        statusOf(
+          offer,
+          cameTo({
+            conversationUuid: offer.conversationUuid,
+            status: 'refused',
+            reason,
+          }),
+        ),
+      ).toEqual({ text, isAnswering: false });
+    },
+  );
 
   test('says nothing of a call that is gone, nor of an answer to another call', () => {
     expect(statusOf(offer, cameTo({ status: 'gone' }))).toBeNull();

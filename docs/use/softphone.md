@@ -82,7 +82,28 @@ it never comes back by itself. Both calls stay in the window you answered in:
 another window of yours cannot answer a second call. While a call is on hold
 this way, it can only be brought back or ended.
 
-The softphone shows the second call once its part lands; until then the second call rings unseen while you are on the first, appears if the first ends while it still rings, and otherwise goes to your voicemail when its ring runs out.
+The second call shows as the incoming call card over the call you are on,
+with a quieter sound than a ring: one short beep every few seconds. Its green
+button is **Hold and answer**; **Decline** stops your ring only. If the call
+you are on cannot be put on hold just then, the card says why ("The call you
+are on cannot be put on hold right now", "You are already on two calls") and
+you can press again. If you press **Decline** after **Hold and answer**, or
+the answer gets no reply, the call you were on comes back by itself; should
+that fail, it waits in the row described below, with **Resume**.
+
+Once you answer, the call you held moves to a row of its own above the call
+bar, "(name) · On hold", with **Resume** and **End**. **Resume** brings that
+call back and holds the one you were talking on in its place, so the two
+change places; press it again to change back. **End** ends the call on hold
+and leaves the other alone. Mute, Hold, Transfer, Add, Keypad and End on the
+call bar act on the call you are talking on. When that call ends the call bar
+goes and the row stays, until you press **Resume**. The row also stays if the
+second call never connects, so that you can bring the first back. If Resume
+cannot bring a call back, the row says why and both calls stay as they were.
+
+A second call answered in a window that does not carry your call is refused,
+and its card says "You are on a call in another window": answer it in that
+window instead. Decline works from any window.
 
 ## Placing a call
 

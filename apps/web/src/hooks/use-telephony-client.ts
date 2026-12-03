@@ -13,6 +13,7 @@ import {
   requestHold,
   requestOutboundGrant,
   requestRemoveParty,
+  requestResume,
   requestTransfer,
   requestTransferCancel,
   requestTransferComplete,
@@ -30,6 +31,7 @@ export type {
   CallEndReason,
   CallStatus,
   DeviceStatus,
+  HeldCall,
   OfferAnswer,
   TelephonyState,
   TransferProgress,
@@ -46,8 +48,19 @@ export interface TelephonyClient extends TelephonyState {
   /** Dials `to` from `line`, the E.164 number of one of the user's lines. */
   makeCall: (to: string, line: string) => Promise<void>;
   hangUp: () => Promise<void>;
-  /** Answers a call offered to the user by joining it. */
-  answerOffer: (conversationUuid: string) => Promise<void>;
+  /**
+   * Answers a call offered to the user by joining it, behind the call on
+   * the phone if there is one; `offerOnPhone` is the offer that call was
+   * answered from. See the session.
+   */
+  answerOffer: (
+    conversationUuid: string,
+    offerOnPhone?: IncomingCall | null,
+  ) => Promise<void>;
+  /** Brings back the call set aside, swapping it with the call on the phone. */
+  resumeHeldCall: (offerOnPhone: IncomingCall | null) => Promise<void>;
+  /** Ends the call set aside. */
+  endHeldCall: () => Promise<void>;
   /** Forgets the Answer pressed on an offer that is going; see the session. */
   forgetOfferAnswer: (conversationUuid: string) => void;
   toggleMute: () => void;
@@ -111,11 +124,14 @@ export function useTelephonyClient({
           fetchVoiceToken(await getRealtimeTokenRef.current()),
         requestOutboundGrant: async (to, line) =>
           requestOutboundGrant(await getRealtimeTokenRef.current(), to, line),
-        requestAnswerGrant: async (conversationUuid) =>
+        requestAnswerGrant: async (conversationUuid, setAside) =>
           requestAnswerGrant(
             await getRealtimeTokenRef.current(),
             conversationUuid,
+            setAside,
           ),
+        requestResume: async (legSid, setAside) =>
+          requestResume(await getRealtimeTokenRef.current(), legSid, setAside),
         requestHangup: async (legSid) =>
           requestHangup(await getRealtimeTokenRef.current(), legSid),
         requestHold: async (legSid, hold) =>
@@ -174,9 +190,24 @@ export function useTelephonyClient({
     () => sessionRef.current?.hangUp() ?? Promise.resolve(),
     [],
   );
-  const answerOffer = useCallback(async (conversationUuid: string) => {
-    await sessionRef.current?.answerOffer(conversationUuid);
-  }, []);
+  const answerOffer = useCallback(
+    async (
+      conversationUuid: string,
+      offerOnPhone: IncomingCall | null = null,
+    ) => {
+      await sessionRef.current?.answerOffer(conversationUuid, offerOnPhone);
+    },
+    [],
+  );
+  const resumeHeldCall = useCallback(
+    (offerOnPhone: IncomingCall | null) =>
+      sessionRef.current?.resumeHeldCall(offerOnPhone) ?? Promise.resolve(),
+    [],
+  );
+  const endHeldCall = useCallback(
+    () => sessionRef.current?.endHeldCall() ?? Promise.resolve(),
+    [],
+  );
   const forgetOfferAnswer = useCallback((conversationUuid: string) => {
     sessionRef.current?.forgetOfferAnswer(conversationUuid);
   }, []);
@@ -244,6 +275,8 @@ export function useTelephonyClient({
     makeCall,
     hangUp,
     answerOffer,
+    resumeHeldCall,
+    endHeldCall,
     forgetOfferAnswer,
     toggleMute,
     sendDigits,

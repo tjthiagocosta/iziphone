@@ -7,7 +7,7 @@ import {
   contactWithNumber,
   NO_CALL_PARTY,
 } from './call-party';
-import type { CallStatus } from './telephony-session';
+import type { CallStatus, HeldCall } from './telephony-session';
 
 const LINE = '+15550100111';
 const CALLER = '+15550100123';
@@ -133,6 +133,91 @@ describe('callPartyOf', () => {
         { callStatus: 'connected' },
       ),
     ).toEqual([CALLER, CALLER, CALLER]);
+  });
+});
+
+describe('callPartyOf with a call set aside', () => {
+  const SECOND = '+15550100145';
+  const second = offer({ conversationUuid: 'CA-2', from: SECOND });
+
+  function setAside(
+    overrides: Partial<HeldCall> & Pick<HeldCall, 'dialedNumber' | 'offer'>,
+  ): HeldCall {
+    return {
+      legSid: 'CA_leg',
+      roster: null,
+      connectedAt: null,
+      status: 'on-hold',
+      error: null,
+      ...overrides,
+    };
+  }
+
+  test('an offer answered behind the call on the phone takes the phone, and names it', () => {
+    expect(
+      walk(
+        { callStatus: 'connecting', answeredOffer: offer() },
+        { callStatus: 'connected' },
+        // Hold and answer: the second call is being joined.
+        { callStatus: 'connecting', answeredOffer: second },
+        { callStatus: 'connected' },
+      ),
+    ).toEqual([CALLER, CALLER, SECOND, SECOND]);
+  });
+
+  test('Resume names the call it brought back, by its offer, and keeps naming it', () => {
+    const first = setAside({ dialedNumber: null, offer: offer() });
+
+    expect(
+      walk(
+        { callStatus: 'connecting', answeredOffer: offer() },
+        { callStatus: 'connected' },
+        { callStatus: 'connecting', answeredOffer: second },
+        { callStatus: 'connected' },
+        { callStatus: 'connected', resumedCall: first },
+        { callStatus: 'connected', resumedCall: first },
+        { callStatus: 'disconnected', resumedCall: first },
+      ),
+    ).toEqual([CALLER, CALLER, SECOND, SECOND, CALLER, CALLER, CALLER]);
+  });
+
+  test('swapping back names the other call again', () => {
+    const first = setAside({ dialedNumber: null, offer: offer() });
+    const secondAside = setAside({ dialedNumber: null, offer: second });
+
+    expect(
+      walk(
+        { callStatus: 'connecting', answeredOffer: second },
+        { callStatus: 'connected' },
+        { callStatus: 'connected', resumedCall: first },
+        { callStatus: 'connected', resumedCall: secondAside },
+      ),
+    ).toEqual([SECOND, SECOND, CALLER, SECOND]);
+  });
+
+  test('a call brought back after the call on the phone ended is named too', () => {
+    const first = setAside({ dialedNumber: null, offer: offer() });
+
+    expect(
+      walk(
+        { callStatus: 'connecting', answeredOffer: second },
+        { callStatus: 'disconnected' },
+        { callStatus: 'idle' },
+        { callStatus: 'connected', resumedCall: first },
+      ),
+    ).toEqual([SECOND, SECOND, null, CALLER]);
+  });
+
+  test('a call the agent dialed comes back with the number dialed', () => {
+    const dialed = setAside({ dialedNumber: DIALED, offer: null });
+
+    expect(
+      walk(
+        { callStatus: 'connecting', answeredOffer: second },
+        { callStatus: 'connected' },
+        { callStatus: 'connected', dialedNumber: DIALED, resumedCall: dialed },
+      ),
+    ).toEqual([SECOND, SECOND, DIALED]);
   });
 });
 

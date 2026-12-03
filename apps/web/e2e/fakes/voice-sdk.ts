@@ -143,7 +143,11 @@ export class Device implements VoiceDevice {
     this.listeners.clear();
   }
 
+  /** Like the SDK, it carries one call at a time. */
   async connect(options: { params: Record<string, string> }): Promise<Call> {
+    if (this.calls.some((call) => call.status() !== 'closed')) {
+      throw new Error('A Call is already active');
+    }
     const call = new Call(options.params);
     this.calls.push(call);
     return call;

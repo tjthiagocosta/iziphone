@@ -48,12 +48,17 @@ import {
   talkingToOnHold,
 } from '@/lib/telephony/call-roster';
 import {
+  type HeldCallView,
+  heldCallView,
+  waitsBehindCall,
+} from '@/lib/telephony/call-waiting';
+import {
   type OfferStatus,
   offerBeingAnswered,
   offerFate,
   offerStatusOf,
 } from '@/lib/telephony/incoming-offer';
-import { startRingtone } from '@/lib/telephony/ringtone';
+import { startRingtone, startWaitingTone } from '@/lib/telephony/ringtone';
 import {
   callControlsOf,
   readsRosterBack,
@@ -129,6 +134,17 @@ export interface CallContextValue {
    * other call.
    */
   incomingCallIntroduction: string | null;
+  /**
+   * The offer on screen waits behind the call on the phone: answering it
+   * puts that call on hold. See `lib/telephony/call-waiting`.
+   */
+  incomingCallWaits: boolean;
+  /** The call set aside, as its row shows it; null without one. */
+  heldCall: HeldCallView | null;
+  /** Brings back the call set aside, putting the call on the phone on hold. */
+  resumeHeldCall: () => void;
+  /** Ends the call set aside. */
+  endHeldCall: () => void;
   /** Everyone a call can be handed to; it does not say who is online. */
   teammates: Teammate[];
   teammatesError: Error | null;
@@ -272,23 +288,44 @@ export function CallProvider({ children }: { children: ReactNode }) {
   // An offer is answered by asking the controller, and counts as answered
   // for as long as that is under way.
   const answeredOffer = offerBeingAnswered(offeredCall, offerAnswer);
-  const fate = offerFate({ callStatus, offer: offeredCall, answeredOffer });
+  // The controller rings a user on a call only behind one they can set aside.
+  const mayWaitBehind = waitsBehindCall({
+    callStatus,
+    isEndingCall: telephony.isEndingCall,
+    transfer: telephony.transfer,
+    addition: telephony.addition,
+    heldCall: telephony.heldCall,
+    role: roleOnCall({ roster: telephony.roster, offer: callOffer, userId }),
+  });
+  const fate = offerFate({
+    callStatus,
+    offer: offeredCall,
+    answeredOffer,
+    mayWaitBehind,
+  });
   const callPartyMemory = useRef(NO_CALL_PARTY);
   const [otherParty, setOtherParty] = useState<string | null>(null);
   // An offer that arrived during a call waits off screen until the phone is
   // free, unless the controller withdraws it first.
   const incomingCall = fate === 'show' ? offeredCall : null;
+  const incomingCallWaits =
+    incomingCall !== null && callStatus === 'connected' && mayWaitBehind;
 
+  // Counted from when the call first connected, so the time a call spent set
+  // aside counts in its length, as time on Hold does.
+  const { connectedAt } = telephony;
   useEffect(() => {
-    if (callStatus !== 'connected') {
+    if (callStatus !== 'connected' || connectedAt === null) {
       setCallDuration(0);
       return;
     }
-    const timer = window.setInterval(() => {
-      setCallDuration((seconds) => seconds + 1);
-    }, 1000);
+    const tick = () => {
+      setCallDuration(Math.floor((Date.now() - connectedAt) / 1000));
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
-  }, [callStatus]);
+  }, [callStatus, connectedAt]);
 
   // The phone taken by the call the offer became: the offer has had its day.
   // A layout effect, so that it is gone before the browser paints the call.
@@ -300,18 +337,19 @@ export function CallProvider({ children }: { children: ReactNode }) {
 
   // The offer is gone from the screen once the call is answered, so the rule
   // keeps it for as long as the call is shown.
-  const { dialedNumber } = telephony;
+  const { dialedNumber, resumedCall } = telephony;
   useLayoutEffect(() => {
     const party = callPartyOf({
       memory: callPartyMemory.current,
       callStatus,
       dialedNumber,
       answeredOffer,
+      resumedCall,
     });
     callPartyMemory.current = party.memory;
     setOtherParty(party.number);
     setCallOffer(party.memory.offer);
-  }, [callStatus, dialedNumber, answeredOffer]);
+  }, [callStatus, dialedNumber, answeredOffer, resumedCall]);
 
   // A teammate brought into a call is sent its first roster as their leg
   // joins, which can be before this device shows the call connected and
@@ -347,15 +385,15 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const ringsHere = incomingCall !== null && answeredOffer !== incomingCall;
   useEffect(() => {
     if (ringsHere) {
-      return startRingtone();
+      return incomingCallWaits ? startWaitingTone() : startRingtone();
     }
-  }, [ringsHere]);
+  }, [ringsHere, incomingCallWaits]);
 
   const answerIncoming = useCallback(() => {
     if (incomingCall) {
-      void telephony.answerOffer(incomingCall.conversationUuid);
+      void telephony.answerOffer(incomingCall.conversationUuid, callOffer);
     }
-  }, [telephony.answerOffer, incomingCall]);
+  }, [telephony.answerOffer, incomingCall, callOffer]);
 
   const rejectIncoming = useCallback(() => {
     if (incomingCall) {
@@ -365,7 +403,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
   }, [forgetOfferAnswer, incomingCall, rejectCall]);
 
   const hangUp = useCallback(() => {
-    if (incomingCall) {
+    // An offer waiting behind the call leaves End to the call.
+    if (incomingCall && !incomingCallWaits) {
       rejectIncoming();
       return;
     }
@@ -376,7 +415,14 @@ export function CallProvider({ children }: { children: ReactNode }) {
       rejectCall(offerAnswer.conversationUuid);
     }
     void telephony.hangUp();
-  }, [incomingCall, rejectIncoming, offerAnswer, rejectCall, telephony.hangUp]);
+  }, [
+    incomingCall,
+    incomingCallWaits,
+    rejectIncoming,
+    offerAnswer,
+    rejectCall,
+    telephony.hangUp,
+  ]);
 
   const {
     toggleHold,
@@ -387,6 +433,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     sendAskToVoicemail,
     addParty,
     removeParty,
+    resumeHeldCall,
+    endHeldCall,
   } = telephony;
   const { roster, transfer } = telephony;
   const callRole = roleOnCall({ roster, offer: callOffer, userId });
@@ -430,6 +478,10 @@ export function CallProvider({ children }: { children: ReactNode }) {
     incomingCallIntroduction: incomingCall
       ? offerIntroduction(incomingCall, directory.teammates)
       : null,
+    incomingCallWaits,
+    heldCall: heldCallView(telephony),
+    resumeHeldCall: () => void resumeHeldCall(callOffer),
+    endHeldCall: () => void endHeldCall(),
     teammates: directory.teammates,
     teammatesError: directory.error,
     refreshTeammates: directory.refetch,

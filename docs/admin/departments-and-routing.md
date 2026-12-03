@@ -179,7 +179,9 @@ finishes a call while the busy members ring is not rung for it. A member who
 answers holds their first call, and switches between the two themselves (see
 [the softphone](../use/softphone.md#call-waiting)).
 
-The softphone shows the second call once its part lands; until then a member on a call does not see it ring, and the caller goes to voicemail when nobody answers within the ring duration.
+A member on a call sees the second call over it, with **Hold and answer**
+and **Decline**; if nobody answers within the ring duration, the caller goes
+to voicemail as for any call.
 
 ### Who is rung
 

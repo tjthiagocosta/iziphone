@@ -6,6 +6,7 @@
  */
 
 import type { IncomingCall, Teammate } from '@repo/dto';
+import { answerRefusalText } from './call-waiting';
 import type { CallStatus, OfferAnswer } from './telephony-session';
 
 /**
@@ -19,6 +20,11 @@ export interface OfferFateInput {
   offer: IncomingCall | null;
   /** The offer while its Answer is under way (`offerBeingAnswered`). */
   answeredOffer: IncomingCall | null;
+  /**
+   * The call on the phone is one an offer may wait behind
+   * (`waitsBehindCall` in `call-waiting`).
+   */
+  mayWaitBehind?: boolean;
 }
 
 /**
@@ -28,17 +34,23 @@ export interface OfferFateInput {
  * A phone taken by the call the offer became forgets it. A phone taken by any
  * other call keeps it off screen, so it does not cover that call, and shows
  * it again once the phone is free, if the controller has not withdrawn it by
- * then.
+ * then. A call the offer may wait behind does not cover it: the controller
+ * rang the user behind that call, and answering sets it aside.
  */
 export function offerFate({
   callStatus,
   offer,
   answeredOffer,
+  mayWaitBehind = false,
 }: OfferFateInput): OfferFate | null {
   if (!offer) {
     return null;
   }
-  if (callStatus === 'idle' || callStatus === 'disconnected') {
+  if (
+    callStatus === 'idle' ||
+    callStatus === 'disconnected' ||
+    (callStatus === 'connected' && mayWaitBehind)
+  ) {
     return 'show';
   }
   return answeredOffer === offer ? 'dismiss' : 'hold';
@@ -110,6 +122,11 @@ export function offerStatusOf({
       return { text: PHONE_NOT_READY, isAnswering: false };
     case 'failed':
       return { text: offerAnswer.message, isAnswering: false };
+    case 'refused':
+      return {
+        text: answerRefusalText(offerAnswer.reason),
+        isAnswering: false,
+      };
     case 'gone':
       // The offer goes with the call; there is nothing left to say on it.
       return null;

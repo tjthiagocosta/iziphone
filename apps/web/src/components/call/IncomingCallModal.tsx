@@ -16,6 +16,7 @@ export function IncomingCallModal() {
     incomingCall,
     incomingCallStatus,
     incomingCallIntroduction,
+    incomingCallWaits,
     answerIncoming,
     rejectIncoming,
   } = useCall();
@@ -96,7 +97,9 @@ export function IncomingCallModal() {
               size="lg"
               className="w-24 h-14 rounded-full bg-green-600 hover:bg-green-700"
               onClick={answerIncoming}
-              aria-label="Answer"
+              // Answering behind a call puts that call on hold first.
+              aria-label={incomingCallWaits ? 'Hold and answer' : 'Answer'}
+              title={incomingCallWaits ? 'Hold and answer' : undefined}
               disabled={incomingCallStatus?.isAnswering === true}
             >
               <Phone className="w-6 h-6" />

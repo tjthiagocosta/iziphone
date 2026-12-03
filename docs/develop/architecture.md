@@ -373,8 +373,12 @@ The flow finds them from the live calls' state (`waitingBehindFor` in
 then lets that one call stand (`decideAvailability`). The second call is
 answered with a call of its own, as any offer is, so every call keeps its own
 Twilio call and conference. The softphone answers it with a second,
-unregistered `Device` once its part lands. Answering it names the agent's own
-leg on the first (`setAside` in the answer's body), and before the grant the
+unregistered `Device`, since the Voice SDK carries one call per device:
+`TelephonySession` places a call on the registered device when that one is
+free and otherwise on a device of its own, which goes with its call, and
+keeps the call set aside as `heldCall` with Resume and End
+(`lib/telephony/call-waiting.ts` holds the web's rules). Answering it names
+the agent's own leg on the first (`setAside` in the answer's body), and before the grant the
 controller holds everybody the agent talks to there and mutes the agent's leg
 there (`muteHost`), recording `hostAside` on the call's state; the answer is
 `refused` with a reason when it cannot. `POST /api/voice/calls/:legUuid/resume`

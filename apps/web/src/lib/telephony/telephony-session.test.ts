@@ -126,6 +126,7 @@ function setup(overrides: Partial<TelephonySessionDeps> = {}) {
     }),
     requestAddParty: vi.fn(async () => {}),
     requestRemoveParty: vi.fn(async () => {}),
+    requestResume: vi.fn(async () => {}),
     ...overrides,
   };
   const states: TelephonyState[] = [];

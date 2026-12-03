@@ -1,5 +1,6 @@
 import {
   type AddCallParty,
+  type AnswerOffer,
   type AnswerOfferResponse,
   AnswerOfferResponseSchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
@@ -13,12 +14,14 @@ import {
   OutboundGrantResponseSchema,
   type OwnAvailabilityResponse,
   OwnAvailabilityResponseSchema,
+  type ResumeCall,
   RingingOffersResponseSchema,
   type TransferCall,
   type UserAvailability,
   VoiceCallPartyResponseSchema,
   VoiceHangupResponseSchema,
   VoiceHoldResponseSchema,
+  VoiceResumeResponseSchema,
   VoiceTokenResponseSchema,
   VoiceTransferCancelResponseSchema,
   VoiceTransferCompleteResponseSchema,
@@ -66,11 +69,42 @@ export async function requestOutboundGrant(
 export function requestAnswerGrant(
   realtimeToken: string,
   conversationUuid: string,
+  setAside?: string,
 ): Promise<AnswerOfferResponse> {
   return requestCallController(
     `/api/voice/offers/${encodeURIComponent(conversationUuid)}/answer`,
     realtimeToken,
-    { method: 'POST', schema: AnswerOfferResponseSchema },
+    {
+      method: 'POST',
+      // The user's own leg on the call they are on, which the controller
+      // holds before it grants this one.
+      ...(setAside === undefined
+        ? {}
+        : { body: { setAside } satisfies AnswerOffer }),
+      schema: AnswerOfferResponseSchema,
+    },
+  );
+}
+
+/**
+ * Brings back the call of this leg, which the user set aside to take
+ * another. `setAside` names the user's leg on the call they are talking on,
+ * which the controller sets aside first, so the two swap. A refusal is an
+ * `ApiError` whose `code` is a `CallControlRefusal`.
+ */
+export async function requestResume(
+  realtimeToken: string,
+  legSid: string,
+  setAside?: string,
+): Promise<void> {
+  await requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/resume`,
+    realtimeToken,
+    {
+      method: 'POST',
+      body: (setAside === undefined ? {} : { setAside }) satisfies ResumeCall,
+      schema: VoiceResumeResponseSchema,
+    },
   );
 }
 

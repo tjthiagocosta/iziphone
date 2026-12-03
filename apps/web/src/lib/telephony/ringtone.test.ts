@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { type RingtoneAudio, startRingtone } from './ringtone';
+import {
+  type RingtoneAudio,
+  startRingtone,
+  startWaitingTone,
+} from './ringtone';
 
 /** A stand-in for the browser's audio that records what it was asked to play. */
 function fakeAudio() {
@@ -163,5 +167,44 @@ describe('startRingtone', () => {
     });
 
     expect(() => stop()).not.toThrow();
+  });
+});
+
+describe('startWaitingTone', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('beeps once every five seconds, shorter and quieter than the ring', () => {
+    const waiting = fakeAudio();
+    const ring = fakeAudio();
+
+    startWaitingTone(waiting.create);
+    startRingtone(ring.create);
+
+    expect(
+      waiting.oscillators.map((oscillator) => oscillator.frequency.value),
+    ).toEqual([440]);
+    expect(waiting.burstsStartAt.slice(0, 3)).toEqual([10, 15, 20]);
+    expect(waiting.burstsEndAt.slice(0, 3)).toEqual([10.3, 15.3, 20.3]);
+    const loudest = (fake: ReturnType<typeof fakeAudio>) =>
+      Math.max(
+        ...fake.volume.setValueAtTime.mock.calls.map(([value]) => value),
+      );
+    expect(loudest(waiting)).toBeLessThan(loudest(ring));
+  });
+
+  test('stopping silences it and frees the audio', () => {
+    const fake = fakeAudio();
+    const stop = startWaitingTone(fake.create);
+
+    stop();
+
+    expect(fake.oscillators[0]?.stop).toHaveBeenCalledOnce();
+    expect(fake.audio.close).toHaveBeenCalledOnce();
   });
 });

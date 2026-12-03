@@ -10,6 +10,7 @@
 
 import {
   type AddCallParty,
+  type AnswerOfferRefusal,
   type AnswerOfferResponse,
   type CallControlRefusal,
   CallControlRefusalSchema,
@@ -40,6 +41,7 @@ import {
   withoutAddedParty,
   withoutAsk,
 } from './call-roster';
+import { resumeRefusalText } from './call-waiting';
 
 export type DeviceStatus = 'offline' | 'connecting' | 'ready' | 'error';
 
@@ -99,7 +101,31 @@ export type OfferAnswer =
   | { conversationUuid: string; status: 'gone' }
   | { conversationUuid: string; status: 'phone-not-ready' }
   /** The controller could not be asked, or the device could not call. */
-  | { conversationUuid: string; status: 'failed'; message: string };
+  | { conversationUuid: string; status: 'failed'; message: string }
+  /** The call on the phone could not be set aside for it; see `call-waiting`. */
+  | { conversationUuid: string; status: 'refused'; reason: AnswerOfferRefusal };
+
+/**
+ * The call the user set aside to answer another: the controller holds
+ * everybody on it and mutes the user's own leg there, which stays up. It
+ * waits for Resume, which swaps it with the call on the phone, or for End.
+ */
+export interface HeldCall {
+  /** The user's own leg on it, which Resume and End are asked by. */
+  legSid: string;
+  /** As `TelephonyState.dialedNumber` was while it was on the phone. */
+  dialedNumber: string | null;
+  /** The offer it was answered from, for a call that was offered. */
+  offer: IncomingCall | null;
+  /** Who was on it, as the last roster before it was set aside said. */
+  roster: CallParties | null;
+  /** As `TelephonyState.connectedAt` was while it was on the phone. */
+  connectedAt: number | null;
+  /** Waiting, being brought back, or being ended. */
+  status: 'on-hold' | 'resuming' | 'ending';
+  /** Why the last Resume did not bring it back. */
+  error: string | null;
+}
 
 export interface TelephonyState {
   deviceStatus: DeviceStatus;
@@ -157,6 +183,15 @@ export interface TelephonyState {
    * rings.
    */
   callError: string | null;
+  /** The call set aside to answer the one on the phone, or to wait for Resume. */
+  heldCall: HeldCall | null;
+  /**
+   * The call Resume brought back last, as it was while it waited: the call
+   * on the phone since then, named by its offer if it has one.
+   */
+  resumedCall: HeldCall | null;
+  /** When the call on the phone connected (`Date.now()`), for its length. */
+  connectedAt: number | null;
 }
 
 export const INITIAL_TELEPHONY_STATE: TelephonyState = {
@@ -177,6 +212,9 @@ export const INITIAL_TELEPHONY_STATE: TelephonyState = {
   endReason: 'ended',
   phoneError: null,
   callError: null,
+  heldCall: null,
+  resumedCall: null,
+  connectedAt: null,
 };
 
 /** The slice of a Twilio `Call` the session drives. */
@@ -221,9 +259,18 @@ export interface TelephonySessionDeps {
   /**
    * Tells the call controller the user pressed Answer on a call that rings
    * them by its offer. Resolves to what came of it; rejects only when the
-   * controller could not be asked.
+   * controller could not be asked. `setAside` is the user's own leg on the
+   * call the controller sets aside first, for an answer behind it.
    */
-  requestAnswerGrant(conversationUuid: string): Promise<AnswerOfferResponse>;
+  requestAnswerGrant(
+    conversationUuid: string,
+    setAside?: string,
+  ): Promise<AnswerOfferResponse>;
+  /**
+   * Asks the controller to bring back the call of this leg, set aside, after
+   * setting aside the call of `setAside`, the leg the user talks on.
+   */
+  requestResume(legSid: string, setAside?: string): Promise<void>;
   /** Asks the call controller to end the conversation this leg belongs to. */
   requestHangup(legSid: string): Promise<void>;
   /**
@@ -442,6 +489,14 @@ export class TelephonySession {
    * needs it: replacing it would end the call on it.
    */
   private failedDevice: { device: VoiceDevice; error: unknown } | null = null;
+  /** The call behind `state.heldCall`. */
+  private heldVoiceCall: VoiceCall | null = null;
+  /**
+   * The devices of calls placed while the registered one carried a call,
+   * which the SDK does not let it carry two of. Never registered: each only
+   * places its one call, and is destroyed when that call ends.
+   */
+  private readonly callDevices = new Map<VoiceCall, VoiceDevice>();
   private disposed = false;
 
   /**
@@ -591,8 +646,8 @@ export class TelephonySession {
   }
 
   /**
-   * Replaces a failed device unless a call is on it, being placed through
-   * it, or about to be: an Answer whose grant is still being asked for
+   * Replaces a failed device unless a call is on it, set aside, being placed
+   * through it, or about to be: an Answer whose grant is still being asked for
    * places its call through the device it started with. It waits, and is
    * asked again when that call or that answer ends.
    */
@@ -602,6 +657,7 @@ export class TelephonySession {
       !failed ||
       this.disposed ||
       this.hasCall() ||
+      this.heldVoiceCall !== null ||
       this.state.offerAnswer?.status === 'asking'
     ) {
       return;
@@ -676,6 +732,12 @@ export class TelephonySession {
     const device = this.device;
     this.device = null;
     device?.destroy();
+    const callDevices = [...this.callDevices.values()];
+    this.callDevices.clear();
+    for (const callDevice of callDevices) {
+      callDevice.destroy();
+    }
+    this.heldVoiceCall = null;
     this.activeCall = null;
     this.joiningCall = null;
     this.transferAttempt = null;
@@ -702,7 +764,12 @@ export class TelephonySession {
       this.dialRefused(to, 'Choose a number to call from');
       return;
     }
-    if (this.activeCall || this.state.callStatus === 'connecting') {
+    if (
+      this.activeCall ||
+      this.state.callStatus === 'connecting' ||
+      // Resume is about to put the call set aside on the phone.
+      this.state.heldCall?.status === 'resuming'
+    ) {
       this.dialRefused(to, 'A call is already in progress');
       return;
     }
@@ -721,8 +788,9 @@ export class TelephonySession {
       // A call answered meanwhile has taken the phone; it is not ours to end.
       if (this.disposed || this.activeCall) return;
 
-      const call = await device.connect({
-        params: { type: 'outbound-pstn', grant },
+      const call = await this.placeCall(device, {
+        type: 'outbound-pstn',
+        grant,
       });
       if (this.disposed) return;
 
@@ -811,17 +879,32 @@ export class TelephonySession {
    * (`offerAnswer`). The phone counts as free until the grant is here, so
    * the offer stays up to say how the answer goes; from then on it is a
    * call like one the user placed, and ends like one.
+   *
+   * With a call on the phone, the answer names it for the controller to set
+   * aside first, and that call moves to `heldCall` once the grant is here,
+   * keeping `offerOnPhone`, the offer it was answered from, to be named by.
    */
-  async answerOffer(conversationUuid: string): Promise<void> {
+  async answerOffer(
+    conversationUuid: string,
+    offerOnPhone: IncomingCall | null = null,
+  ): Promise<void> {
     const device = this.device;
     if (!device || this.state.deviceStatus !== 'ready') {
       this.offerAnswerCameTo({ conversationUuid, status: 'phone-not-ready' });
       return;
     }
-    // A second press while the first is asked about, or a call on the phone.
-    if (this.state.offerAnswer?.status === 'asking' || this.hasCall()) {
+    // A second press while the first is asked about.
+    if (this.state.offerAnswer?.status === 'asking') {
       return;
     }
+    const aside = this.callToSetAside();
+    if (aside === undefined) {
+      return;
+    }
+    // The call on the phone, which the controller sets aside before it
+    // grants the answer; a call already aside stays where it is either way.
+    const phoneCallAside =
+      aside !== null && aside.call === this.activeCall ? aside : null;
 
     const attempt = {};
     this.offerAnswerAttempt = attempt;
@@ -832,13 +915,34 @@ export class TelephonySession {
     // taken by another call, which a failure here must leave alone.
     let isPlacing = false;
     try {
-      const answer = await this.deps.requestAnswerGrant(conversationUuid);
-      // Declined meanwhile, or the session is gone. A grant not used runs
-      // out, and the call goes back to the others.
-      if (this.disposed || this.offerAnswerAttempt !== attempt) return;
+      const answer = await (aside === null
+        ? this.deps.requestAnswerGrant(conversationUuid)
+        : this.deps.requestAnswerGrant(conversationUuid, aside.legSid));
+      if (this.disposed) return;
+      // Declined meanwhile. A grant not used runs out, and the call goes
+      // back to the others; the call on the phone, set aside for it, is
+      // taken back.
+      if (this.offerAnswerAttempt !== attempt) {
+        if (answer.outcome === 'granted' && this.offerAnswerAttempt === null) {
+          await this.takeBack(phoneCallAside, offerOnPhone);
+        }
+        return;
+      }
       // A call dialed meanwhile has taken the phone.
-      if (this.hasCall()) {
+      if (
+        this.activeCall !== null
+          ? this.activeCall !== aside?.call
+          : this.hasCall()
+      ) {
         this.update({ offerAnswer: null });
+        return;
+      }
+      if (answer.outcome === 'refused') {
+        this.offerAnswerCameTo({
+          conversationUuid,
+          status: 'refused',
+          reason: answer.reason,
+        });
         return;
       }
       if (answer.outcome !== 'granted') {
@@ -856,7 +960,14 @@ export class TelephonySession {
 
       this.clearEndedTimer();
       isPlacing = true;
+      // The controller has set the call on the phone aside by now.
+      const onPhone = this.activeCall;
+      const setAside =
+        onPhone !== null && aside !== null
+          ? this.moveAside(onPhone, aside.legSid, offerOnPhone)
+          : {};
       this.update({
+        ...setAside,
         callStatus: 'connecting',
         // The other party is named by the offer.
         dialedNumber: null,
@@ -865,8 +976,9 @@ export class TelephonySession {
         callError: null,
         offerAnswer: { conversationUuid, status: 'joining' },
       });
-      const call = await device.connect({
-        params: { type: 'answer-offer', grant: answer.grant },
+      const call = await this.placeCall(device, {
+        type: 'answer-offer',
+        grant: answer.grant,
       });
       if (this.disposed) return;
 
@@ -874,11 +986,28 @@ export class TelephonySession {
       this.joiningCall = call;
       this.bind(call);
     } catch (error) {
+      if (this.disposed) return;
+      // No answer, or one that does not say: the controller may have set
+      // the call on the phone aside for a grant that never came here.
       if (
-        this.disposed ||
-        this.offerAnswerAttempt !== attempt ||
-        this.activeCall
+        !isPlacing &&
+        phoneCallAside !== null &&
+        this.activeCall === phoneCallAside.call
       ) {
+        const isCurrent = this.offerAnswerAttempt === attempt;
+        if (isCurrent) {
+          this.offerAnswerCameTo({
+            conversationUuid,
+            status: 'failed',
+            message: messageOf(error, 'The call could not be answered'),
+          });
+        }
+        if (isCurrent || this.offerAnswerAttempt === null) {
+          await this.takeBack(phoneCallAside, offerOnPhone);
+        }
+        return;
+      }
+      if (this.offerAnswerAttempt !== attempt || this.activeCall) {
         return;
       }
       if (isPlacing) {
@@ -940,6 +1069,298 @@ export class TelephonySession {
       clearTimeout(this.offerAnswerTimer);
       this.offerAnswerTimer = null;
     }
+  }
+
+  /**
+   * Brings back the call set aside. With a call on the phone, the
+   * controller sets that one aside first, so the two swap; without one, as
+   * after the call on the phone ended, or after an answer that set this one
+   * aside never became a call, it only comes back. A refusal leaves both
+   * where they were, and the row says why.
+   */
+  async resumeHeldCall(
+    offerOnPhone: IncomingCall | null = null,
+  ): Promise<void> {
+    const held = this.state.heldCall;
+    const heldCall = this.heldVoiceCall;
+    if (
+      !held ||
+      !heldCall ||
+      held.status !== 'on-hold' ||
+      this.state.offerAnswer?.status === 'asking'
+    ) {
+      return;
+    }
+    const onPhone = this.activeCall;
+    const onPhoneLeg = getCallSid(onPhone);
+    if (onPhone) {
+      if (
+        !onPhoneLeg ||
+        this.state.callStatus !== 'connected' ||
+        this.state.isEndingCall
+      ) {
+        return;
+      }
+    } else if (this.hasCall()) {
+      return;
+    }
+
+    this.update({ heldCall: { ...held, status: 'resuming', error: null } });
+    try {
+      await (onPhoneLeg === null
+        ? this.deps.requestResume(held.legSid)
+        : this.deps.requestResume(held.legSid, onPhoneLeg));
+    } catch (error) {
+      const current = this.state.heldCall;
+      if (this.heldVoiceCall !== heldCall || !current) return;
+      this.update({
+        heldCall: {
+          ...current,
+          status: 'on-hold',
+          error:
+            resumeRefusalText(refusalOf(error)) ??
+            messageOf(error, 'The call could not be taken off hold'),
+        },
+      });
+      return;
+    }
+    // Ended meanwhile: there is nothing left to bring back.
+    if (this.disposed || this.heldVoiceCall !== heldCall) return;
+
+    const resumed = this.state.heldCall ?? held;
+    // The call on the phone may have ended meanwhile; otherwise the
+    // controller has set it aside by now. No other call can have taken the
+    // phone: a dial and an answer wait for this.
+    const stillOnPhone = this.activeCall;
+    const setAside =
+      stillOnPhone !== null && onPhoneLeg !== null
+        ? this.moveAside(stillOnPhone, onPhoneLeg, offerOnPhone)
+        : { heldCall: null, callError: null };
+    if (stillOnPhone === null) {
+      this.heldVoiceCall = null;
+    }
+    this.backOnPhone(heldCall, resumed, setAside);
+  }
+
+  /** Puts a call that was set aside back on the phone, as it was. */
+  private backOnPhone(
+    call: VoiceCall,
+    resumed: HeldCall,
+    setAside: Partial<TelephonyState>,
+  ): void {
+    this.activeCall = call;
+    this.clearEndedTimer();
+    this.update({
+      ...setAside,
+      callStatus: 'connected',
+      dialedNumber: resumed.dialedNumber,
+      roster: resumed.roster,
+      connectedAt: resumed.connectedAt,
+      isMuted: call.isMuted(),
+      endReason: 'ended',
+      resumedCall: resumed,
+    });
+    // What changed on it while it waited was sent as rosters this window
+    // did not show, since they were not for the call on the phone.
+    if (resumed.roster !== null) {
+      void this.readCallParties(resumed.offer);
+    }
+  }
+
+  /**
+   * Takes back the call on the phone that an answer named for the
+   * controller to set aside, when the answer will not become a call: it was
+   * given up before its grant came, or its outcome is not known here. The
+   * controller is asked to resume it, and its row shows it on hold until it
+   * answers, since by then it may have set the call aside. Refused because
+   * the call was never set aside, it is simply back; refused for any other
+   * reason, or not answered, the row stays, with Resume and why.
+   */
+  private async takeBack(
+    aside: { call: VoiceCall; legSid: string } | null,
+    offer: IncomingCall | null,
+  ): Promise<void> {
+    if (
+      aside === null ||
+      this.activeCall !== aside.call ||
+      this.state.callStatus !== 'connected' ||
+      this.state.isEndingCall
+    ) {
+      return;
+    }
+    const { call, legSid } = aside;
+    const { heldCall: held, ...setAside } = this.moveAside(call, legSid, offer);
+    this.update({
+      ...setAside,
+      heldCall: { ...held, status: 'resuming' },
+      callStatus: 'idle',
+      isMuted: false,
+    });
+
+    try {
+      await this.deps.requestResume(legSid);
+    } catch (error) {
+      if (this.disposed || this.heldVoiceCall !== call) return;
+      const refusal = refusalOf(error);
+      const current = this.state.heldCall;
+      if (refusal !== 'not-set-aside') {
+        if (current) {
+          this.update({
+            heldCall: {
+              ...current,
+              status: 'on-hold',
+              error:
+                resumeRefusalText(refusal) ??
+                messageOf(error, 'The call could not be taken off hold'),
+            },
+          });
+        }
+        return;
+      }
+      // Never set aside: the call was on the phone all along.
+    }
+    if (this.disposed || this.heldVoiceCall !== call) return;
+
+    const resumed = this.state.heldCall ?? held;
+    this.heldVoiceCall = null;
+    this.backOnPhone(call, resumed, { heldCall: null, callError: null });
+  }
+
+  /**
+   * Ends the call set aside, as `hangUp` ends the one on the phone: the
+   * controller is asked to end it, and the leg is dropped either way.
+   */
+  async endHeldCall(): Promise<void> {
+    const held = this.state.heldCall;
+    const heldCall = this.heldVoiceCall;
+    if (!held || !heldCall || held.status !== 'on-hold') return;
+
+    this.update({ heldCall: { ...held, status: 'ending', error: null } });
+    try {
+      await this.deps.requestHangup(held.legSid);
+    } catch (error) {
+      // Dropping the leg below takes the row away, and with it the only
+      // place this could be said; the call on the phone is not about it.
+      console.warn(
+        `The call on hold could not be ended on the server: ${messageOf(error, 'no reason given')}`,
+      );
+    }
+    if (this.disposed || this.heldVoiceCall !== heldCall) return;
+    heldCall.disconnect();
+  }
+
+  /**
+   * The call an answer sets aside: the one on the phone, or, with none, the
+   * one already aside, which the controller asks to be named all the same.
+   * Null with no call at all. Undefined when the phone cannot take another
+   * call now: one is being placed or ended, or there are two already.
+   */
+  private callToSetAside():
+    | { call: VoiceCall; legSid: string }
+    | null
+    | undefined {
+    const held = this.state.heldCall;
+    if (!this.hasCall()) {
+      if (!held || !this.heldVoiceCall) return null;
+      return held.status === 'on-hold'
+        ? { call: this.heldVoiceCall, legSid: held.legSid }
+        : undefined;
+    }
+    const call = this.activeCall;
+    const legSid = getCallSid(call);
+    if (
+      !call ||
+      !legSid ||
+      held !== null ||
+      this.state.callStatus !== 'connected' ||
+      this.state.isEndingCall
+    ) {
+      return undefined;
+    }
+    return { call, legSid };
+  }
+
+  /**
+   * Takes the call on the phone off it, into the place of the call set
+   * aside, once the controller has set it aside. Returns the state to apply
+   * with the change that puts the other call on the phone.
+   */
+  private moveAside(
+    call: VoiceCall,
+    legSid: string,
+    offer: IncomingCall | null,
+  ): Partial<TelephonyState> & { heldCall: HeldCall } {
+    const { state } = this;
+    const heldCall: HeldCall = {
+      legSid,
+      dialedNumber: state.dialedNumber,
+      offer,
+      roster: state.roster,
+      connectedAt: state.connectedAt,
+      status: 'on-hold',
+      error: null,
+    };
+    this.heldVoiceCall = call;
+    this.activeCall = null;
+    if (this.joiningCall === call) {
+      this.joiningCall = null;
+    }
+    // What was under way on it went with the hold: the controller sets
+    // aside only a call with no transfer, ask or add going on.
+    this.addAttempt = null;
+    this.removalAsked = false;
+    return {
+      heldCall,
+      isOnHold: false,
+      isHoldPending: false,
+      transfer: null,
+      notice: null,
+      roster: null,
+      addition: null,
+      isRemovingParty: false,
+      rosterNotice: null,
+      isEndingCall: false,
+      callError: null,
+      connectedAt: null,
+    };
+  }
+
+  /**
+   * Places a call on the registered device when no call is on it, and
+   * otherwise on a device of its own, never registered: the SDK carries one
+   * call per device.
+   */
+  private async placeCall(
+    device: VoiceDevice,
+    params: Record<string, string>,
+  ): Promise<VoiceCall> {
+    const isTaken = [this.activeCall, this.heldVoiceCall].some(
+      (call) => call !== null && !this.callDevices.has(call),
+    );
+    if (!isTaken) {
+      return device.connect({ params });
+    }
+
+    const own = this.deps.createDevice(await this.deps.fetchVoiceToken());
+    own.on('tokenWillExpire', () => {
+      void this.refreshToken(own);
+    });
+    // Its call's own listener hears that call's errors. The device has no
+    // registration to lose, and the rest Twilio logs itself.
+    own.on('error', () => undefined);
+    let call: VoiceCall;
+    try {
+      call = await own.connect({ params });
+    } catch (error) {
+      own.destroy();
+      throw error;
+    }
+    if (this.disposed) {
+      own.destroy();
+    } else {
+      this.callDevices.set(call, own);
+    }
+    return call;
   }
 
   toggleMute(): void {
@@ -1647,6 +2068,7 @@ export class TelephonySession {
         isEndingCall: false,
         callError: null,
         offerAnswer: null,
+        connectedAt: Date.now(),
       });
     });
     // Twilio raises it only on a call this device placed. One placed to
@@ -1656,8 +2078,15 @@ export class TelephonySession {
       this.update({ callStatus: 'ringing-out' });
     });
     call.on('mute', (muted) => this.update({ isMuted: muted }));
-    call.on('disconnect', () => this.ended());
+    call.on('disconnect', () => this.callDisconnected(call));
     call.on('error', (error) => {
+      if (call === this.heldVoiceCall) {
+        // The row of a call set aside says nothing but that it waits.
+        if (call.status() === CALL_STATE_CLOSED) {
+          this.callDisconnected(call);
+        }
+        return;
+      }
       // A call that has left the screen has no bar to say it on, and with
       // the phone free it would read as a call that could not be placed.
       if (this.activeCall !== call && !this.isEndShownFor(call)) return;
@@ -1665,9 +2094,31 @@ export class TelephonySession {
         callError: messageOf(error, 'The call reported an error'),
       });
       if (call.status() === CALL_STATE_CLOSED) {
-        this.ended();
+        this.callDisconnected(call);
       }
     });
+  }
+
+  /**
+   * A call is over for this device. Its own device, if it had one, goes
+   * with it; the call set aside ending leaves the call on the phone alone,
+   * and the call on the phone ending leaves the one set aside waiting.
+   */
+  private callDisconnected(call: VoiceCall): void {
+    const own = this.callDevices.get(call);
+    if (own) {
+      this.callDevices.delete(call);
+      own.destroy();
+    }
+    if (call === this.heldVoiceCall) {
+      this.heldVoiceCall = null;
+      this.update({ heldCall: null });
+      this.replaceFailedDeviceWhenFree();
+      return;
+    }
+    // A call no longer on the phone has nothing left to end here.
+    if (this.activeCall !== null && call !== this.activeCall) return;
+    this.ended();
   }
 
   /**
@@ -1701,8 +2152,12 @@ export class TelephonySession {
       isHoldPending: false,
       transfer: null,
       notice: null,
-      // A call placed to join that ended before it connected.
-      offerAnswer: null,
+      // A call placed to join that ended before it connected. An answer
+      // still asked about is for another call, offered behind this one.
+      offerAnswer:
+        this.state.offerAnswer?.status === 'asking'
+          ? this.state.offerAnswer
+          : null,
       roster: null,
       addition: null,
       isRemovingParty: false,

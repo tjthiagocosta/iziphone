@@ -4,6 +4,7 @@ import { useState } from 'react';
 import {
   ActiveCallBar,
   FailedCallAlert,
+  HeldCallBar,
   IncomingCallModal,
 } from '@/components/call';
 import { DialerModal } from '@/components/dialer/DialerModal';
@@ -21,7 +22,7 @@ interface MainLayoutProps {
 
 export function MainLayout({ children }: MainLayoutProps) {
   const [isDialerOpen, setIsDialerOpen] = useState(false);
-  const { callStatus, callError, incomingCall } = useCall();
+  const { callStatus, callError, incomingCall, heldCall } = useCall();
 
   // Closed in the render the offer first shows in, not in an effect after it,
   // so the dialer never covers the offer's buttons, not even for one frame.
@@ -50,6 +51,7 @@ export function MainLayout({ children }: MainLayoutProps) {
         </div>
 
         {/* Docked under the page, which shrinks to make room for it */}
+        {heldCall && <HeldCallBar />}
         {dock === 'call' && <ActiveCallBar />}
         {dock === 'failed-call' && <FailedCallAlert />}
 
