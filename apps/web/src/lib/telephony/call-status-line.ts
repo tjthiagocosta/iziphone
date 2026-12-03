@@ -69,6 +69,13 @@ export function callStatusLine(
       } as const)
     : null;
   if (transfer) {
+    // Nobody answers a voicemail, so it reads the same until the leg goes.
+    if (transfer.toVoicemail) {
+      return {
+        text: `Sending to ${transfer.targetName}'s voicemail...`,
+        tone: 'transferring',
+      };
+    }
     if (transfer.status === 'cancelling') {
       return { text: 'Cancelling transfer...', tone: 'transferring' };
     }

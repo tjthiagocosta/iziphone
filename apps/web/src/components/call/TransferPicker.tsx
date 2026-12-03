@@ -20,22 +20,40 @@ import {
 } from '@/components/ui/popover';
 import { useTeammateAvailability } from '@/hooks/use-teammate-availability';
 import type { TransferTarget } from '@/hooks/use-telephony-client';
-import { teammateChoiceOf } from '@/lib/telephony/availability';
+import {
+  type TransferWay,
+  teammateChoiceOf,
+  transferWaysOf,
+} from '@/lib/telephony/availability';
 import { CallControlButton } from './CallControlButton';
+
+/** A teammate picked in the list, and the ways the call can go to them. */
+interface PickedTeammate {
+  target: TransferTarget;
+  ways: readonly TransferWay[];
+}
 
 /**
  * The call bar's transfer button: pick a teammate, then hand the call over
- * at once or ask them first. While the list is open it shows who is on a
- * call, in do not disturb or offline, and does not let them be picked. That
- * is only a courtesy: the controller refuses such a transfer whatever the
- * list said.
+ * at once, ask them first, or send the other party to their voicemail.
+ * While the list is open it shows who is on a call, in do not disturb or
+ * offline. Such a teammate can still be picked, but only to be sent the
+ * call to their voicemail, which rings nobody; the ways that ring them are
+ * not offered. That is only a courtesy: the controller refuses to ring
+ * them whatever the list said.
  */
 export function TransferPicker({ disabled }: { disabled: boolean }) {
-  const { teammates, teammatesError, refreshTeammates, transferTo } = useCall();
+  const {
+    teammates,
+    teammatesError,
+    refreshTeammates,
+    transferTo,
+    sendToVoicemail,
+  } = useCall();
   const { getRealtimeToken } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
-  const [picked, setPicked] = useState<TransferTarget | null>(null);
-  const transferNow = useRef<HTMLButtonElement>(null);
+  const [picked, setPicked] = useState<PickedTeammate | null>(null);
+  const firstWay = useRef<HTMLButtonElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const wentBack = useRef(false);
   const availability = useTeammateAvailability({
@@ -50,12 +68,13 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
     setIsOpen(false);
   }
 
-  // A blind transfer stays one Enter away from the list it was picked in,
-  // and Back takes the keyboard back to the search it left, not to the page
-  // under the button it removed.
+  // A blind transfer stays one Enter away from the list it was picked in, or
+  // the voicemail of a teammate who cannot be rung, and Back takes the
+  // keyboard back to the search it left, not to the page under the button
+  // it removed.
   useEffect(() => {
     if (picked) {
-      transferNow.current?.focus();
+      firstWay.current?.focus();
     } else if (wentBack.current) {
       wentBack.current = false;
       search.current?.focus();
@@ -76,10 +95,14 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
     }
   };
 
-  const transfer = (target: TransferTarget, askFirst: boolean) => {
+  const transfer = (target: TransferTarget, way: TransferWay) => {
     setIsOpen(false);
     setPicked(null);
-    transferTo(target, { askFirst });
+    if (way === 'voicemail') {
+      sendToVoicemail(target);
+    } else {
+      transferTo(target, { askFirst: way === 'ask-first' });
+    }
   };
 
   return (
@@ -96,25 +119,22 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
         {picked ? (
           <div className="flex flex-col gap-3 p-3">
             <p className="text-sm">
-              Transfer to <span className="font-medium">{picked.name}</span>
+              Transfer to{' '}
+              <span className="font-medium">{picked.target.name}</span>
             </p>
             <div className="flex flex-col gap-2">
-              <Button
-                ref={transferNow}
-                type="button"
-                size="sm"
-                onClick={() => transfer(picked, false)}
-              >
-                Transfer now
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => transfer(picked, true)}
-              >
-                Ask first
-              </Button>
+              {picked.ways.map((way, index) => (
+                <Button
+                  key={way}
+                  ref={index === 0 ? firstWay : undefined}
+                  type="button"
+                  size="sm"
+                  variant={index === 0 ? 'default' : 'outline'}
+                  onClick={() => transfer(picked.target, way)}
+                >
+                  {WAY_WORDS[way]}
+                </Button>
+              ))}
               <Button
                 type="button"
                 size="sm"
@@ -137,18 +157,19 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
               </CommandEmpty>
               <CommandGroup>
                 {teammates.map((teammate) => {
-                  const choice = teammateChoiceOf(
-                    availability.get(teammate.id)?.state,
-                  );
+                  const state = availability.get(teammate.id)?.state;
+                  const choice = teammateChoiceOf(state);
                   return (
                     <CommandItem
                       key={teammate.id}
                       // Names repeat; the id keeps each entry its own.
                       value={`${teammate.name} ${teammate.id}`}
                       keywords={teammate.departments}
-                      disabled={!choice.selectable}
                       onSelect={() =>
-                        setPicked({ id: teammate.id, name: teammate.name })
+                        setPicked({
+                          target: { id: teammate.id, name: teammate.name },
+                          ways: transferWaysOf(state),
+                        })
                       }
                     >
                       <div className="flex w-full items-start justify-between gap-2">
@@ -177,3 +198,9 @@ export function TransferPicker({ disabled }: { disabled: boolean }) {
     </Popover>
   );
 }
+
+const WAY_WORDS: Record<TransferWay, string> = {
+  'transfer-now': 'Transfer now',
+  'ask-first': 'Ask first',
+  voicemail: 'Send to voicemail',
+};

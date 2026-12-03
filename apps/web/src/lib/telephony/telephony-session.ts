@@ -71,6 +71,12 @@ export interface TransferProgress extends OwnTransfer {
    * called off or completed then.
    */
   status: 'requesting' | 'ringing' | 'cancelling' | 'completing' | 'answered';
+  /**
+   * The other party is being sent to the teammate's voicemail, from the
+   * picker or from an ask they answered (`sendToVoicemail`,
+   * `sendAskToVoicemail`); nobody rings, and nothing can be called off.
+   */
+  toVoicemail?: true;
 }
 
 /**
@@ -242,6 +248,19 @@ export interface TelephonySessionDeps {
   requestTransferCancel(legSid: string): Promise<void>;
   /** Asks the controller to hand the call to the teammate an ask is talking to. */
   requestTransferComplete(legSid: string): Promise<void>;
+  /**
+   * Asks the controller to send the other party of this leg's call to a
+   * teammate's voicemail. Resolves once they are on their way there.
+   */
+  requestTransferToVoicemail(
+    legSid: string,
+    targetUserId: string,
+  ): Promise<{ conversationUuid: string }>;
+  /**
+   * Asks the controller to send the other party to the voicemail of the
+   * teammate an ask is talking to.
+   */
+  requestAskToVoicemail(legSid: string): Promise<void>;
   /** Asks the controller who is on this leg's call now, as a roster says it. */
   requestCallParties(legSid: string): Promise<CallParties>;
   /**
@@ -1187,6 +1206,139 @@ export class TelephonySession {
   }
 
   /**
+   * Sends the other party to a teammate's voicemail. Nobody is rung, so the
+   * teammate's availability does not count and there is nothing to call
+   * off: once the controller answers, the other party is on their way there
+   * and this leg is released next, read as transferred, as the `completed`
+   * outcome also says. A refusal leaves the call with the user and says
+   * why; after a provider's, the controller may be ending the call, and the
+   * leg going then reads as ended. An answer that does not say keeps the
+   * attempt for the outcome, which comes only if the call went.
+   */
+  async sendToVoicemail(target: TransferTarget): Promise<void> {
+    const call = this.controllableCall();
+    const legSid = getCallSid(call);
+    if (!call || !legSid || !this.controls().canTransfer) return;
+
+    this.transferAttemptCount += 1;
+    const attempt: TransferAttempt = {
+      id: this.transferAttemptCount,
+      call,
+      target,
+      conversationUuid: null,
+      askFirst: false,
+      askSeen: false,
+    };
+    this.transferAttempt = attempt;
+    this.update({
+      transfer: {
+        targetUserId: target.id,
+        targetName: target.name,
+        askFirst: false,
+        toVoicemail: true,
+        status: 'requesting',
+      },
+      // An ask the shown roster still names ended unseen, as for a transfer.
+      roster: withoutAsk(this.state.roster),
+      notice: null,
+      rosterNotice: null,
+      callError: null,
+    });
+
+    let conversationUuid: string;
+    try {
+      ({ conversationUuid } = await this.deps.requestTransferToVoicemail(
+        legSid,
+        target.id,
+      ));
+    } catch (error) {
+      if (this.transferAttempt?.id !== attempt.id) return;
+      const isRefused = refusalOf(error) !== null || wasTurnedDown(error);
+      if (isRefused) {
+        this.transferAttempt = null;
+      }
+      if (this.activeCall !== call) return;
+      this.update(
+        isRefused
+          ? {
+              transfer: null,
+              notice:
+                teammateRefusalText(error, target.name) ??
+                messageOf(error, 'The call could not be transferred'),
+            }
+          : // No answer, or one that does not say: the other party may be on
+            // their way to the voicemail already, and this leg is then
+            // released shortly. The attempt is kept for that outcome.
+            { transfer: null, callError: UNCONFIRMED_VOICEMAIL_MESSAGE },
+      );
+      return;
+    }
+
+    const current = this.transferAttempt;
+    if (current?.id !== attempt.id) return;
+    this.transferAttempt = { ...current, conversationUuid };
+    this.handedOver(this.transferAttempt);
+  }
+
+  /**
+   * Sends the other party to the voicemail of the teammate an ask has on
+   * the line, instead of handing them the call. It is offered where
+   * Complete is, and settles the same way: the controller's answer and the
+   * `completed` outcome both mark the call transferred, and a refusal leaves
+   * the ask where it was, except one saying it is already over.
+   */
+  async sendAskToVoicemail(): Promise<void> {
+    const call = this.activeCall;
+    const attempt = this.transferAttempt;
+    const shown = this.state.transfer;
+    if (
+      !call ||
+      !attempt ||
+      attempt.call !== call ||
+      !shown ||
+      !this.controls().canCompleteTransfer
+    ) {
+      return;
+    }
+    const legSid = getCallSid(call);
+    if (!legSid) return;
+
+    this.update({
+      transfer: { ...shown, toVoicemail: true, status: 'completing' },
+      callError: null,
+    });
+
+    try {
+      await this.deps.requestAskToVoicemail(legSid);
+    } catch (error) {
+      if (this.transferAttempt?.id !== attempt.id || this.activeCall !== call) {
+        return;
+      }
+
+      if (refusalCodeOf(error) === 'no-transfer-pending') {
+        // Called off, or left, a moment ago, which ended the hold; the
+        // outcome on its way says which.
+        this.update({ transfer: null, isOnHold: false });
+        return;
+      }
+      const isRefused = refusalOf(error) !== null || wasTurnedDown(error);
+      this.update({
+        transfer: shown,
+        callError: isRefused
+          ? messageOf(error, 'The call could not be transferred')
+          : // No answer, or one that does not say: the other party may be
+            // on their way to the voicemail already, and this leg is then
+            // released shortly.
+            UNCONFIRMED_ASK_VOICEMAIL_MESSAGE,
+      });
+      return;
+    }
+
+    if (this.transferAttempt?.id !== attempt.id) return;
+    this.handedOver(attempt);
+  }
+
+  /**
    * What the controller says became of a transfer this user started. Twilio
    * ends a handed-over leg like any other, so this signal is the only thing
    * that tells "transferred" from "ended"; it may come before or after the
@@ -1660,6 +1812,12 @@ const UNCONFIRMED_TRANSFER_MESSAGE =
 const UNCONFIRMED_COMPLETION_MESSAGE =
   'The transfer could not be confirmed. Complete it again, or cancel it to take the call back.';
 
+const UNCONFIRMED_VOICEMAIL_MESSAGE =
+  'Sending the call to voicemail could not be confirmed. If you are still on the call, try again.';
+
+const UNCONFIRMED_ASK_VOICEMAIL_MESSAGE =
+  'Sending the call to voicemail could not be confirmed. Send it again, or cancel it to take the call back.';
+
 function unconfirmedAddText(name: string): string {
   return `Adding ${name} could not be confirmed. Cancel it if they should not ring.`;
 }
@@ -1695,6 +1853,8 @@ function teammateRefusalText(error: unknown, name: string): string | null {
       return `${name} is on another call`;
     case 'target-dnd':
       return `${name} does not want to be disturbed`;
+    case 'target-unknown':
+      return `${name} is no longer on the team`;
     default:
       return null;
   }

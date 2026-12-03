@@ -185,6 +185,23 @@ export function teammateChoiceOf(state: AvailabilityState | undefined): {
   return { selectable: false, reason: UNAVAILABLE_REASON[state] };
 }
 
+/** A way the transfer picker can hand a call to a teammate. */
+export type TransferWay = 'transfer-now' | 'ask-first' | 'voicemail';
+
+/**
+ * The ways a call can be handed to a teammate, in the order the picker
+ * offers them. Their voicemail rings nobody, so it is there whatever their
+ * availability; the two that ring them only when they can be rung
+ * (`teammateChoiceOf`).
+ */
+export function transferWaysOf(
+  state: AvailabilityState | undefined,
+): readonly TransferWay[] {
+  return teammateChoiceOf(state).selectable
+    ? ['transfer-now', 'ask-first', 'voicemail']
+    : ['voicemail'];
+}
+
 export type IndicatorStatus = ConnectionStatus | 'dnd';
 
 /**

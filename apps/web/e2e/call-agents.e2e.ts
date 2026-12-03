@@ -136,7 +136,7 @@ async function openThreadWith({ page, api }: Desk, theCall: CallRecord) {
 }
 
 /** Any line on a card that names who handled the call. */
-const AGENT_LINE = /^(Answered by|Placed by|Transferred to|Joined by) /;
+const AGENT_LINE = /^(Answered by|Placed by|Transferred to|Joined by|Sent to) /;
 
 test('a call one agent answered says who answered it', async ({
   page,
@@ -368,6 +368,69 @@ test('a call a teammate was added to names them as joining it, and its inbox row
     page.getByText('Inbound · 2:31 · Alex Rivera → Sam Okafor', {
       exact: true,
     }),
+  ).toBeVisible();
+});
+
+test("a call sent to a teammate's voicemail names the voicemail on its card and in its inbox row", async ({
+  page,
+  api,
+}) => {
+  const samsVoicemail: Agent = {
+    ...sam,
+    joinedAs: 'VOICEMAIL',
+    joinedAt: '2026-01-05T15:06:30.000Z',
+  };
+  await openThreadWith(
+    { page, api },
+    call({ participants: [alex, samsVoicemail] }),
+  );
+
+  await expect(
+    page.getByText("Answered by Alex Rivera, sent to Sam Okafor's voicemail", {
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  await page.goto('/app/inbox');
+  await expect(
+    page.getByText("Inbound · 2:31 · Alex Rivera → Sam Okafor's voicemail", {
+      exact: true,
+    }),
+  ).toBeVisible();
+});
+
+test("a transferred call sent on to a teammate's voicemail names everyone, the voicemail last", async ({
+  page,
+  api,
+}) => {
+  const samsVoicemail: Agent = {
+    ...sam,
+    joinedAs: 'VOICEMAIL',
+    joinedAt: '2026-01-05T15:06:30.000Z',
+  };
+  await openThreadWith(
+    { page, api },
+    call({
+      direction: 'outbound',
+      from: department.line,
+      to: CONTACT.phone,
+      participants: [{ ...alex, joinedAs: 'PLACED' }, jordan, samsVoicemail],
+    }),
+  );
+
+  await expect(
+    page.getByText(
+      "Placed by Alex Rivera, transferred to Jordan Hale, sent to Sam Okafor's voicemail",
+      { exact: true },
+    ),
+  ).toBeVisible();
+
+  await page.goto('/app/inbox');
+  await expect(
+    page.getByText(
+      "Outbound · 2:31 · Alex Rivera → Jordan Hale → Sam Okafor's voicemail",
+      { exact: true },
+    ),
   ).toBeVisible();
 });
 

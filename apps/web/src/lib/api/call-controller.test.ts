@@ -6,9 +6,11 @@ import {
   fetchOwnAvailability,
   fetchRingingOffers,
   requestAnswerGrant,
+  requestAskToVoicemail,
   requestDoNotDisturb,
   requestTransfer,
   requestTransferComplete,
+  requestTransferToVoicemail,
 } from './call-controller';
 
 function stubFetch(answer: (url: URL) => unknown) {
@@ -166,6 +168,40 @@ describe('transfers', () => {
     stubFetch(() => ({ success: true }));
     await expect(
       requestTransferComplete('realtime-token', 'CAleg1'),
+    ).rejects.toThrow();
+  });
+
+  test("sending to a teammate's voicemail is a transfer with toVoicemail and no ask", async () => {
+    const fetchMock = stubFetch(() => answer);
+
+    await expect(
+      requestTransferToVoicemail('realtime-token', 'CAleg1', 'user-9'),
+    ).resolves.toEqual({ conversationUuid: 'CAconv1' });
+    expect(requestOf(fetchMock)).toEqual({
+      path: '/api/voice/calls/CAleg1/transfer',
+      method: 'POST',
+      body: { targetUserId: 'user-9', toVoicemail: true },
+    });
+
+    stubFetch(() => ({ success: true }));
+    await expect(
+      requestTransferToVoicemail('realtime-token', 'CAleg1', 'user-9'),
+    ).rejects.toThrow();
+  });
+
+  test("sending to the asked teammate's voicemail posts to the leg with no body", async () => {
+    const fetchMock = stubFetch(() => answer);
+
+    await requestAskToVoicemail('realtime-token', 'CAleg1');
+    expect(requestOf(fetchMock)).toEqual({
+      path: '/api/voice/calls/CAleg1/transfer/voicemail',
+      method: 'POST',
+      body: undefined,
+    });
+
+    stubFetch(() => ({ success: true }));
+    await expect(
+      requestAskToVoicemail('realtime-token', 'CAleg1'),
     ).rejects.toThrow();
   });
 });

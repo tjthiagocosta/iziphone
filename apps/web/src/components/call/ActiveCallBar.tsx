@@ -10,6 +10,7 @@ import {
   Play,
   User,
   Users,
+  Voicemail,
 } from 'lucide-react';
 import { useRef } from 'react';
 import { useAuth } from '@/components/providers/AuthProvider';
@@ -84,6 +85,7 @@ export function ActiveCallBar() {
     toggleHold,
     cancelTransfer,
     completeTransfer,
+    sendAskToVoicemail,
     removeParty,
   } = useCall();
   const contact = useCallContact(otherParty);
@@ -186,7 +188,8 @@ export function ActiveCallBar() {
               >
                 {statusLine.text}
               </span>
-              {transfer && (
+              {/* A call on its way to voicemail cannot be called back. */}
+              {transfer && !transfer.toVoicemail && (
                 <Button
                   type="button"
                   variant="outline"
@@ -225,7 +228,8 @@ export function ActiveCallBar() {
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center sm:gap-1">
+        {/* On a phone the controls wrap onto a further row only when they do not fit, as during an answered ask. */}
+        <div className="flex min-w-0 flex-wrap items-center gap-y-1 sm:shrink-0 sm:flex-nowrap sm:gap-1">
           <CallControlButton
             icon={isMuted ? MicOff : Mic}
             word={isMuted ? 'Unmute' : 'Mute'}
@@ -245,12 +249,23 @@ export function ActiveCallBar() {
               />
               {/* Once an ask has the teammate on the line, it is handed over from here. */}
               {controls.offersComplete ? (
-                <CallControlButton
-                  icon={Check}
-                  word="Complete"
-                  onClick={completeTransfer}
-                  disabled={!controls.canCompleteTransfer}
-                />
+                <>
+                  <CallControlButton
+                    icon={Check}
+                    word="Complete"
+                    onClick={completeTransfer}
+                    disabled={!controls.canCompleteTransfer}
+                  />
+                  {/* Or the teammate takes a message instead of the call. */}
+                  <CallControlButton
+                    icon={Voicemail}
+                    word="Send to voicemail"
+                    // The control's width fits its word, which is longer than the others'.
+                    className="w-auto px-2 sm:w-auto"
+                    onClick={sendAskToVoicemail}
+                    disabled={!controls.canCompleteTransfer}
+                  />
+                </>
               ) : (
                 <TransferPicker disabled={!controls.canTransfer} />
               )}

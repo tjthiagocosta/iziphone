@@ -123,6 +123,36 @@ describe('callStatusLine', () => {
     ).toBe('Cancelling transfer...');
   });
 
+  test("a call being sent to a teammate's voicemail says so until the leg goes, never that they answered", () => {
+    for (const transfer of [
+      { ...toMorgan, toVoicemail: true, status: 'requesting' },
+      { ...toMorgan, toVoicemail: true, status: 'answered' },
+      { ...askingMorgan, toVoicemail: true, status: 'completing' },
+      { ...askingMorgan, toVoicemail: true, status: 'answered' },
+    ] satisfies TransferProgress[]) {
+      expect(
+        callStatusLine(
+          { ...connected, isOnHold: true, transfer, talkingTo: 'Morgan Reyes' },
+          75,
+        ),
+      ).toEqual({
+        text: "Sending to Morgan Reyes's voicemail...",
+        tone: 'transferring',
+      });
+    }
+    expect(
+      callStatusLine(
+        {
+          ...connected,
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+          transfer: { ...toMorgan, toVoicemail: true, status: 'answered' },
+        },
+        75,
+      ).text,
+    ).toBe('Call transferred');
+  });
+
   test('the teammate being asked reads whom they talk to while the customer waits', () => {
     expect(
       callStatusLine({ ...connected, talkingTo: 'Avery Stone' }, 75),

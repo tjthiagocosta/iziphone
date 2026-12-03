@@ -162,7 +162,8 @@ number, or the number you dialed, and the contact's name above it when one of
 your contacts has that number. A call a teammate transferred to you shows the
 customer, not the teammate. Under that is the status line: "Connecting...",
 the call's length, "On hold", "Transferring to {name}...", "Asking
-{name}...", "On hold · talking to {name}", "Adding {name}...", "Call ended".
+{name}...", "On hold · talking to {name}", "Sending to {name}'s
+voicemail...", "Adding {name}...", "Call transferred", "Call ended".
 
 The controls are in the middle and End on the right, each with its word under
 its icon:
@@ -198,16 +199,18 @@ take says so rather than leaving you guessing.
 ## Transferring
 
 Transfer opens a searchable list of teammates. Teammates who are on a call, in
-do not disturb or offline are greyed out with the reason next to their name,
-and cannot be rung; the list checks again every few seconds while it is open.
-If somebody's status changed just as you picked them, the transfer is refused
-and the bar says why.
+do not disturb or offline show the reason next to their name and cannot be
+rung; the list checks again every few seconds while it is open. If somebody's
+status changed just as you picked them, the transfer is refused and the bar
+says why.
 
 Picking a teammate asks how to transfer: **Transfer now** hands the call over
 as soon as they answer, **Ask first** lets you talk to them before you do, and
 **Send to voicemail** has the other party leave them a message instead.
 Transfer now has the keyboard focus, so Enter takes the usual way; **Back**
-returns to the list.
+returns to the list. A teammate who cannot be rung can still be picked, and
+then only **Send to voicemail** and Back are offered, with Send to voicemail
+focused.
 
 ### Transfer now
 
@@ -246,19 +249,24 @@ keypad work as on any call. Then:
   again, or Cancel.
 - **Cancel** takes the call back: your teammate's side is hung up, the other
   party comes off hold, and the bar says nothing more.
+- **Send to voicemail**, beside Complete, sends the other party to your
+  teammate's voicemail instead of handing them the call. You and your teammate
+  both leave the call, as described [below](#send-to-voicemail). If the
+  server turns it down, the bar says why and you are still talking to your
+  teammate. If no answer comes, the bar says "Sending the call to voicemail
+  could not be confirmed. Send it again, or cancel it to take the call
+  back.": the other party may already be on their way, and then your side
+  ends as "Call transferred"; if you are still talking to your teammate,
+  press Send to voicemail again, or Cancel.
 - **End** hands the call over too. You leave; your teammate stays with the
   other party.
+
+Send to voicemail is there only once your teammate has answered; while they
+are still being rung, Cancel first.
 
 If your teammate hangs up before you complete, the bar says "{name} left the
 call" and the call is yours again, off hold. If they turn it down while it
 rings, or do not answer, the bar says so as for Transfer now.
-
-- **Send to voicemail**, beside Complete, sends the other party to your
-  teammate's voicemail instead of handing them the call. You and your teammate
-  both leave the call, as described [below](#send-to-voicemail).
-
-Send to voicemail is there only once your teammate has answered; while they
-are still being rung, Cancel first.
 
 Where calls are recorded, what the two of you say while the other party waits
 is on the call's recording.
@@ -272,19 +280,26 @@ on a call, in do not disturb or offline, since nothing reaches them until they
 look at their calls. It works on calls you placed as well as calls you
 answered.
 
-Your side of the call ends as after a transfer: the bar says "Call
-transferred". If the other party could not be sent to voicemail, the call ends
-for them as if they had hung up, and your bar says "Call ended"; the call is
-still in your teammate's history, with no message on it. Sent from an ask,
-your teammate's side ends too, and their bar says "Call ended". If iziphone
-cannot check the teammate at that moment, nothing happens to the call and you
-can try again.
+Your bar says "Sending to {name}'s voicemail..." with nothing to cancel, and
+your side of the call ends as after a transfer: the bar says "Call
+transferred". If the other party could not be sent to voicemail, the bar says
+why, the call ends for them as if they had hung up, and your bar says "Call
+ended"; the call is still in your teammate's history, with no message on it.
+Sent from an ask, your teammate's side ends too, and their bar says "Call
+ended". If the teammate is no longer on the team, the bar says "{name} is no
+longer on the team" and the call stays yours. If iziphone cannot check the
+teammate at that moment, the bar says why, nothing happens to the call and you
+can try again. If no answer comes, the bar says "Sending the call to voicemail
+could not be confirmed. If you are still on the call, try again.": the other
+party may already be on their way, and then your side ends as "Call
+transferred"; if the call is still yours, send it again from Transfer.
 
 The call stays answered, not missed, and its length counts the message: it
 runs until the call ends, when the message is recorded or the other party
 hangs up, whichever comes first. In your call history it names you and the
-teammate whose voicemail it went to; the call is in their history too, and
-they can play the message.
+teammate whose voicemail it went to ("Answered by Alex, sent to Jordan's
+voicemail"; see [Voicemail and recordings](voicemail-and-recordings.md#where-they-are));
+the call is in their history too, and they can play the message.
 
 ### When a teammate asks you first
 
@@ -313,7 +328,8 @@ number is not built yet.
 number. It opens the same kind of list as Transfer, with a search field that
 also takes a number; once what you type reads as a phone number, the list
 offers "Call {number}" at the top. Teammates who are on a call, in do not
-disturb or offline are greyed out, as they are for a transfer.
+disturb or offline show the reason, as they do for a transfer, and are greyed
+out: an add rings them, so they cannot be picked.
 
 Nobody is put on hold while they ring: you and the other party talk on, and
 the status line says "Adding {name}..." with **Cancel** next to it, which

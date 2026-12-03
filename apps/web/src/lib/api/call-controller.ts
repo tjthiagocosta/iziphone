@@ -157,6 +157,45 @@ export async function requestTransfer(
 }
 
 /**
+ * Sends the other party to a teammate's voicemail, ringing nobody, whatever
+ * the teammate's availability. Resolves once the other party is on their
+ * way there; the user's leg is released after it, and
+ * `call_transfer_outcome` says `completed` as well.
+ */
+export async function requestTransferToVoicemail(
+  realtimeToken: string,
+  legSid: string,
+  targetUserId: string,
+): Promise<{ conversationUuid: string }> {
+  const { conversationUuid } = await requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/transfer`,
+    realtimeToken,
+    {
+      method: 'POST',
+      body: { targetUserId, toVoicemail: true } satisfies TransferCall,
+      schema: VoiceTransferResponseSchema,
+    },
+  );
+  return { conversationUuid };
+}
+
+/**
+ * Sends the other party to the voicemail of the teammate an ask has on the
+ * line, instead of handing them the call. Both agents' legs are released
+ * after the controller answers.
+ */
+export async function requestAskToVoicemail(
+  realtimeToken: string,
+  legSid: string,
+): Promise<void> {
+  await requestCallController(
+    `/api/voice/calls/${encodeURIComponent(legSid)}/transfer/voicemail`,
+    realtimeToken,
+    { method: 'POST', schema: VoiceTransferResponseSchema },
+  );
+}
+
+/**
  * Hands the call to the teammate an ask has on the line. The user's leg is
  * released after the controller answers; `call_transfer_outcome` says
  * `completed` as well.

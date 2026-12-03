@@ -117,6 +117,10 @@ function setup(overrides: Partial<TelephonySessionDeps> = {}) {
     requestTransfer: vi.fn(async () => ({ conversationUuid: 'CAcall1' })),
     requestTransferCancel: vi.fn(async () => {}),
     requestTransferComplete: vi.fn(async () => {}),
+    requestTransferToVoicemail: vi.fn(async () => ({
+      conversationUuid: 'CAcall1',
+    })),
+    requestAskToVoicemail: vi.fn(async () => {}),
     requestCallParties: vi.fn(async () => {
       throw refusal('not-on-call', 'You are not on this call');
     }),
@@ -2310,6 +2314,204 @@ describe('TelephonySession', () => {
         transfer: null,
       });
     });
+
+    describe("sending the other party to a teammate's voicemail", () => {
+      test('asks for it by the leg and the teammate, and says so while it is asked', async () => {
+        const answer = deferred<{ conversationUuid: string }>();
+        const { session, deps } = await connectedCall({
+          requestTransferToVoicemail: vi.fn(() => answer.promise),
+        });
+
+        const sending = session.sendToVoicemail(morgan);
+        expect(deps.requestTransferToVoicemail).toHaveBeenCalledWith(
+          'CAleg1',
+          'user-9',
+        );
+        expect(deps.requestTransfer).not.toHaveBeenCalled();
+        expect(session.getState()).toMatchObject({
+          callStatus: 'connected',
+          isOnHold: false,
+          transfer: {
+            targetUserId: 'user-9',
+            targetName: 'Morgan Reyes',
+            askFirst: false,
+            toVoicemail: true,
+            status: 'requesting',
+          },
+        });
+        // Nothing rings, so there is nothing to call off, and one at a time.
+        expect(callControlsOf(session.getState())).toMatchObject({
+          canCancelTransfer: false,
+          canTransfer: false,
+          canHold: false,
+        });
+        await session.sendToVoicemail(morgan);
+        expect(deps.requestTransferToVoicemail).toHaveBeenCalledOnce();
+
+        answer.resolve({ conversationUuid: 'CAcall1' });
+        await sending;
+      });
+
+      test('once the controller answers, the leg released reads as transferred', async () => {
+        const { session, call } = await connectedCall();
+
+        await session.sendToVoicemail(morgan);
+        expect(session.getState().transfer).toMatchObject({
+          toVoicemail: true,
+          status: 'answered',
+        });
+
+        call.drop();
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test('the completed outcome before the answer settles it once', async () => {
+        const answer = deferred<{ conversationUuid: string }>();
+        const { session, call } = await connectedCall({
+          requestTransferToVoicemail: vi.fn(() => answer.promise),
+        });
+        const sending = session.sendToVoicemail(morgan);
+
+        session.applyTransferOutcome(answered);
+        answer.resolve({ conversationUuid: 'CAcall1' });
+        await sending;
+        call.drop();
+
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test('a leg released before the answer still reads as transferred once it comes', async () => {
+        const answer = deferred<{ conversationUuid: string }>();
+        const { session, call } = await connectedCall({
+          requestTransferToVoicemail: vi.fn(() => answer.promise),
+        });
+        const sending = session.sendToVoicemail(morgan);
+
+        call.drop();
+        expect(session.getState().endReason).toBe('ended');
+        answer.resolve({ conversationUuid: 'CAcall1' });
+        await sending;
+
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test.each([
+        [
+          'target-unknown',
+          'Nobody here by that id can take a call',
+          'Morgan Reyes is no longer on the team',
+        ],
+        [
+          'target-on-call',
+          'That teammate is already on the call',
+          'Morgan Reyes is already on this call',
+        ],
+        [
+          'transfer-to-self',
+          'You cannot transfer a call to yourself',
+          'You cannot transfer a call to yourself',
+        ],
+        [
+          'provider-error',
+          'The phone provider did not accept the request',
+          'The phone provider did not accept the request',
+        ],
+      ])(
+        'a refusal as %s leaves the call with the user and says why',
+        async (code, message, notice) => {
+          const { session } = await connectedCall({
+            requestTransferToVoicemail: vi.fn(async () => {
+              throw refusal(code, message);
+            }),
+          });
+          await session.toggleHold();
+
+          await session.sendToVoicemail(morgan);
+
+          expect(session.getState()).toMatchObject({
+            callStatus: 'connected',
+            transfer: null,
+            // Nobody was rung, so the controller did not touch the hold.
+            isOnHold: true,
+            notice,
+          });
+          expect(callControlsOf(session.getState()).canTransfer).toBe(true);
+          // A refused attempt has no outcome to wait for.
+          session.applyTransferOutcome(answered);
+          expect(session.getState().transfer).toBeNull();
+        },
+      );
+
+      test('after a provider refusal the controller ends the call, and the leg going reads as ended', async () => {
+        const { session, call } = await connectedCall({
+          requestTransferToVoicemail: vi.fn(async () => {
+            throw refusal(
+              'provider-error',
+              'The phone provider did not accept the request',
+            );
+          }),
+        });
+
+        await session.sendToVoicemail(morgan);
+        call.drop();
+
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'ended',
+          notice: null,
+        });
+      });
+
+      test('an answer that does not say is unconfirmed, and the outcome settles it if the call went', async () => {
+        const { session, call } = await connectedCall({
+          requestTransferToVoicemail: vi.fn(async () => {
+            throw new Error('Failed to fetch');
+          }),
+        });
+
+        await session.sendToVoicemail(morgan);
+        expect(session.getState()).toMatchObject({
+          callStatus: 'connected',
+          transfer: null,
+          notice: null,
+          callError:
+            'Sending the call to voicemail could not be confirmed. If you are still on the call, try again.',
+        });
+        // Nothing rings, so there is nothing to cancel; it can be sent again.
+        expect(callControlsOf(session.getState())).toMatchObject({
+          canCancelTransfer: false,
+          canTransfer: true,
+        });
+
+        session.applyTransferOutcome(answered);
+        call.drop();
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test('does nothing while another transfer is under way', async () => {
+        const { session, deps } = await transferringCall();
+
+        await session.sendToVoicemail(avery);
+
+        expect(deps.requestTransferToVoicemail).not.toHaveBeenCalled();
+        expect(session.getState().transfer).toMatchObject({
+          targetUserId: 'user-9',
+          status: 'ringing',
+        });
+      });
+    });
   });
 
   describe('asking the teammate first', () => {
@@ -2665,6 +2867,184 @@ describe('TelephonySession', () => {
       });
     });
 
+    describe("sending the other party to the asked teammate's voicemail", () => {
+      test('is not offered while the ask still rings, nor on a blind transfer', async () => {
+        const ringing = await askingMorgan();
+        await ringing.session.sendAskToVoicemail();
+        expect(ringing.deps.requestAskToVoicemail).not.toHaveBeenCalled();
+
+        const blind = await connectedCall();
+        await blind.session.transferTo(morgan);
+        blind.session.applyCallParties(askRoster(3, 'on-call'), null);
+        await blind.session.sendAskToVoicemail();
+        expect(blind.deps.requestAskToVoicemail).not.toHaveBeenCalled();
+      });
+
+      test('asks for it by the leg, says so while it is out, and the leg released reads as transferred', async () => {
+        const answer = deferred<void>();
+        const { session, deps, call } = await talkingToMorgan({
+          requestAskToVoicemail: vi.fn(() => answer.promise),
+        });
+
+        const sending = session.sendAskToVoicemail();
+        expect(deps.requestAskToVoicemail).toHaveBeenCalledWith('CAleg1');
+        expect(deps.requestTransferComplete).not.toHaveBeenCalled();
+        expect(session.getState().transfer).toMatchObject({
+          askFirst: true,
+          toVoicemail: true,
+          status: 'completing',
+        });
+        // Neither it, Complete nor Cancel can be pressed again meanwhile.
+        expect(callControlsOf(session.getState())).toMatchObject({
+          offersComplete: true,
+          canCompleteTransfer: false,
+          canCancelTransfer: false,
+        });
+        await session.sendAskToVoicemail();
+        await session.completeTransfer();
+        expect(deps.requestAskToVoicemail).toHaveBeenCalledOnce();
+        expect(deps.requestTransferComplete).not.toHaveBeenCalled();
+
+        answer.resolve();
+        await sending;
+        session.applyTransferOutcome(completed);
+        call.drop();
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test('the completed outcome alone marks the call transferred', async () => {
+        const answer = deferred<void>();
+        const { session, call } = await talkingToMorgan({
+          requestAskToVoicemail: vi.fn(() => answer.promise),
+        });
+        void session.sendAskToVoicemail();
+
+        session.applyTransferOutcome(completed);
+        call.drop();
+
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test('a refusal saying the ask is over clears it, and the outcome says why', async () => {
+        const { session } = await talkingToMorgan({
+          requestAskToVoicemail: vi.fn(async () => {
+            throw refusal(
+              'no-transfer-pending',
+              'No transfer is pending for this call',
+            );
+          }),
+        });
+
+        await session.sendAskToVoicemail();
+        expect(session.getState()).toMatchObject({
+          transfer: null,
+          isOnHold: false,
+          callError: null,
+        });
+
+        session.applyTransferOutcome({ ...failed, reason: 'left' });
+        expect(session.getState().notice).toBe('Morgan Reyes left the call');
+      });
+
+      test.each([
+        [
+          refusal('transfer-ringing', 'The teammate has not answered yet'),
+          'The teammate has not answered yet',
+        ],
+        [
+          refusal(
+            'provider-error',
+            'The phone provider did not accept the request',
+          ),
+          'The phone provider did not accept the request',
+        ],
+      ])(
+        'any other refusal says why and leaves the ask as it was (%s)',
+        async (error, callError) => {
+          const { session } = await talkingToMorgan({
+            requestAskToVoicemail: vi.fn(async () => {
+              throw error;
+            }),
+          });
+
+          await session.sendAskToVoicemail();
+
+          expect(session.getState()).toMatchObject({
+            transfer: { askFirst: true, status: 'ringing' },
+            isOnHold: true,
+            callError,
+          });
+          expect(session.getState().transfer?.toVoicemail).toBeUndefined();
+        },
+      );
+
+      test('an answer that does not say leaves the ask, says it is unconfirmed, and waits for the outcome', async () => {
+        const { session, call } = await talkingToMorgan({
+          requestAskToVoicemail: vi.fn(async () => {
+            throw new Error('Failed to fetch');
+          }),
+        });
+
+        await session.sendAskToVoicemail();
+        expect(session.getState()).toMatchObject({
+          transfer: { askFirst: true, status: 'ringing' },
+          isOnHold: true,
+          callError:
+            'Sending the call to voicemail could not be confirmed. Send it again, or cancel it to take the call back.',
+        });
+
+        // The other party was on their way after all.
+        session.applyTransferOutcome(completed);
+        call.drop();
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'transferred',
+        });
+      });
+
+      test('a picked teammate after a cancel whose roster was missed starts with no ask shown', async () => {
+        const { session, deps } = await talkingToMorgan();
+        await session.cancelTransfer();
+        // The roster with no ask that followed the cancel never arrived.
+        expect(session.getState().roster?.ask).toBeDefined();
+
+        await session.sendToVoicemail(morgan);
+
+        expect(deps.requestTransferToVoicemail).toHaveBeenCalledWith(
+          'CAleg1',
+          'user-9',
+        );
+        const state = session.getState();
+        expect(state.roster?.ask).toBeUndefined();
+        expect(callControlsOf(state).offersComplete).toBe(false);
+      });
+
+      test('after a provider refusal the controller ends the call, and the leg going reads as ended', async () => {
+        const { session, call } = await talkingToMorgan({
+          requestAskToVoicemail: vi.fn(async () => {
+            throw refusal(
+              'provider-error',
+              'The phone provider did not accept the request',
+            );
+          }),
+        });
+
+        await session.sendAskToVoicemail();
+        call.drop();
+
+        expect(session.getState()).toMatchObject({
+          callStatus: 'disconnected',
+          endReason: 'ended',
+        });
+      });
+    });
+
     test('hanging up while the two talk reads as transferred once the outcome says so', async () => {
       const { session, deps } = await talkingToMorgan();
 
@@ -2784,7 +3164,7 @@ describe('TelephonySession', () => {
 
     async function talkingToAvery() {
       const context = await startedSession();
-      await answeredCall(context.device, context.session);
+      const call = await answeredCall(context.device, context.session);
       context.session.applyCallParties(
         {
           conversationUuid: 'CAconv1',
@@ -2795,7 +3175,7 @@ describe('TelephonySession', () => {
         },
         offer,
       );
-      return context;
+      return { ...context, call };
     }
 
     test("the ask's roster does not put the teammate's own hold on", async () => {
@@ -2872,6 +3252,24 @@ describe('TelephonySession', () => {
       });
 
       expect(states).toHaveLength(reported);
+    });
+
+    test('sent to their voicemail by the agent who asked, their leg going reads as ended', async () => {
+      const { session, call } = await talkingToAvery();
+
+      session.applyTransferOutcome({
+        conversationUuid: 'CAconv1',
+        targetUserId: USER_ID,
+        status: 'failed',
+        reason: 'left',
+      });
+      call.drop();
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        endReason: 'ended',
+        notice: null,
+      });
     });
   });
 

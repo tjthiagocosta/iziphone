@@ -11,6 +11,10 @@ Alex", "Placed by Alex", or, for a call that was transferred, "Answered by
 Alex, transferred to Jordan, then to Sam". Somebody added to the call reads
 as joining it, a teammate by name and an outside number by the number, in
 the order everybody joined: "Answered by Alex, joined by (555) 010-0142". A
+call an agent sent to a teammate's voicemail ends with it: "Answered by Alex,
+sent to Jordan's voicemail", or "Answered by Alex, transferred to Jordan,
+sent to Sam's voicemail"; the teammate was never on the line, so they are
+named for the message, not as somebody who handled the call. A
 number that was rung and never answered is not named, nor is a teammate who
 did not pick up. Under the title, the card shows which way the call went: the
 caller's number, then your line, for a call that came in, and your line, then
@@ -29,8 +33,9 @@ on the same card.
 
 A voicemail is a message left on a line, so anyone who can see the call can play
 it. Everyone who handled a call can see it, a teammate it was transferred to
-included. Having been on a call does not let an agent hear its recording:
-that follows the rule below, as for any other call.
+included, and so can a teammate whose voicemail it was sent to. Having been
+on a call does not let an agent hear its recording: that follows the rule
+below, as for any other call.
 
 The recording of a conversation is for the roles holding `recordings:listen`,
 which is supervisors and admins. An agent's call history does not mention it at

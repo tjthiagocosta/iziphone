@@ -143,10 +143,82 @@ describe('callAgentsSentence', () => {
     );
   });
 
-  test('does not credit the teammate a call was sent to voicemail for with answering when the list starts there', () => {
-    expect(callAgentsSentence(on(['VOICEMAIL', 'Jordan']))).toBe(
-      'Voicemail for Jordan',
-    );
+  describe("a teammate's voicemail the call was sent to", () => {
+    test('ends the line after any opening', () => {
+      expect(
+        callAgentsSentence(on(['ANSWERED', 'Alex'], ['VOICEMAIL', 'Jordan'])),
+      ).toBe("Answered by Alex, sent to Jordan's voicemail");
+      expect(
+        callAgentsSentence(on(['PLACED', 'Alex'], ['VOICEMAIL', 'Jordan'])),
+      ).toBe("Placed by Alex, sent to Jordan's voicemail");
+      expect(
+        callAgentsSentence(
+          on(['TRANSFERRED', 'Alex'], ['VOICEMAIL', 'Jordan']),
+        ),
+      ).toBe("Transferred to Alex, sent to Jordan's voicemail");
+      expect(
+        callAgentsSentence(on(['ADDED', 'Alex'], ['VOICEMAIL', 'Jordan'])),
+      ).toBe("Joined by Alex, sent to Jordan's voicemail");
+    });
+
+    test('follows a transfer', () => {
+      expect(
+        callAgentsSentence(
+          on(
+            ['ANSWERED', 'Alex'],
+            ['TRANSFERRED', 'Jordan'],
+            ['VOICEMAIL', 'Sam'],
+          ),
+        ),
+      ).toBe(
+        "Answered by Alex, transferred to Jordan, sent to Sam's voicemail",
+      );
+      expect(
+        callAgentsSentence(
+          on(
+            ['PLACED', 'Alex'],
+            ['TRANSFERRED', 'Jordan'],
+            ['TRANSFERRED', 'Sam'],
+            ['VOICEMAIL', 'Riley'],
+          ),
+        ),
+      ).toBe(
+        "Placed by Alex, transferred to Jordan, then to Sam, sent to Riley's voicemail",
+      );
+    });
+
+    test('follows an add, and is named even for somebody added before', () => {
+      expect(
+        callAgentsSentence(
+          on(
+            ['ANSWERED', 'Alex'],
+            ['ADDED', 'Jordan'],
+            ['VOICEMAIL', 'Jordan'],
+          ),
+        ),
+      ).toBe("Answered by Alex, joined by Jordan, sent to Jordan's voicemail");
+    });
+
+    test('is not somebody on the call, so a later add of theirs is still named', () => {
+      expect(
+        callAgentsSentence(
+          on(
+            ['ANSWERED', 'Alex'],
+            ['VOICEMAIL', 'Jordan'],
+            ['ADDED', 'Jordan'],
+          ),
+        ),
+      ).toBe("Answered by Alex, sent to Jordan's voicemail, joined by Jordan");
+      expect(
+        callAgentsSentence(on(['VOICEMAIL', 'Jordan'], ['ADDED', 'Jordan'])),
+      ).toBe("Sent to Jordan's voicemail, joined by Jordan");
+    });
+
+    test('does not credit the teammate with answering when the list starts there', () => {
+      expect(callAgentsSentence(on(['VOICEMAIL', 'Jordan']))).toBe(
+        "Sent to Jordan's voicemail",
+      );
+    });
   });
 
   describe('an outside number added to the call', () => {
@@ -287,5 +359,48 @@ describe('callAgentsChain', () => {
     expect(
       callAgentsChain(on(['TRANSFERRED', 'Jordan'], ['TRANSFERRED', 'Sam'])),
     ).toBe('→ Jordan → Sam');
+  });
+
+  describe("a teammate's voicemail the call was sent to", () => {
+    test('ends the chain as their voicemail, not as them', () => {
+      expect(
+        callAgentsChain(on(['ANSWERED', 'Alex'], ['VOICEMAIL', 'Jordan'])),
+      ).toBe("Alex → Jordan's voicemail");
+      expect(
+        callAgentsChain(on(['PLACED', 'Alex'], ['VOICEMAIL', 'Jordan'])),
+      ).toBe("Alex → Jordan's voicemail");
+    });
+
+    test('follows a transfer', () => {
+      expect(
+        callAgentsChain(
+          on(
+            ['ANSWERED', 'Alex'],
+            ['TRANSFERRED', 'Jordan'],
+            ['VOICEMAIL', 'Sam'],
+          ),
+        ),
+      ).toBe("Alex → Jordan → Sam's voicemail");
+    });
+
+    test('leaves out whoever was added', () => {
+      expect(
+        callAgentsChain(
+          on(['ANSWERED', 'Alex'], ['ADDED', 'Jordan'], '+15555550142', [
+            'VOICEMAIL',
+            'Sam',
+          ]),
+        ),
+      ).toBe("Alex → Sam's voicemail");
+    });
+
+    test('starts with the arrow when the list starts there', () => {
+      expect(callAgentsChain(on(['VOICEMAIL', 'Jordan']))).toBe(
+        "→ Jordan's voicemail",
+      );
+      expect(
+        callAgentsChain(on(['ADDED', 'Alex'], ['VOICEMAIL', 'Jordan'])),
+      ).toBe("→ Jordan's voicemail");
+    });
   });
 });

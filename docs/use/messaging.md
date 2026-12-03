@@ -17,9 +17,13 @@ the line the call was on.
 A call that was transferred names everyone who handled it in its preview, in
 order: "Inbound · 2:31 · Alex → Jordan". It stays in the inbox of each of
 them, so the agent who answered and handed it over still finds it. A call
-that was not transferred names nobody in its preview, and the chain names
-agents only: a teammate or an outside number added to the call was on it
-beside the agent, not after them, and is named on the call's card instead.
+sent to a teammate's voicemail ends its chain with that voicemail: "Inbound ·
+2:31 · Alex → Jordan's voicemail", and is in the teammate's inbox too. Once the
+message is in, the row reads as any voicemail does ("Voicemail · 0:13"), and
+the card names who handled it. A call that was not transferred names nobody
+in its preview, and the chain names agents only: a teammate or an outside
+number added to the call was on it beside the agent, not after them, and is
+named on the call's card instead.
 
 An incoming call nobody answered is listed under **Missed**: the caller was
 sent to voicemail, or hung up while it was still ringing, however short the

@@ -9,6 +9,7 @@ import {
   mergeTeammateAvailability,
   type OwnAvailability,
   teammateChoiceOf,
+  transferWaysOf,
 } from './availability';
 
 const known: OwnAvailability = {
@@ -228,6 +229,31 @@ describe('teammateChoiceOf', () => {
       selectable: true,
       reason: null,
     });
+  });
+});
+
+describe('transferWaysOf', () => {
+  test.each(['busy', 'dnd', 'offline'] as const)(
+    'a teammate who is %s can only be sent the call to their voicemail',
+    (state) => {
+      expect(transferWaysOf(state)).toEqual(['voicemail']);
+    },
+  );
+
+  test('an available teammate can be handed the call any of the three ways', () => {
+    expect(transferWaysOf('available')).toEqual([
+      'transfer-now',
+      'ask-first',
+      'voicemail',
+    ]);
+  });
+
+  test('a teammate not known yet can be rung; the controller has the last word', () => {
+    expect(transferWaysOf(undefined)).toEqual([
+      'transfer-now',
+      'ask-first',
+      'voicemail',
+    ]);
   });
 });
 

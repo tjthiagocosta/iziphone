@@ -8,6 +8,7 @@ import {
   fetchVoiceToken,
   requestAddParty,
   requestAnswerGrant,
+  requestAskToVoicemail,
   requestHangup,
   requestHold,
   requestOutboundGrant,
@@ -15,6 +16,7 @@ import {
   requestTransfer,
   requestTransferCancel,
   requestTransferComplete,
+  requestTransferToVoicemail,
 } from '@/lib/api/call-controller';
 import type { AddTarget } from '@/lib/telephony/call-roster';
 import {
@@ -58,6 +60,10 @@ export interface TelephonyClient extends TelephonyState {
   ) => Promise<void>;
   cancelTransfer: () => Promise<void>;
   completeTransfer: () => Promise<void>;
+  /** Sends the other party to a teammate's voicemail, ringing nobody. */
+  sendToVoicemail: (target: TransferTarget) => Promise<void>;
+  /** Sends the other party to the voicemail of the teammate an ask has on the line. */
+  sendAskToVoicemail: () => Promise<void>;
   applyTransferOutcome: (outcome: CallTransferOutcome) => void;
   addParty: (target: AddTarget) => Promise<void>;
   removeParty: () => Promise<void>;
@@ -125,6 +131,14 @@ export function useTelephonyClient({
           requestTransferCancel(await getRealtimeTokenRef.current(), legSid),
         requestTransferComplete: async (legSid) =>
           requestTransferComplete(await getRealtimeTokenRef.current(), legSid),
+        requestTransferToVoicemail: async (legSid, targetUserId) =>
+          requestTransferToVoicemail(
+            await getRealtimeTokenRef.current(),
+            legSid,
+            targetUserId,
+          ),
+        requestAskToVoicemail: async (legSid) =>
+          requestAskToVoicemail(await getRealtimeTokenRef.current(), legSid),
         requestCallParties: async (legSid) =>
           fetchCallParties(await getRealtimeTokenRef.current(), legSid),
         requestAddParty: async (legSid, party) =>
@@ -189,6 +203,15 @@ export function useTelephonyClient({
     () => sessionRef.current?.completeTransfer() ?? Promise.resolve(),
     [],
   );
+  const sendToVoicemail = useCallback(
+    (target: TransferTarget) =>
+      sessionRef.current?.sendToVoicemail(target) ?? Promise.resolve(),
+    [],
+  );
+  const sendAskToVoicemail = useCallback(
+    () => sessionRef.current?.sendAskToVoicemail() ?? Promise.resolve(),
+    [],
+  );
   const applyTransferOutcome = useCallback((outcome: CallTransferOutcome) => {
     sessionRef.current?.applyTransferOutcome(outcome);
   }, []);
@@ -228,6 +251,8 @@ export function useTelephonyClient({
     transferTo,
     cancelTransfer,
     completeTransfer,
+    sendToVoicemail,
+    sendAskToVoicemail,
     applyTransferOutcome,
     addParty,
     removeParty,

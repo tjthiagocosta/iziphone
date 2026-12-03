@@ -186,6 +186,10 @@ export interface CallContextValue {
   cancelTransfer: () => void;
   /** Hands the call to the teammate an ask has on the line. */
   completeTransfer: () => void;
+  /** Sends the other party to a teammate's voicemail; nobody is rung. */
+  sendToVoicemail: (target: TransferTarget) => void;
+  /** Sends the other party to the voicemail of the teammate an ask has on the line. */
+  sendAskToVoicemail: () => void;
   /** Adds a teammate or a number to the call; see `TelephonySession.addParty`. */
   addParty: (target: AddTarget) => void;
   /** Takes the added party off the call, or calls their ring off. */
@@ -379,6 +383,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     transferTo,
     cancelTransfer,
     completeTransfer,
+    sendToVoicemail,
+    sendAskToVoicemail,
     addParty,
     removeParty,
   } = telephony;
@@ -448,6 +454,8 @@ export function CallProvider({ children }: { children: ReactNode }) {
     transferTo: (target, how) => void transferTo(target, how),
     cancelTransfer: () => void cancelTransfer(),
     completeTransfer: () => void completeTransfer(),
+    sendToVoicemail: (target) => void sendToVoicemail(target),
+    sendAskToVoicemail: () => void sendAskToVoicemail(),
     addParty: (target) => void addParty(target),
     removeParty: () => void removeParty(),
     answerIncoming,
