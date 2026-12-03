@@ -286,6 +286,41 @@ describe('the agents a call names', () => {
     ).toMatchObject([{ name: 'Alex Rivera' }, { name: 'Jordan Hale' }]);
   });
 
+  describe('a teammate whose voicemail the call was sent to', () => {
+    const jordansVoicemail = {
+      ...jordan,
+      joinedAs: 'VOICEMAIL' as const,
+    };
+
+    test('is published as an agent who joined by voicemail, after the agent who sent it', () => {
+      const record = toCallRecordDto(
+        {
+          ...persisted,
+          participants: [alex, jordansVoicemail],
+          recordings: [voicemail],
+        },
+        null,
+        line,
+        'AGENT',
+      );
+
+      expect(record.participants).toEqual([
+        expect.objectContaining({ userId: 'user-1', joinedAs: 'ANSWERED' }),
+        {
+          kind: 'agent',
+          userId: 'user-2',
+          name: 'Jordan Hale',
+          joinedAs: 'VOICEMAIL',
+          joinedAt: '2026-03-20T00:01:40.000Z',
+        },
+      ]);
+      // An agent may hear a voicemail of a call they may see.
+      expect(record.recordings.map((recording) => recording.id)).toEqual([
+        'recording-1',
+      ]);
+    });
+  });
+
   describe('an outside number added to the call', () => {
     const added = {
       joinedAs: 'ADDED' as const,

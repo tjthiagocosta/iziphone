@@ -1,7 +1,14 @@
-import { SyncTelephonyUserSchema } from '@repo/dto';
+import {
+  SyncTelephonyUserSchema,
+  type TransferTargetResponse,
+} from '@repo/dto';
 import type { FastifyPluginAsync } from 'fastify';
+import { isTransferTarget } from './teammates.js';
 
-/** Called by the call controller once it knows a user's provider identity. */
+/**
+ * What the call controller tells the API about a user once it knows their
+ * provider identity, and asks of one it would hand a call to.
+ */
 export const internalUserRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post<{ Params: { userId: string } }>(
     '/internal/users/:userId/telephony',
@@ -23,6 +30,19 @@ export const internalUserRoutes: FastifyPluginAsync = async (fastify) => {
       });
 
       return reply.send({ userId, telephonyUserId: body.telephonyUserId });
+    },
+  );
+
+  // Whether a call can be handed to the user, for a transfer that rings
+  // nobody: one to their voicemail.
+  fastify.get<{ Params: { userId: string } }>(
+    '/internal/users/:userId/transfer-target',
+    async (request, reply) => {
+      const { userId } = request.params;
+      if (!(await isTransferTarget(fastify.db, userId))) {
+        return reply.status(404).send({ error: 'User not found' });
+      }
+      return reply.send({ userId } satisfies TransferTargetResponse);
     },
   );
 };

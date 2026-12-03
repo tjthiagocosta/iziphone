@@ -30,6 +30,11 @@ describe('channels', () => {
     expect(EVENT_CHANNELS).toContain('call:party-added');
   });
 
+  test("sending a call to a teammate's voicemail is reported to the API as an event", () => {
+    expect(EVENT_CHANNELS).toContain('call:sent-to-voicemail');
+    expect(COMMAND_CHANNELS).not.toContain('call:sent-to-voicemail');
+  });
+
   test('channel names are unique', () => {
     const names = Object.values(CHANNELS);
     expect(new Set(names).size).toBe(names.length);

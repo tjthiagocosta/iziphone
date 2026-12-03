@@ -8,7 +8,7 @@ import {
   TELEPHONY,
 } from '@repo/events';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { RingOrderStore } from '../routing/index.js';
+import { RingOrderStore, type TeammateLookup } from '../routing/index.js';
 import { e164 } from '../test/e164.js';
 import { createFakeLogger } from '../test/fake-logger.js';
 import { createFakeRingOrderRedis } from '../test/fake-ring-order-redis.js';
@@ -155,6 +155,7 @@ function buildFlow(
     callMissed: vi.fn<(event: unknown) => void>(),
     callTransferred: vi.fn<(event: unknown) => void>(),
     callPartyAdded: vi.fn<(event: unknown) => void>(),
+    callSentToVoicemail: vi.fn<(event: unknown) => void>(),
     callHeld: vi.fn<(event: unknown) => void>(),
     callResumed: vi.fn<(event: unknown) => void>(),
     callParticipantStatus: vi.fn(async (_event: unknown) => undefined),
@@ -172,6 +173,7 @@ function buildFlow(
     'call:missed': events.callMissed,
     'call:transferred': events.callTransferred,
     'call:party-added': events.callPartyAdded,
+    'call:sent-to-voicemail': events.callSentToVoicemail,
     'call:held': events.callHeld,
     'call:resumed': events.callResumed,
     'call:participant-status': events.callParticipantStatus,
@@ -211,6 +213,10 @@ function buildFlow(
   const routing = {
     lookupByPhone: vi.fn(async () =>
       options.routing === undefined ? department : options.routing,
+    ),
+    // Every user a test names is one the transfer picker would list.
+    lookupTeammate: vi.fn(
+      async (_userId: string): Promise<TeammateLookup> => 'teammate',
     ),
   };
   const log = createFakeLogger();
@@ -4247,6 +4253,539 @@ describe('CallFlow', () => {
         await expect(flow.readCallParties(teammate)).resolves.toMatchObject({
           ok: true,
           roster: { parties: [callerParty, host('user-2')] },
+        });
+      });
+    });
+  });
+
+  describe("sending the other party to a teammate's voicemail", () => {
+    const teammate = { userId: 'user-2', legUuid: 'CAleg2' };
+    const outboundAgent = { userId: 'user-1', legUuid: 'CAagent1' };
+    const greeting = 'Please leave a message after the tone.';
+
+    /** The ask, answered: user-1 and user-2 talk on CAleg2 while the caller waits. */
+    async function talkingCall() {
+      const context = await answeredCall();
+      context.online.add('user-2');
+      await context.flow.transferCall(agent, 'user-2', true);
+      await answers(context, 'user-2');
+      return context;
+    }
+
+    describe('directly', () => {
+      test('redirects the caller to voicemail with the teammate’s words, and rings nobody', async () => {
+        const { flow, twilio, realtime } = await answeredCall();
+        realtime.offerCall.mockClear();
+
+        await expect(
+          flow.transferToVoicemail(agent, 'user-2'),
+        ).resolves.toEqual({
+          ok: true,
+          conversationUuid: 'CAcall1',
+          targetUserId: 'user-2',
+        });
+
+        const redirects = twilio.redirects();
+        expect(redirects).toHaveLength(1);
+        expect(redirects[0]?.legUuid).toBe('CAcall1');
+        const twiml = String(redirects[0]?.params.twiml);
+        expect(twiml).toContain(`<Say voice="alice">${greeting}</Say>`);
+        expect(twiml).not.toContain('<Play>');
+        expect(twiml).toContain('teammate-voicemail');
+        expect(realtime.offerCall).not.toHaveBeenCalled();
+        expect(twilio.created).toEqual([]);
+      });
+
+      test('reports it in the write that takes the step, and the call is in voicemail with no agent', async () => {
+        const { flow, events, callStateWrites, telephony } =
+          await answeredCall();
+
+        await flow.transferToVoicemail(agent, 'user-2');
+
+        expect(
+          writesCarrying(callStateWrites(), 'call:sent-to-voicemail'),
+        ).toEqual([
+          { action: 'write', channels: ['call:sent-to-voicemail'], answer: 1 },
+        ]);
+        expect(events.callSentToVoicemail).toHaveBeenCalledExactlyOnceWith({
+          conversationUuid: 'CAcall1',
+          fromUserId: 'user-1',
+          toUserId: 'user-2',
+          legUuid: 'CAcall1',
+        });
+        expect(events.callTransferred).not.toHaveBeenCalled();
+        expect(events.callMissed).not.toHaveBeenCalled();
+        const state = await telephony.getCallState('CAcall1');
+        expect(state).toMatchObject({
+          voicemail: true,
+          answered: true,
+          callerLegUuid: 'CAcall1',
+          agentLegs: {},
+          pendingAgentLegUuids: [],
+        });
+        expect(state?.agentLegUuid).toBeUndefined();
+      });
+
+      test('tells the agent the transfer completed, then releases their leg and claim', async () => {
+        const { flow, realtime, twilio, claimsOf } = await answeredCall();
+        const seen: string[] = [];
+        realtime.notifyTransferOutcome.mockImplementation(async () => {
+          seen.push(
+            `told after ${twilio.redirects().length} redirect, ${twilio.hangups().length} hangups`,
+          );
+        });
+
+        await flow.transferToVoicemail(agent, 'user-2');
+
+        expect(seen).toEqual(['told after 1 redirect, 0 hangups']);
+        expect(realtime.notifyTransferOutcome).toHaveBeenCalledExactlyOnceWith(
+          ['user-1'],
+          {
+            conversationUuid: 'CAcall1',
+            targetUserId: 'user-2',
+            status: 'completed',
+          },
+        );
+        expect(twilio.hangups()).toEqual(['CAleg1']);
+        expect(claimsOf('user-1')).toEqual([]);
+        expect(claimsOf('user-2')).toEqual([]);
+      });
+
+      test.each([
+        ['on do not disturb', 'dnd'],
+        ['offline', 'offline'],
+        ['on another call', 'busy'],
+      ] as const)(
+        'leaves a message for a teammate who is %s',
+        async (_state, availability) => {
+          const context = await answeredCall();
+          if (availability === 'dnd') {
+            context.online.add('user-2');
+            context.doNotDisturb.add('user-2');
+          } else if (availability === 'busy') {
+            context.online.add('user-2');
+            context.occupyElsewhere('user-2');
+          }
+
+          await expect(
+            context.flow.transferToVoicemail(agent, 'user-2'),
+          ).resolves.toMatchObject({ ok: true, targetUserId: 'user-2' });
+
+          expect(context.twilio.redirects()).toHaveLength(1);
+        },
+      );
+
+      test('a hold ends with the redirect, and the timeline hears it in the same write', async () => {
+        const { flow, events, callStateWrites } = await answeredCall();
+        await flow.holdCall(agent, true);
+
+        await flow.transferToVoicemail(agent, 'user-2');
+
+        expect(
+          writesCarrying(callStateWrites(), 'call:sent-to-voicemail'),
+        ).toEqual([
+          {
+            action: 'write',
+            channels: ['call:sent-to-voicemail', 'call:resumed'],
+            answer: 1,
+          },
+        ]);
+        expect(events.callResumed).toHaveBeenCalledExactlyOnceWith({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAcall1',
+        });
+      });
+
+      test('is refused as a blind transfer is, and changes nothing', async () => {
+        const { flow, twilio, telephony, events } = await answeredCall();
+        const before = await telephony.getCallState('CAcall1');
+
+        for (const [request, target, refusal] of [
+          [agent, 'user-1', 'transfer-to-self'],
+          [{ userId: 'user-3', legUuid: 'CAleg1' }, 'user-2', 'not-on-call'],
+          [{ userId: 'user-1', legUuid: 'CAleg9' }, 'user-2', 'leg-not-found'],
+        ] as const) {
+          await expect(
+            flow.transferToVoicemail(request, target),
+          ).resolves.toEqual({ ok: false, refusal });
+        }
+
+        expect(twilio.redirects()).toEqual([]);
+        expect(twilio.hangups()).toEqual([]);
+        expect(events.callSentToVoicemail).not.toHaveBeenCalled();
+        await expect(telephony.getCallState('CAcall1')).resolves.toEqual(
+          before,
+        );
+      });
+
+      test('a teammate the API does not know is refused before anything is written, redirected or told', async () => {
+        const { flow, routing, twilio, telephony, events, realtime } =
+          await answeredCall();
+        routing.lookupTeammate.mockResolvedValue('unknown');
+        const before = await telephony.getCallState('CAcall1');
+
+        await expect(
+          flow.transferToVoicemail(agent, 'user-gone'),
+        ).resolves.toEqual({ ok: false, refusal: 'target-unknown' });
+
+        expect(routing.lookupTeammate).toHaveBeenCalledExactlyOnceWith(
+          'user-gone',
+        );
+        expect(twilio.redirects()).toEqual([]);
+        expect(twilio.hangups()).toEqual([]);
+        expect(events.callSentToVoicemail).not.toHaveBeenCalled();
+        expect(realtime.notifyTransferOutcome).not.toHaveBeenCalled();
+        await expect(telephony.getCallState('CAcall1')).resolves.toEqual(
+          before,
+        );
+      });
+
+      test('an API that cannot be asked refuses it as the provider would, and changes nothing', async () => {
+        const { flow, routing, twilio, telephony, events } =
+          await answeredCall();
+        routing.lookupTeammate.mockResolvedValue('unreachable');
+        const before = await telephony.getCallState('CAcall1');
+
+        await expect(
+          flow.transferToVoicemail(agent, 'user-2'),
+        ).resolves.toEqual({ ok: false, refusal: 'provider-error' });
+
+        expect(twilio.redirects()).toEqual([]);
+        expect(events.callSentToVoicemail).not.toHaveBeenCalled();
+        await expect(telephony.getCallState('CAcall1')).resolves.toEqual(
+          before,
+        );
+      });
+
+      test('a transfer the call itself refuses does not ask the API', async () => {
+        const { flow, routing } = await answeredCall();
+
+        await expect(
+          flow.transferToVoicemail(agent, 'user-1'),
+        ).resolves.toEqual({ ok: false, refusal: 'transfer-to-self' });
+        expect(routing.lookupTeammate).not.toHaveBeenCalled();
+      });
+
+      test('the agent who sent it hanging up afterwards changes nothing', async () => {
+        const { flow, events, telephony } = await answeredCall();
+        await flow.transferToVoicemail(agent, 'user-2');
+
+        // The softphone's End names the leg the handover already released.
+        await expect(flow.hangUp('CAcall1', 'user-1', 'CAleg1')).resolves.toBe(
+          'release-leg',
+        );
+        await expect(flow.hangUp('CAcall1', 'user-1')).resolves.toBe(
+          'not-on-call',
+        );
+
+        expect(events.callEnded).not.toHaveBeenCalled();
+        const state = await telephony.getCallState('CAcall1');
+        expect(state).toMatchObject({ voicemail: true });
+        expect(state?.ending).toBeFalsy();
+        expect(state?.activeAgentUserId).toBeUndefined();
+      });
+
+      test('is refused while a transfer is under way', async () => {
+        const { flow, twilio } = await transferringCall();
+
+        await expect(
+          flow.transferToVoicemail(agent, 'user-3'),
+        ).resolves.toEqual({ ok: false, refusal: 'transfer-pending' });
+        expect(twilio.redirects()).toEqual([]);
+      });
+
+      test('the caller leaving the conference for voicemail does not end the call; the message does', async () => {
+        const talk = holdTheClock();
+        const { flow, events, telephony } = await answeredCall();
+        talk(60);
+        await flow.transferToVoicemail(agent, 'user-2');
+
+        await flow.handleConferenceEvent({
+          conversationUuid: 'CAcall1',
+          event: 'participant-leave',
+          legUuid: 'CAcall1',
+          participantLabel: 'caller|%2B15555550101|nonce',
+        });
+        // The agent's released leg ends a moment later; the call is not its to end.
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAleg1',
+          status: 'completed',
+        });
+        expect(events.callEnded).not.toHaveBeenCalled();
+
+        talk(30);
+        await flow.handleRecordingReady({
+          conversationUuid: 'CAcall1',
+          recordingUrl: 'https://api.twilio.example.com/recordings/RE1',
+          duration: 25,
+          context: 'teammate-voicemail',
+        });
+
+        expect(events.callRecordingReady).toHaveBeenCalledWith(
+          expect.objectContaining({ context: 'voicemail' }),
+        );
+        // Answered, so not missed, and its length includes the voicemail.
+        expect(events.callEnded).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            conversationUuid: 'CAcall1',
+            status: 'completed',
+            duration: 90,
+          }),
+        );
+        expect(events.callMissed).not.toHaveBeenCalled();
+        await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+      });
+
+      test('a redirect Twilio refuses ends the call, and the agent is refused, not told it completed', async () => {
+        const { flow, events, realtime, twilio, telephony } =
+          await answeredCall();
+        twilio.failWith('CAcall1', new Error('Twilio is unavailable'));
+
+        await expect(
+          flow.transferToVoicemail(agent, 'user-2'),
+        ).resolves.toEqual({ ok: false, refusal: 'provider-error' });
+
+        expect(events.callSentToVoicemail).toHaveBeenCalledOnce();
+        expect(realtime.notifyTransferOutcome).not.toHaveBeenCalled();
+        expect(twilio.hangups()).toEqual(['CAleg1']);
+        await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+          ending: true,
+        });
+
+        // The caller's leg, which could not be redirected, is gone too.
+        await flow.handleCallStatus({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAcall1',
+          status: 'completed',
+        });
+        expect(events.callEnded).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ status: 'completed' }),
+        );
+        expect(events.callMissed).not.toHaveBeenCalled();
+        await expect(telephony.getCallState('CAcall1')).resolves.toBeNull();
+      });
+    });
+
+    describe('of an outbound call', () => {
+      test('sends the number dialed, and releases the agent', async () => {
+        const { flow, events, twilio, realtime, telephony } =
+          await answeredOutboundCall();
+
+        await expect(
+          flow.transferToVoicemail(outboundAgent, 'user-2'),
+        ).resolves.toEqual({
+          ok: true,
+          conversationUuid: 'CAagent1',
+          targetUserId: 'user-2',
+        });
+
+        expect(twilio.redirects().map((r) => r.legUuid)).toEqual(['CAleg1']);
+        expect(String(twilio.redirects()[0]?.params.twiml)).toContain(greeting);
+        expect(events.callSentToVoicemail).toHaveBeenCalledExactlyOnceWith({
+          conversationUuid: 'CAagent1',
+          fromUserId: 'user-1',
+          toUserId: 'user-2',
+          legUuid: 'CAleg1',
+        });
+        expect(realtime.notifyTransferOutcome).toHaveBeenCalledWith(
+          ['user-1'],
+          {
+            conversationUuid: 'CAagent1',
+            targetUserId: 'user-2',
+            status: 'completed',
+          },
+        );
+        expect(twilio.hangups()).toEqual(['CAagent1']);
+        await expect(telephony.getCallState('CAagent1')).resolves.toMatchObject(
+          {
+            voicemail: true,
+            externalLegUuid: 'CAleg1',
+            agentLegs: {},
+          },
+        );
+      });
+
+      test('the number leaving the conference for voicemail does not end the call; its hangup does', async () => {
+        const { flow, events, telephony } = await answeredOutboundCall();
+        await flow.transferToVoicemail(outboundAgent, 'user-2');
+
+        await flow.handleConferenceEvent({
+          conversationUuid: 'CAagent1',
+          event: 'participant-leave',
+          legUuid: 'CAleg1',
+          participantLabel: 'external|%2B15555550199|nonce',
+        });
+        await flow.handleCallStatus({
+          conversationUuid: 'CAagent1',
+          legUuid: 'CAagent1',
+          status: 'completed',
+        });
+        expect(events.callEnded).not.toHaveBeenCalled();
+        await expect(telephony.getCallState('CAagent1')).resolves.toMatchObject(
+          {
+            voicemail: true,
+          },
+        );
+
+        await flow.handleCallStatus({
+          conversationUuid: 'CAagent1',
+          legUuid: 'CAleg1',
+          status: 'completed',
+        });
+        expect(events.callEnded).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            conversationUuid: 'CAagent1',
+            status: 'completed',
+          }),
+        );
+        await expect(telephony.getCallState('CAagent1')).resolves.toBeNull();
+      });
+    });
+
+    describe('from an ask', () => {
+      test('sends the caller to the asked teammate’s voicemail, and both agents leave', async () => {
+        const { flow, events, realtime, twilio, telephony, claimsOf } =
+          await talkingCall();
+
+        await expect(flow.sendAskToVoicemail(agent)).resolves.toEqual({
+          ok: true,
+          conversationUuid: 'CAcall1',
+          targetUserId: 'user-2',
+        });
+
+        expect(twilio.redirects().map((r) => r.legUuid)).toEqual(['CAcall1']);
+        expect(String(twilio.redirects()[0]?.params.twiml)).toContain(greeting);
+        expect(events.callSentToVoicemail).toHaveBeenCalledExactlyOnceWith({
+          conversationUuid: 'CAcall1',
+          fromUserId: 'user-1',
+          toUserId: 'user-2',
+          legUuid: 'CAcall1',
+        });
+        expect(events.callTransferred).not.toHaveBeenCalled();
+        expect(realtime.notifyTransferOutcome).toHaveBeenCalledWith(
+          ['user-1'],
+          {
+            conversationUuid: 'CAcall1',
+            targetUserId: 'user-2',
+            status: 'completed',
+          },
+        );
+        expect(realtime.notifyTransferOutcome).toHaveBeenCalledWith(
+          ['user-2'],
+          {
+            conversationUuid: 'CAcall1',
+            targetUserId: 'user-2',
+            status: 'failed',
+            reason: 'left',
+          },
+        );
+        expect(twilio.hangups().sort()).toEqual(['CAleg1', 'CAleg2']);
+        expect(claimsOf('user-1')).toEqual([]);
+        expect(claimsOf('user-2')).toEqual([]);
+        const state = await telephony.getCallState('CAcall1');
+        expect(state).toMatchObject({ voicemail: true, held: false });
+        expect(state?.pendingTransferToUserId).toBeUndefined();
+        expect(state?.transferAsksFirst).toBeUndefined();
+      });
+
+      test('the write reports the voicemail and the end of the caller’s hold', async () => {
+        const { flow, events, callStateWrites } = await talkingCall();
+
+        await flow.sendAskToVoicemail(agent);
+
+        expect(
+          writesCarrying(callStateWrites(), 'call:sent-to-voicemail'),
+        ).toEqual([
+          {
+            action: 'write',
+            channels: ['call:sent-to-voicemail', 'call:resumed'],
+            answer: 1,
+          },
+        ]);
+        expect(events.callResumed).toHaveBeenCalledWith({
+          conversationUuid: 'CAcall1',
+          legUuid: 'CAcall1',
+        });
+      });
+
+      test('the released legs ending do not end the call', async () => {
+        const { flow, events } = await talkingCall();
+        await flow.sendAskToVoicemail(agent);
+
+        for (const legUuid of ['CAleg1', 'CAleg2']) {
+          await flow.handleCallStatus({
+            conversationUuid: 'CAcall1',
+            legUuid,
+            status: 'completed',
+          });
+        }
+
+        expect(events.callEnded).not.toHaveBeenCalled();
+      });
+
+      test('is refused while the teammate rings, and changes nothing', async () => {
+        const context = await answeredCall();
+        context.online.add('user-2');
+        await context.flow.transferCall(agent, 'user-2', true);
+        const before = await context.telephony.getCallState('CAcall1');
+
+        await expect(context.flow.sendAskToVoicemail(agent)).resolves.toEqual({
+          ok: false,
+          refusal: 'transfer-ringing',
+        });
+
+        expect(context.twilio.redirects()).toEqual([]);
+        await expect(
+          context.telephony.getCallState('CAcall1'),
+        ).resolves.toEqual(before);
+      });
+
+      test('is refused for a blind transfer, and with nothing pending', async () => {
+        const ringing = await transferringCall();
+        await expect(ringing.flow.sendAskToVoicemail(agent)).resolves.toEqual({
+          ok: false,
+          refusal: 'transfer-ringing',
+        });
+
+        const plain = await answeredCall();
+        await expect(plain.flow.sendAskToVoicemail(agent)).resolves.toEqual({
+          ok: false,
+          refusal: 'no-transfer-pending',
+        });
+      });
+
+      test('is refused to anybody but the agent who asked', async () => {
+        const { flow, events, twilio } = await talkingCall();
+
+        await expect(flow.sendAskToVoicemail(teammate)).resolves.toEqual({
+          ok: false,
+          refusal: 'not-on-call',
+        });
+        await expect(
+          flow.sendAskToVoicemail({ userId: 'user-3', legUuid: 'CAleg1' }),
+        ).resolves.toEqual({ ok: false, refusal: 'not-on-call' });
+
+        expect(events.callSentToVoicemail).not.toHaveBeenCalled();
+        expect(twilio.redirects()).toEqual([]);
+      });
+
+      test('a redirect Twilio refuses ends the call: both agents are released and the teammate told the ask is over', async () => {
+        const { flow, realtime, twilio, telephony } = await talkingCall();
+        twilio.failWith('CAcall1', new Error('Twilio is unavailable'));
+
+        await expect(flow.sendAskToVoicemail(agent)).resolves.toEqual({
+          ok: false,
+          refusal: 'provider-error',
+        });
+
+        expect(realtime.notifyTransferOutcome).toHaveBeenCalledExactlyOnceWith(
+          ['user-2'],
+          expect.objectContaining({ status: 'failed', reason: 'left' }),
+        );
+        expect(twilio.hangups().sort()).toEqual(['CAleg1', 'CAleg2']);
+        await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
+          ending: true,
         });
       });
     });

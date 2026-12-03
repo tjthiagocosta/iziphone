@@ -217,6 +217,27 @@ function createHarness() {
           return { count };
         },
       ),
+      findFirst: vi.fn(
+        async (args: {
+          where: { callId: string; userId: string; joinedAs: string };
+        }) => {
+          const row = participants.find(
+            (other) =>
+              other.callId === args.where.callId &&
+              other.userId === args.where.userId &&
+              other.joinedAs === args.where.joinedAs,
+          );
+          return row
+            ? { id: `participant-${participants.indexOf(row)}` }
+            : null;
+        },
+      ),
+    },
+    // Every user exists but the one a test names as gone.
+    user: {
+      findUnique: vi.fn(async (args: { where: { id: string } }) =>
+        args.where.id === 'user-gone' ? null : { id: args.where.id },
+      ),
     },
     callRecording: {
       // The row as Twilio announced it: no copy yet, still at Twilio.
@@ -990,6 +1011,118 @@ describe('CallEventSubscriberService', () => {
       }
       return row();
     }
+
+    describe("sent to a teammate's voicemail", () => {
+      const toVoicemail = '2026-03-20T10:03:18.000Z';
+      const sentToJordan = (toUserId = 'user-jordan') =>
+        ({
+          conversationUuid: 'conv-1',
+          fromUserId: 'user-alex',
+          toUserId,
+          legUuid: 'caller-leg',
+          timestamp: toVoicemail,
+        }) satisfies ChannelInput<'call:sent-to-voicemail'>;
+
+      test('names Jordan on the call with no leg, keeps Alex as its agent, and the call is not missed', async () => {
+        const call = await stored([
+          [CHANNELS.CALL_INCOMING, incoming],
+          [CHANNELS.CALL_STARTED, alexAnswers],
+          [CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan()],
+          [CHANNELS.CALL_ENDED, ended],
+        ]);
+
+        expect(call).toMatchObject({
+          userId: 'user-alex',
+          agentLegUuid: 'alex-leg',
+          status: 'completed',
+        });
+        expect(harness.participants()).toEqual([
+          `ANSWERED user-alex alex-leg ${answered}`,
+          `VOICEMAIL user-jordan - ${toVoicemail}`,
+        ]);
+      });
+
+      test('an event delivered twice names Jordan once', async () => {
+        await stored([
+          [CHANNELS.CALL_INCOMING, incoming],
+          [CHANNELS.CALL_STARTED, alexAnswers],
+          [CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan()],
+          [CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan()],
+        ]);
+
+        expect(harness.participants()).toEqual([
+          `ANSWERED user-alex alex-leg ${answered}`,
+          `VOICEMAIL user-jordan - ${toVoicemail}`,
+        ]);
+      });
+
+      test('looks for an earlier row by the teammate and the way they joined, since it has no leg', async () => {
+        await stored([
+          [CHANNELS.CALL_INCOMING, incoming],
+          [CHANNELS.CALL_STARTED, alexAnswers],
+          [CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan()],
+        ]);
+
+        expect(harness.db.callParticipant.findFirst).toHaveBeenCalledWith({
+          where: {
+            callId: 'call-1',
+            userId: 'user-jordan',
+            joinedAs: 'VOICEMAIL',
+          },
+          select: { id: true },
+        });
+      });
+
+      test('puts it on the timeline as Alex sending the call there', async () => {
+        await stored([
+          [CHANNELS.CALL_INCOMING, incoming],
+          [CHANNELS.CALL_STARTED, alexAnswers],
+          [CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan()],
+        ]);
+
+        expect(harness.db.callEvent.create).toHaveBeenLastCalledWith({
+          data: {
+            callId: 'call-1',
+            timestamp: new Date(toVoicemail),
+            eventType: 'VOICEMAIL_STARTED',
+            actorType: 'AGENT',
+            actorId: 'user-alex',
+            description: "Call sent to another agent's voicemail",
+            metadata: {
+              fromUserId: 'user-alex',
+              toUserId: 'user-jordan',
+              legUuid: 'caller-leg',
+            },
+          },
+        });
+      });
+
+      test('a teammate who does not exist is named nowhere, and the stream goes on', async () => {
+        await stored([
+          [CHANNELS.CALL_INCOMING, incoming],
+          [CHANNELS.CALL_STARTED, alexAnswers],
+          [CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan('user-gone')],
+          [CHANNELS.CALL_ENDED, ended],
+        ]);
+
+        expect(harness.participants()).toEqual([
+          `ANSWERED user-alex alex-leg ${answered}`,
+        ]);
+        expect(harness.logger.warn).toHaveBeenCalledWith(
+          { conversationUuid: 'conv-1' },
+          'A call was sent to the voicemail of a user who does not exist; nobody is named on it',
+        );
+      });
+
+      test('for a call it has no record of, it writes nothing', async () => {
+        harness.db.call.findUnique.mockResolvedValue(null);
+
+        await harness.emit(CHANNELS.CALL_SENT_TO_VOICEMAIL, sentToJordan());
+
+        expect(harness.participants()).toEqual([]);
+        expect(harness.db.callEvent.create).not.toHaveBeenCalled();
+      });
+    });
 
     test('a call transferred from Alex to Jordan keeps Alex as its agent and names both, in order', async () => {
       const call = await stored([

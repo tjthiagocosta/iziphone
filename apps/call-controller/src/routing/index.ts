@@ -30,4 +30,5 @@ export {
   maskPhoneNumber,
   type RoutingLookupDependencies,
   RoutingLookupService,
+  type TeammateLookup,
 } from './routing-lookup.js';

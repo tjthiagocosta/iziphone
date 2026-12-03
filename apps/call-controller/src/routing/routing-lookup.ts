@@ -1,3 +1,4 @@
+import { TransferTargetResponseSchema } from '@repo/dto';
 import {
   type CachedRouting,
   CachedRoutingSchema,
@@ -15,11 +16,22 @@ import type { Redis } from 'ioredis';
  * The fallback must never take longer than Twilio's webhook timeout, hence
  * the short fetch timeout and a circuit breaker that fails fast while the
  * API is down instead of stalling every call.
+ *
+ * The same service asks the API whether a user is one a call can be handed
+ * to (the transfer picker's rule), because the controller holds no directory
+ * and must not hand a caller to a voicemail box nobody owns.
  */
 
 const FETCH_TIMEOUT_MS = 3000;
 const CIRCUIT_OPEN_AFTER_FAILURES = 5;
 const CIRCUIT_RESET_MS = 30_000;
+
+/**
+ * Whether a call can be handed to a user: `teammate` when the API lists
+ * them, `unknown` when it answers that there is no such user, `unreachable`
+ * when it could not be asked (down, slow, an answer that does not parse).
+ */
+export type TeammateLookup = 'teammate' | 'unknown' | 'unreachable';
 
 export interface RoutingLookupDependencies {
   redis: Pick<Redis, 'get'>;
@@ -49,6 +61,50 @@ export class RoutingLookupService {
     }
 
     return this.fetchFromApi(phoneNumber);
+  }
+
+  /** Whether the user is one a call can be handed to; see `TeammateLookup`. */
+  async lookupTeammate(userId: string): Promise<TeammateLookup> {
+    if (this.isCircuitOpen()) {
+      this.deps.log.warn(
+        { userId },
+        'Teammate lookup skipped while the API circuit breaker is open',
+      );
+      return 'unreachable';
+    }
+
+    const url = `${this.deps.internalApi.url}/internal/users/${encodeURIComponent(userId)}/transfer-target`;
+    try {
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${this.deps.internalApi.token}` },
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+
+      if (response.status === 404) {
+        this.recordSuccess();
+        return 'unknown';
+      }
+
+      if (!response.ok) {
+        throw new Error(`API answered ${response.status}`);
+      }
+
+      const parsed = TransferTargetResponseSchema.safeParse(
+        await response.json(),
+      );
+      if (!parsed.success || parsed.data.userId !== userId) {
+        throw new Error('API answer does not name the user asked about');
+      }
+      this.recordSuccess();
+      return 'teammate';
+    } catch (error) {
+      this.recordFailure();
+      this.deps.log.error(
+        { err: error, userId, failures: this.failures },
+        'Teammate lookup through the API failed',
+      );
+      return 'unreachable';
+    }
   }
 
   private async readCache(phoneNumber: string): Promise<CachedRouting | null> {

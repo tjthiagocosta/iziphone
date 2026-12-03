@@ -44,8 +44,9 @@ import type { TelephonyService } from './telephony.service.js';
  * user and the grant to answer one on (setting aside the call the agent is
  * on, when there is one), and the controls an agent
  * has over a call they are on: hang up, hold, resume a call set aside,
- * transfer (blind, or asking
- * the teammate first and then handing the call over or taking it back), add
+ * transfer (blind, to a teammate's voicemail, or asking the teammate first
+ * and then handing the call over, sending it to their voicemail or taking
+ * it back), add
  * a third person or take them off again, and read back who is on the call;
  * and who can take
  * a call, with the agent's own do not disturb. Requests carry the realtime
@@ -95,6 +96,8 @@ export interface VoiceRouteOptions {
     | 'transferCall'
     | 'cancelTransfer'
     | 'completeAskedTransfer'
+    | 'transferToVoicemail'
+    | 'sendAskToVoicemail'
     | 'readCallParties'
     | 'addParty'
     | 'removeParty'
@@ -121,6 +124,7 @@ const REFUSAL_STATUS: Record<CallControlRefusal, number> = {
   'target-busy': 409,
   'target-dnd': 409,
   'target-offline': 409,
+  'target-unknown': 409,
   'call-gone': 409,
   'provider-error': 502,
   'party-ringing': 409,
@@ -396,15 +400,18 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         return reply.status(400).send({
           error: 'Bad Request',
           message:
-            'targetUserId is required, and askFirst must be true or false',
+            'targetUserId is required, askFirst and toVoicemail must be true or false, and not both true',
         });
       }
 
-      const result = await flow.transferCall(
-        { userId: user.id, legUuid },
-        body.data.targetUserId,
-        body.data.askFirst ?? false,
-      );
+      const control = { userId: user.id, legUuid };
+      const result = body.data.toVoicemail
+        ? await flow.transferToVoicemail(control, body.data.targetUserId)
+        : await flow.transferCall(
+            control,
+            body.data.targetUserId,
+            body.data.askFirst ?? false,
+          );
       if (!result.ok) {
         return refuse(reply, result.refusal);
       }
@@ -560,6 +567,31 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         conversationUuid: result.conversationUuid,
         targetUserId: result.targetUserId,
       } satisfies VoiceTransferCompleteResponse;
+    },
+  );
+
+  // The other way out of an ask: the teammate the agent is talking to takes
+  // a message instead of the call.
+  fastify.post<{ Params: { legUuid: string } }>(
+    '/api/voice/calls/:legUuid/transfer/voicemail',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { legUuid } = request.params;
+
+      const result = await flow.sendAskToVoicemail({
+        userId: user.id,
+        legUuid,
+      });
+      if (!result.ok) {
+        return refuse(reply, result.refusal);
+      }
+
+      return {
+        success: true,
+        conversationUuid: result.conversationUuid,
+        targetUserId: result.targetUserId,
+      } satisfies VoiceTransferResponse;
     },
   );
 

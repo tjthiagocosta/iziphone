@@ -30,6 +30,8 @@ export const CHANNELS = {
   CALL_TRANSFERRED: 'call:transferred',
   /** A party the agent on the call added to it joined. */
   CALL_PARTY_ADDED: 'call:party-added',
+  /** The agent on the call sent the other party to a teammate's voicemail. */
+  CALL_SENT_TO_VOICEMAIL: 'call:sent-to-voicemail',
   /** The other party was put on hold. */
   CALL_HELD: 'call:held',
   /** The other party was taken off hold. */
@@ -60,6 +62,7 @@ export const EVENT_CHANNELS = [
   CHANNELS.CALL_MISSED,
   CHANNELS.CALL_TRANSFERRED,
   CHANNELS.CALL_PARTY_ADDED,
+  CHANNELS.CALL_SENT_TO_VOICEMAIL,
   CHANNELS.CALL_HELD,
   CHANNELS.CALL_RESUMED,
   CHANNELS.CALL_PARTICIPANT_STATUS,

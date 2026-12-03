@@ -149,16 +149,30 @@ export const VoiceHoldResponseSchema = z.object({
  * Whom to hand the call to. `askFirst` rings the teammate so that the agent
  * can talk to them alone, with the other party on hold, before handing the
  * call over (`/transfer/complete`) or taking it back (`/transfer/cancel`).
- * Without it the transfer is blind: the teammate who answers has the call.
+ * `toVoicemail` rings nobody: the other party is sent to the teammate's
+ * voicemail, whatever the teammate's availability, and the agent leaves the
+ * call. Without either the transfer is blind: the teammate who answers has
+ * the call. Asking first and sending to voicemail are two different ways,
+ * so a request with both is refused.
  */
-export const TransferCallSchema = z.object({
-  targetUserId: EntityIdSchema,
-  askFirst: z.boolean().optional(),
-});
+export const TransferCallSchema = z
+  .object({
+    targetUserId: EntityIdSchema,
+    askFirst: z.boolean().optional(),
+    toVoicemail: z.boolean().optional(),
+  })
+  .refine((request) => !(request.askFirst && request.toVoicemail), {
+    message: 'A transfer to voicemail rings nobody to ask first',
+    path: ['toVoicemail'],
+  });
 
 /**
  * The teammate is ringing; how it ends arrives as `call_transfer_outcome`,
- * and how an ask goes as `call_parties`.
+ * and how an ask goes as `call_parties`. Sent to voicemail, the other party
+ * is on their way there, and the agent is told `completed` as
+ * `call_transfer_outcome` before their leg is released. It is also the
+ * answer of `/transfer/voicemail`, which sends the other party to the
+ * voicemail of the teammate an ask is talking to.
  */
 export const VoiceTransferResponseSchema = z.object({
   success: z.literal(true),
@@ -214,7 +228,7 @@ export const CallControlRefusalSchema = z.enum([
   'no-transfer-pending',
   /**
    * The teammate a transfer rings has not answered, so there is nothing to
-   * complete.
+   * complete, nor to send to their voicemail.
    */
   'transfer-ringing',
   'transfer-to-self',
@@ -224,6 +238,11 @@ export const CallControlRefusalSchema = z.enum([
   /** The teammate turned do not disturb on. */
   'target-dnd',
   'target-offline',
+  /**
+   * No user a call can be handed to has that id: none, or one who was
+   * deactivated. The transfer picker never lists such a user.
+   */
+  'target-unknown',
   'call-gone',
   'provider-error',
   /** A party added to the call is still ringing. */

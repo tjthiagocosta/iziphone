@@ -15,6 +15,7 @@ import {
   type CallParticipantStatusEvent,
   type CallPartyAddedEvent,
   type CallRecordingReadyEvent,
+  type CallSentToVoicemailEvent,
   type CallStartedEvent,
   type CallTranscriptionReadyEvent,
   type CallTransferredEvent,
@@ -43,7 +44,7 @@ const STREAM_READ = { count: 100, blockMs: 5_000 } as const;
  */
 type CallStore = Pick<
   Prisma.TransactionClient,
-  'call' | 'callEvent' | 'callParticipant' | 'callRecording'
+  'call' | 'callEvent' | 'callParticipant' | 'callRecording' | 'user'
 >;
 
 const CALL_EVENT_TYPES = new Set<string>(Object.values(CallEventType));
@@ -121,8 +122,9 @@ function missedEntry(
 /**
  * Persists the call history the call controller appends to the call event
  * stream: one `Call` row per conversation, who was on it (the agent who
- * placed or answered it, each teammate it was transferred to, and a
- * teammate or an outside number added to it), a
+ * placed or answered it, each teammate it was transferred to, a teammate
+ * or an outside number added to it, and a teammate whose voicemail took
+ * the other party), a
  * `CallEvent` timeline, and the recordings Twilio announces, which
  * `recordings` copies into the media store once the entry has committed.
  * Each entry is applied once, in its own transaction, by the consumer in
@@ -219,6 +221,9 @@ export class CallEventSubscriberService {
         return undefined;
       case CHANNELS.CALL_PARTY_ADDED:
         await this.onPartyAdded(store, entry.event);
+        return undefined;
+      case CHANNELS.CALL_SENT_TO_VOICEMAIL:
+        await this.onSentToVoicemail(store, entry.event);
         return undefined;
       case CHANNELS.CALL_HELD:
         await this.onHoldChanged(store, entry.event, true);
@@ -535,6 +540,72 @@ export class CallEventSubscriberService {
         addedBy: event.addedBy,
         legUuid: event.legUuid,
         ...party,
+      },
+    });
+  }
+
+  /**
+   * The agent on the call sent the other party to a teammate's voicemail.
+   * The teammate is named on the call with no leg, since nobody rang them:
+   * the call is in their history and its voicemail is theirs to hear. The
+   * call keeps its agent. A row with no leg is matched by nothing in the
+   * table, so an event delivered twice is found here by the teammate and
+   * the way they joined; entries are applied one at a time, so nothing
+   * writes the row between the look and the write.
+   */
+  private async onSentToVoicemail(
+    store: CallStore,
+    event: CallSentToVoicemailEvent,
+  ): Promise<void> {
+    const existing = await this.findCall(store, event.conversationUuid);
+    if (!existing) return;
+
+    const at = new Date(event.timestamp);
+
+    // The controller asks this API before it sends a call to a teammate's
+    // voicemail, but the user can be deleted between that answer and this
+    // entry. A row naming nobody would fail its key, and the entry would
+    // hold the stream for good; the timeline still says where the call went.
+    const teammate = await store.user.findUnique({
+      where: { id: event.toUserId },
+      select: { id: true },
+    });
+    if (!teammate) {
+      this.logger.warn(
+        { conversationUuid: event.conversationUuid },
+        'A call was sent to the voicemail of a user who does not exist; nobody is named on it',
+      );
+    } else {
+      const recorded = await store.callParticipant.findFirst({
+        where: {
+          callId: existing.id,
+          userId: event.toUserId,
+          joinedAs: 'VOICEMAIL',
+        },
+        select: { id: true },
+      });
+      if (!recorded) {
+        await this.addParticipant(store, {
+          callId: existing.id,
+          userId: event.toUserId,
+          legUuid: undefined,
+          joinedAs: 'VOICEMAIL',
+          at,
+        });
+      }
+    }
+
+    await this.addTimelineEntry(store, {
+      callId: existing.id,
+      at,
+      eventType: 'VOICEMAIL_STARTED',
+      actorType: 'AGENT',
+      actorId: event.fromUserId,
+      description: "Call sent to another agent's voicemail",
+      metadata: {
+        fromUserId: event.fromUserId,
+        toUserId: event.toUserId,
+        legUuid: event.legUuid,
       },
     });
   }

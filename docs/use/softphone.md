@@ -171,7 +171,7 @@ its icon:
 |---|---|
 | Mute | Stops sending your microphone. It then reads **Unmute** |
 | Hold | Puts the other party on hold with hold music; neither of you can hear the other. With somebody you added on the call, it holds them too. It then reads **Resume** |
-| Transfer | Hands the call to a teammate, at once or after asking them first. While you talk to a teammate you asked, **Complete** takes its place and hands them the call |
+| Transfer | Hands the call to a teammate, at once or after asking them first, or sends the other party to a teammate's voicemail. While you talk to a teammate you asked, **Complete** takes its place and hands them the call, and **Send to voicemail** sits beside it |
 | Add | Rings a teammate or a number to join the call while you talk on |
 | Keypad | Opens the keypad above the bar, to send touch tones for phone menus |
 | End | Hangs up |
@@ -199,12 +199,13 @@ take says so rather than leaving you guessing.
 
 Transfer opens a searchable list of teammates. Teammates who are on a call, in
 do not disturb or offline are greyed out with the reason next to their name,
-and cannot be picked; the list checks again every few seconds while it is open.
+and cannot be rung; the list checks again every few seconds while it is open.
 If somebody's status changed just as you picked them, the transfer is refused
 and the bar says why.
 
 Picking a teammate asks how to transfer: **Transfer now** hands the call over
-as soon as they answer, and **Ask first** lets you talk to them before you do.
+as soon as they answer, **Ask first** lets you talk to them before you do, and
+**Send to voicemail** has the other party leave them a message instead.
 Transfer now has the keyboard focus, so Enter takes the usual way; **Back**
 returns to the list.
 
@@ -252,8 +253,38 @@ If your teammate hangs up before you complete, the bar says "{name} left the
 call" and the call is yours again, off hold. If they turn it down while it
 rings, or do not answer, the bar says so as for Transfer now.
 
+- **Send to voicemail**, beside Complete, sends the other party to your
+  teammate's voicemail instead of handing them the call. You and your teammate
+  both leave the call, as described [below](#send-to-voicemail).
+
+Send to voicemail is there only once your teammate has answered; while they
+are still being rung, Cancel first.
+
 Where calls are recorded, what the two of you say while the other party waits
 is on the call's recording.
+
+### Send to voicemail
+
+Nobody is rung. The other party hears "Please leave a message after the tone."
+and leaves your teammate a message; neither the line's greeting nor anything
+the teammate recorded is played. It works for any teammate, also one who is
+on a call, in do not disturb or offline, since nothing reaches them until they
+look at their calls. It works on calls you placed as well as calls you
+answered.
+
+Your side of the call ends as after a transfer: the bar says "Call
+transferred". If the other party could not be sent to voicemail, the call ends
+for them as if they had hung up, and your bar says "Call ended"; the call is
+still in your teammate's history, with no message on it. Sent from an ask,
+your teammate's side ends too, and their bar says "Call ended". If iziphone
+cannot check the teammate at that moment, nothing happens to the call and you
+can try again.
+
+The call stays answered, not missed, and its length counts the message: it
+runs until the call ends, when the message is recorded or the other party
+hangs up, whichever comes first. In your call history it names you and the
+teammate whose voicemail it went to; the call is in their history too, and
+they can play the message.
 
 ### When a teammate asks you first
 

@@ -52,12 +52,14 @@ enum TelephonyProvider {
 }
 
 /// How an agent came to be on a call: they answered it ringing, a teammate
-/// transferred it to them, they placed it, or the agent on it added them.
+/// transferred it to them, they placed it, the agent on it added them, or
+/// the agent on it sent the other party to their voicemail (no leg).
 enum CallJoinedAs {
   ANSWERED
   TRANSFERRED
   PLACED
   ADDED
+  VOICEMAIL
 }
 
 enum MessageDirection {
@@ -455,6 +457,9 @@ model Call {
 /// call added to it (`phoneNumber`). Exactly one of the two is set; the one
 /// writer, the call event subscriber, takes a type that can hold nothing
 /// else. A teammate or a number that was rung and never answered is not one.
+/// The one row for somebody who never joined is `VOICEMAIL`: the teammate an
+/// agent sent the call's other party to the voicemail of, with no leg and
+/// `joinedAt` the moment it was sent; it puts the call in their history.
 /// There is no time they left: events can be stored out of order, and that
 /// is the one value such an order would get wrong.
 model CallParticipant {
@@ -467,7 +472,8 @@ model CallParticipant {
   /// names no user, so it puts the call in nobody's history.
   phoneNumber String?      @map("phone_number")
   /// The participant's leg, so an event delivered twice adds no second row;
-  /// null where the event named none.
+  /// null where the event named none, and for a `VOICEMAIL` row, which the
+  /// subscriber finds by call and user before it adds one.
   legUuid     String?      @map("leg_uuid")
   joinedAs    CallJoinedAs @map("joined_as")
   joinedAt    DateTime     @map("joined_at")

@@ -105,6 +105,26 @@ export const CallPartyAddedEventSchema = z.object({
 });
 export type CallPartyAddedEvent = z.infer<typeof CallPartyAddedEventSchema>;
 
+/**
+ * The agent on the call sent the other party to a teammate's voicemail,
+ * directly or from asking that teammate first. The teammate was not rung
+ * and has no leg on the call: the message the other party leaves is theirs.
+ * The agent who sent it, and an asked teammate, left the call with it.
+ */
+export const CallSentToVoicemailEventSchema = z.object({
+  conversationUuid: z.string(),
+  /** The agent who sent the other party there. */
+  fromUserId: z.string(),
+  /** The teammate whose voicemail takes the message. */
+  toUserId: z.string(),
+  /** The other party's leg, which records the message. */
+  legUuid: z.string(),
+  timestamp: IsoDateTimeSchema,
+});
+export type CallSentToVoicemailEvent = z.infer<
+  typeof CallSentToVoicemailEventSchema
+>;
+
 /** The shape of both `call:held` and `call:resumed`. */
 export const CallHoldEventSchema = z.object({
   conversationUuid: z.string(),
@@ -216,6 +236,7 @@ export const EVENT_SCHEMAS = {
   'call:missed': CallMissedEventSchema,
   'call:transferred': CallTransferredEventSchema,
   'call:party-added': CallPartyAddedEventSchema,
+  'call:sent-to-voicemail': CallSentToVoicemailEventSchema,
   'call:held': CallHoldEventSchema,
   'call:resumed': CallHoldEventSchema,
   'call:participant-status': CallParticipantStatusEventSchema,

@@ -102,6 +102,30 @@ describe('CallRecordSchema', () => {
     ).toEqual(['ANSWERED Alex Rivera', 'TRANSFERRED jordan@example.com']);
   });
 
+  test('names the teammate whose voicemail the call was sent to', () => {
+    const parsed = CallRecordSchema.parse({
+      ...record,
+      participants: [
+        record.participants[0],
+        {
+          kind: 'agent',
+          userId: 'user-2',
+          name: 'Jordan Lee',
+          joinedAs: 'VOICEMAIL',
+          joinedAt: '2026-03-20T00:01:40.000Z',
+        },
+      ],
+    });
+
+    expect(
+      parsed.participants.map((participant) =>
+        participant.kind === 'agent'
+          ? `${participant.joinedAs} ${participant.name}`
+          : participant.phoneNumber,
+      ),
+    ).toEqual(['ANSWERED Alex Rivera', 'VOICEMAIL Jordan Lee']);
+  });
+
   test('accepts a call no agent was on', () => {
     expect(
       CallRecordSchema.parse({ ...record, participants: [] }).participants,

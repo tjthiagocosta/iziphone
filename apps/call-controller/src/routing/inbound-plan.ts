@@ -17,7 +17,12 @@ export type VoicemailReason =
   | 'user-unavailable'
   | 'fixed-order-unavailable'
   | 'no-agents'
-  | 'routing-timeout';
+  | 'routing-timeout'
+  /**
+   * The agent on the call sent the other party to a teammate's voicemail.
+   * The message is the teammate's, so no line's greeting is played.
+   */
+  | 'teammate-voicemail';
 
 const GREETINGS: Record<VoicemailReason, string> = {
   'missing-routing':
@@ -34,6 +39,7 @@ const GREETINGS: Record<VoicemailReason, string> = {
     'Nobody is available right now. Please leave a message after the tone.',
   'routing-timeout':
     'Nobody is available right now. Please leave a message after the tone.',
+  'teammate-voicemail': 'Please leave a message after the tone.',
 };
 
 export function voicemailGreeting(reason: VoicemailReason): string {

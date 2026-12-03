@@ -7,6 +7,7 @@ import {
   ownLegOf,
   planHangup,
   planTransferFailure,
+  planVoicemailHandover,
   REFUSAL_MESSAGES,
   readRoster,
   refuseAddParty,
@@ -15,6 +16,7 @@ import {
   refuseTransfer,
   refuseTransferCancel,
   refuseTransferCompletion,
+  refuseVoicemailTarget,
   remoteLegOf,
   rosterOf,
   settleHold,
@@ -210,6 +212,126 @@ describe('refuseTransfer', () => {
         'user-2',
       ),
     ).toBe('not-connected');
+  });
+});
+
+describe('planVoicemailHandover', () => {
+  test('sends the caller of an inbound call, and releases the agent', () => {
+    expect(planVoicemailHandover(connectedCall())).toEqual({
+      voicemailLegUuid: 'CAcall1',
+      releasedLegUuids: ['CAagent1'],
+    });
+  });
+
+  test('sends the number dialed on an outbound call, and releases the agent', () => {
+    expect(
+      planVoicemailHandover(
+        connectedCall({
+          direction: 'outbound',
+          callerLegUuid: undefined,
+          externalLegUuid: 'CAexternal1',
+        }),
+      ),
+    ).toEqual({
+      voicemailLegUuid: 'CAexternal1',
+      releasedLegUuids: ['CAagent1'],
+    });
+  });
+
+  test('releases a teammate an ask is talking to, as well as the agent', () => {
+    const plan = planVoicemailHandover(
+      connectedCall({
+        ...transferring,
+        transferAsksFirst: true,
+        pendingAgentLegUuids: [],
+      }),
+    );
+
+    expect(plan?.voicemailLegUuid).toBe('CAcall1');
+    expect(plan?.releasedLegUuids.sort()).toEqual(['CAagent1', 'CAleg2']);
+  });
+
+  test('is nothing when the other party has no leg to send', () => {
+    expect(
+      planVoicemailHandover(connectedCall({ callerLegUuid: undefined })),
+    ).toBeNull();
+  });
+});
+
+describe('refuseVoicemailTarget', () => {
+  test('a user the transfer picker lists can be left a message', () => {
+    expect(refuseVoicemailTarget('teammate')).toBeNull();
+  });
+
+  test('anyone else is refused as unknown', () => {
+    expect(refuseVoicemailTarget('unknown')).toBe('target-unknown');
+  });
+
+  test('while the API cannot be asked, nobody can be, as the provider refusing would', () => {
+    expect(refuseVoicemailTarget('unreachable')).toBe('provider-error');
+  });
+});
+
+describe('refuseTransfer for a transfer to voicemail', () => {
+  test('has no rule about the teammate’s availability: nobody is rung', () => {
+    // The pure refusals know nothing of do not disturb, presence or other
+    // calls; those are the offer's, which a transfer to voicemail never makes.
+    expect(
+      refuseTransfer(connectedCall(), agentLeg(), request, 'user-2'),
+    ).toBeNull();
+  });
+
+  test('refuses yourself, a teammate on the call, and a transfer under way', () => {
+    expect(refuseTransfer(connectedCall(), agentLeg(), request, 'user-1')).toBe(
+      'transfer-to-self',
+    );
+    expect(
+      refuseTransfer(
+        connectedCall({ agentLegs: { CAagent1: 'user-1', CAleg2: 'user-2' } }),
+        agentLeg(),
+        request,
+        'user-2',
+      ),
+    ).toBe('target-on-call');
+    expect(
+      refuseTransfer(
+        connectedCall(transferring),
+        agentLeg(),
+        request,
+        'user-3',
+      ),
+    ).toBe('transfer-pending');
+  });
+
+  test('refuses while a party added to the call rings or is on it', () => {
+    const add = {
+      id: 'add-1',
+      addedBy: 'user-1',
+      party: { kind: 'teammate', userId: 'user-3' },
+      legUuid: 'CAleg3',
+    } as const;
+    expect(
+      refuseTransfer(
+        connectedCall({ addition: { ...add, stage: 'ringing' } }),
+        agentLeg(),
+        request,
+        'user-2',
+      ),
+    ).toBe('party-ringing');
+    expect(
+      refuseTransfer(
+        connectedCall({
+          addition: {
+            ...add,
+            stage: 'joined',
+            joinedAt: '2026-09-08T12:01:00.000Z',
+          },
+        }),
+        agentLeg(),
+        request,
+        'user-2',
+      ),
+    ).toBe('party-on-call');
   });
 });
 

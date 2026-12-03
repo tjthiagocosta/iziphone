@@ -9,6 +9,7 @@ import {
   type TransferFailureReason,
   type UnavailableReason,
 } from '@repo/dto';
+import type { TeammateLookup } from '../routing/index.js';
 import {
   type AddedParty,
   addedLegOf,
@@ -16,6 +17,7 @@ import {
   askedLegOf,
   type CallState,
   type LegMetadata,
+  legUuidsOf,
 } from './call-state.js';
 
 /*
@@ -44,6 +46,7 @@ export const REFUSAL_MESSAGES: Record<CallControlRefusal, string> = {
   'target-busy': 'That teammate is on another call',
   'target-dnd': 'That teammate does not want to be disturbed',
   'target-offline': 'That teammate is not online',
+  'target-unknown': 'Nobody here by that id can take a call',
   'call-gone': 'The call has already ended',
   'provider-error': 'The phone provider did not accept the request',
   'party-ringing': 'Someone added to this call is still ringing',
@@ -202,6 +205,13 @@ export function refuseHold(
     : null;
 }
 
+/**
+ * Whether the agent on the call may hand it to this teammate now, blind,
+ * asking first, or into the teammate's voicemail. The teammate's
+ * availability is not a rule of the call: a transfer that rings them is
+ * refused when the offer cannot reach them, and one to their voicemail
+ * rings nobody, so it does not matter there.
+ */
 export function refuseTransfer(
   state: CallState,
   leg: LegMetadata,
@@ -227,6 +237,25 @@ export function refuseTransfer(
   }
 
   return isOnCall(state, targetUserId) ? 'target-on-call' : null;
+}
+
+/**
+ * Whether a call can be sent to this user's voicemail, from what the API
+ * said about them. Nobody is rung, so nothing else proves the user is real:
+ * a user the transfer picker would not list is refused, and so is any user
+ * while the API cannot be asked, as a request Twilio would not take is.
+ */
+export function refuseVoicemailTarget(
+  lookup: TeammateLookup,
+): CallControlRefusal | null {
+  switch (lookup) {
+    case 'teammate':
+      return null;
+    case 'unknown':
+      return 'target-unknown';
+    case 'unreachable':
+      return 'provider-error';
+  }
 }
 
 /**
@@ -415,6 +444,35 @@ export function planHangup(
   }
 
   return state.answered ? 'release-leg' : 'decline-offer';
+}
+
+/**
+ * What sending the other party to a teammate's voicemail does to the legs
+ * of the call. The other party's leg is redirected to the voicemail: the
+ * caller of an inbound call, the number dialed on an outbound one. Every
+ * other leg is released: the agent's, a teammate's an ask is talking to,
+ * and a call a softphone placed to answer that has not joined.
+ */
+export interface VoicemailHandoverPlan {
+  voicemailLegUuid: string;
+  releasedLegUuids: string[];
+}
+
+/** Null when the other party has no leg left to send anywhere. */
+export function planVoicemailHandover(
+  state: CallState,
+): VoicemailHandoverPlan | null {
+  const voicemailLegUuid = remoteLegOf(state);
+  if (!voicemailLegUuid) {
+    return null;
+  }
+
+  return {
+    voicemailLegUuid,
+    releasedLegUuids: legUuidsOf(state).filter(
+      (legUuid) => legUuid !== voicemailLegUuid,
+    ),
+  };
 }
 
 /**

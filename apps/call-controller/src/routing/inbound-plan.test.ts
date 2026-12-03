@@ -329,6 +329,12 @@ describe('voicemailGreeting', () => {
     expect(voicemailGreeting('missing-routing')).toMatch(/not configured/);
     expect(voicemailGreeting('user-unavailable')).toMatch(/unavailable/);
   });
+
+  test("a caller sent to a teammate's voicemail is only asked for a message", () => {
+    expect(voicemailGreeting('teammate-voicemail')).toBe(
+      'Please leave a message after the tone.',
+    );
+  });
 });
 
 describe('VOICEMAIL_REASONS', () => {
@@ -341,6 +347,7 @@ describe('VOICEMAIL_REASONS', () => {
       'fixed-order-unavailable',
       'no-agents',
       'routing-timeout',
+      'teammate-voicemail',
     ];
 
     expect([...VOICEMAIL_REASONS].sort()).toEqual([...every].sort());

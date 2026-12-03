@@ -41,6 +41,7 @@ import {
   ownLegOf,
   planHangup,
   planTransferFailure,
+  planVoicemailHandover,
   readRoster,
   refuseAddParty,
   refuseHold,
@@ -48,6 +49,7 @@ import {
   refuseTransfer,
   refuseTransferCancel,
   refuseTransferCompletion,
+  refuseVoicemailTarget,
   remoteLegOf,
   rosterOf,
   type TransferFailurePlan,
@@ -254,7 +256,7 @@ export type CallFlowTelephony = Pick<
 
 export interface CallFlowDependencies {
   telephony: CallFlowTelephony;
-  routing: Pick<RoutingLookupService, 'lookupByPhone'>;
+  routing: Pick<RoutingLookupService, 'lookupByPhone' | 'lookupTeammate'>;
   /**
    * The rotation a round-robin department takes turns in, and when each
    * user's last call ended, which a longest-idle department rings by.
@@ -886,10 +888,12 @@ export class CallFlow {
       return;
     }
 
-    // Leaving the conference for voicemail is not hanging up: the caller is
+    // Leaving the conference for voicemail is not hanging up: the caller,
+    // or the number an agent dialed and sent to a teammate's voicemail, is
     // still on the line recording. Their own status callback ends the call.
     if (
-      participant.participantType === 'caller' &&
+      (participant.participantType === 'caller' ||
+        legUuid === remoteLegOf(state)) &&
       state.voicemail &&
       !state.ending
     ) {
@@ -1531,6 +1535,212 @@ export class CallFlow {
       conversationUuid,
       targetUserId: outcome.handover.toUserId,
     };
+  }
+
+  /**
+   * The agent on the call sends the other party to a teammate's voicemail
+   * instead of ringing them through. Refused as a blind transfer is, except
+   * that nobody is rung, so the teammate's availability does not matter: a
+   * teammate on do not disturb, busy or offline can still be left a
+   * message. The other party leaves the message, and the agent leaves the
+   * call, told the transfer completed. Works on a call in either direction:
+   * the teammate named is whom the message is for.
+   *
+   * Since nobody is rung, the API is asked whether the teammate is one the
+   * transfer picker lists, before anything is written or redirected; the
+   * call's own rules are checked first so that a refused transfer costs no
+   * request, and again in the write, which is what decides.
+   */
+  async transferToVoicemail(
+    request: CallControlRequest,
+    targetUserId: string,
+  ): Promise<CallControlResult<{ targetUserId: string }>> {
+    const call = await this.loadControlledCall(request);
+    if (!call.ok) {
+      return call;
+    }
+    const refusedByCall = refuseTransfer(
+      call.state,
+      call.leg,
+      request,
+      targetUserId,
+    );
+    if (refusedByCall) {
+      return { ok: false, refusal: refusedByCall };
+    }
+    const refusedTarget = refuseVoicemailTarget(
+      await this.deps.routing.lookupTeammate(targetUserId),
+    );
+    if (refusedTarget) {
+      return { ok: false, refusal: refusedTarget };
+    }
+
+    return this.sendToVoicemail(
+      call.state.conversationUuid,
+      request,
+      (draft) => {
+        const refusal = refuseTransfer(draft, call.leg, request, targetUserId);
+        return refusal
+          ? { refusal }
+          : { refusal: null, toUserId: targetUserId };
+      },
+    );
+  }
+
+  /**
+   * The agent who asked a teammate first, and is talking to them, sends the
+   * other party to that teammate's voicemail instead of handing the call
+   * over. Refused as completing is: only the agent who asked, and only once
+   * the teammate answered; while the ask rings, the agent cancels first.
+   * Both agents leave the call: the teammate's leg is released and they are
+   * told the ask is over (`left`); the agent who asked is told the transfer
+   * completed. The API is not asked about the teammate: they answered the
+   * offer from a softphone signed in as them, which only a user can do.
+   */
+  async sendAskToVoicemail(
+    request: CallControlRequest,
+  ): Promise<CallControlResult<{ targetUserId: string }>> {
+    const call = await this.loadControlledCall(request);
+    if (!call.ok) {
+      return call;
+    }
+
+    return this.sendToVoicemail(
+      call.state.conversationUuid,
+      request,
+      (draft) => {
+        const refusal = refuseTransferCompletion(draft, call.leg, request);
+        const teammate = draft.pendingTransferToUserId;
+        if (refusal || !teammate || !askedLegOf(draft)) {
+          return { refusal: refusal ?? 'transfer-ringing' };
+        }
+        return { refusal: null, toUserId: teammate };
+      },
+    );
+  }
+
+  /**
+   * Decide, in one write with the event that reports it, that the other
+   * party goes to the chosen teammate's voicemail, then act on it: the
+   * other party is redirected, and the agents on the call are told and
+   * released.
+   */
+  private async sendToVoicemail(
+    conversationUuid: string,
+    request: CallControlRequest,
+    choose: (
+      draft: CallState,
+    ) => { refusal: CallControlRefusal } | { refusal: null; toUserId: string },
+  ): Promise<CallControlResult<{ targetUserId: string }>> {
+    const update = await this.changeCall<
+      | { refusal: CallControlRefusal }
+      | { refusal: null; handover: VoicemailHandover }
+    >(conversationUuid, (draft) => {
+      const chosen = choose(draft);
+      if (chosen.refusal !== null) {
+        return { result: { refusal: chosen.refusal } };
+      }
+      const decided = decideVoicemailHandover(
+        draft,
+        request.userId,
+        chosen.toUserId,
+      );
+      return decided
+        ? {
+            result: { refusal: null, handover: decided.handover },
+            events: decided.events,
+          }
+        : { result: { refusal: 'not-connected' } };
+    });
+    if (!update?.after) {
+      return { ok: false, refusal: 'call-gone' };
+    }
+    const outcome = update.result;
+    if (outcome.refusal !== null) {
+      return { ok: false, refusal: outcome.refusal };
+    }
+
+    const redirected = await this.followVoicemailHandover(
+      conversationUuid,
+      outcome.handover,
+    );
+    if (!redirected) {
+      return { ok: false, refusal: 'provider-error' };
+    }
+
+    this.deps.log.info(
+      {
+        conversationUuid,
+        targetUserId: outcome.handover.toUserId,
+        initiatedBy: request.userId,
+        fromAsk: outcome.handover.askedTeammate !== undefined,
+      },
+      "Agent sent the other party to a teammate's voicemail",
+    );
+    return {
+      ok: true,
+      conversationUuid,
+      targetUserId: outcome.handover.toUserId,
+    };
+  }
+
+  /**
+   * What follows the write that sent the other party to a teammate's
+   * voicemail. The other party is redirected first, so that they are not
+   * left alone in the conference while the agents go. The agent who sent
+   * them is told the transfer completed only once the redirect took, and an
+   * asked teammate is told the ask is over; then every agent leg is
+   * released. A redirect Twilio refused ends the call, as the other party
+   * hanging up then would: their leg is hung up, and its end is reported as
+   * the call's. A leg already gone is no refusal: Twilio reports its end,
+   * which ends the call. Answers whether the redirect took.
+   */
+  private async followVoicemailHandover(
+    conversationUuid: string,
+    handover: VoicemailHandover,
+  ): Promise<boolean> {
+    const { telephony, log } = this.deps;
+
+    let redirected = true;
+    try {
+      // No line's greeting: the message is the teammate's.
+      await telephony.redirectLegToVoicemail(
+        handover.voicemailLegUuid,
+        { conversationUuid },
+        'teammate-voicemail',
+      );
+    } catch (error) {
+      redirected = false;
+      log.warn(
+        { err: error, conversationUuid },
+        "Failed to send the other party to a teammate's voicemail; the call ends",
+      );
+    }
+
+    if (redirected) {
+      await this.tellTransferOutcome([handover.fromUserId], {
+        conversationUuid,
+        targetUserId: handover.toUserId,
+        status: 'completed',
+      });
+    }
+    if (handover.askedTeammate) {
+      await this.tellTransferOutcome([handover.askedTeammate], {
+        conversationUuid,
+        targetUserId: handover.askedTeammate,
+        status: 'failed',
+        reason: 'left',
+      });
+    }
+
+    await Promise.all(
+      handover.releasedLegUuids.map((legUuid) => telephony.safeHangup(legUuid)),
+    );
+
+    if (!redirected) {
+      await this.endCall(conversationUuid);
+    }
+    return redirected;
   }
 
   /**
@@ -3966,6 +4176,91 @@ function endedEvent(
       externalLegUuid: state.externalLegUuid,
     },
   };
+}
+
+/** The other party sent to a teammate's voicemail, and who leaves with it. */
+interface VoicemailHandover {
+  fromUserId: string;
+  toUserId: string;
+  /** The other party's leg, redirected to the voicemail. */
+  voicemailLegUuid: string;
+  /** Every agent leg of the call: the sender's and an asked teammate's. */
+  releasedLegUuids: string[];
+  /** The teammate an ask was talking to, who leaves the call too. */
+  askedTeammate: string | undefined;
+}
+
+/**
+ * The other party goes to the voicemail of `toUserId`: nobody is left on
+ * the call to take it, nobody is rung, and an ask under way is settled. The
+ * write reports it with `call:sent-to-voicemail`, and a hold the redirect
+ * ends with `call:resumed`. Null when the other party has no leg to send.
+ * Changes `draft` to match.
+ */
+function decideVoicemailHandover(
+  draft: CallState,
+  fromUserId: string,
+  toUserId: string,
+): { handover: VoicemailHandover; events: CallEvent[] } | null {
+  const plan = planVoicemailHandover(draft);
+  if (!plan) {
+    return null;
+  }
+
+  const { conversationUuid } = draft;
+  const handover: VoicemailHandover = {
+    fromUserId,
+    toUserId,
+    voicemailLegUuid: plan.voicemailLegUuid,
+    releasedLegUuids: plan.releasedLegUuids,
+    askedTeammate: askedLegOf(draft)
+      ? draft.pendingTransferToUserId
+      : undefined,
+  };
+  const events: CallEvent[] = [
+    {
+      channel: CHANNELS.CALL_SENT_TO_VOICEMAIL,
+      event: {
+        conversationUuid,
+        fromUserId,
+        toUserId,
+        legUuid: plan.voicemailLegUuid,
+      },
+    },
+  ];
+  // Leaving the conference for voicemail is what ends a hold, so there is
+  // no participant to resume; the timeline still hears of it.
+  if (draft.held) {
+    events.push({
+      channel: CHANNELS.CALL_RESUMED,
+      event: { conversationUuid, legUuid: plan.voicemailLegUuid },
+    });
+  }
+
+  // Only the other party's leg stays, and its end is what ends the call:
+  // on an outbound call it is the number dialed.
+  draft.voicemail = true;
+  draft.held = false;
+  draft.rings = undefined;
+  draft.answering = undefined;
+  draft.agentLegs = {};
+  draft.pendingAgentLegUuids = [];
+  // Nobody talks on the call any more, so the agent who sent it is no longer
+  // the one whose hangup would end it.
+  draft.agentLegUuid = undefined;
+  draft.activeAgentUserId = undefined;
+  if (draft.callerLegUuid !== plan.voicemailLegUuid) {
+    draft.callerLegUuid = undefined;
+  }
+  if (draft.externalLegUuid !== plan.voicemailLegUuid) {
+    draft.externalLegUuid = undefined;
+  }
+  draft.pendingTransferToUserId = undefined;
+  draft.transferInitiatedBy = undefined;
+  draft.transferOriginLegUuid = undefined;
+  draft.transferAsksFirst = undefined;
+
+  return { handover, events };
 }
 
 /** A pending transfer that was called off, and what is left to undo. */

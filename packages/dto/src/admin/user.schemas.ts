@@ -66,6 +66,15 @@ export const SyncTelephonyUserSchema = z.object({
 // Responses
 // ---------------------------------------------------------------------------
 
+/**
+ * The API's answer to the call controller asking whether a user is one a
+ * call can be handed to: somebody the transfer picker lists. Only such a
+ * user is answered; anybody else is a 404.
+ */
+export const TransferTargetResponseSchema = z.object({
+  userId: EntityIdSchema,
+});
+
 export const UserDepartmentResponseSchema = z.object({
   id: z.string(),
   departmentId: z.string(),
@@ -111,6 +120,9 @@ export type UserListQuery = z.infer<typeof UserListQuerySchema>;
 export type AssignDepartment = z.infer<typeof AssignDepartmentSchema>;
 export type AssignPhoneNumber = z.infer<typeof AssignPhoneNumberSchema>;
 export type SyncTelephonyUser = z.infer<typeof SyncTelephonyUserSchema>;
+export type TransferTargetResponse = z.infer<
+  typeof TransferTargetResponseSchema
+>;
 export type UserDepartmentResponse = z.infer<
   typeof UserDepartmentResponseSchema
 >;

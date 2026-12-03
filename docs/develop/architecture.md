@@ -116,6 +116,7 @@ Channel names live in `packages/events`:
 | `call:missed` | call-controller | Nobody answered: the caller was sent to voicemail, or hung up while it rang. Stays missed whatever `call:ended` says |
 | `call:transferred` | call-controller | Transfer completed. The teammate is added to the call's participants; the call's `userId` stays as it was ([0026](../decisions/0026-a-call-names-every-agent-who-handled-it.md)) |
 | `call:party-added` | call-controller | A teammate or an outside number the host added joined the call. Either is added to the call's participants as `ADDED`, a teammate by user, a number by the number with no user ([0038](../decisions/0038-a-call-names-an-outside-number-that-was-added-to-it.md)); both kinds go on the timeline; the call's `userId` and agent leg stay the host's ([0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md)) |
+| `call:sent-to-voicemail` | call-controller | The agent on the call sent the other party to a teammate's voicemail, directly or from an ask; nobody was rung. The teammate is added to the call's participants as `VOICEMAIL`, with no leg and once however often the event arrives, and the timeline gets `VOICEMAIL_STARTED`; the call's `userId` stays as it was and the call is not missed ([0044](../decisions/0044-a-call-can-be-sent-to-a-teammates-voicemail.md)) |
 | `call:held`, `call:resumed` | call-controller | The other party was put on hold, or taken off it (with an added party on the call, both are) |
 | `call:participant-status` | call-controller | Participant joined, left, muted, held. A ring that is the offer itself has no leg, so it reports nothing here: a member an inbound call rang, or a teammate a transfer, an ask or an add rang, and who did not answer leaves no entry |
 | `call:recording-ready` | call-controller | Recording available |
@@ -225,8 +226,9 @@ own `STATUS_UNKNOWN_AFTER_MS` because they deploy separately. See
 
 Hold, transfer and adding a party are not commands. The softphone asks the
 call controller for them directly (`POST /api/voice/calls/:legUuid/hold`,
-`/resume`, `/transfer`, `/transfer/cancel`, `/transfer/complete`, `/party`
-and `/party/remove`, with the realtime JWT), because only the controller can
+`/resume`, `/transfer`, `/transfer/cancel`, `/transfer/complete`,
+`/transfer/voicemail`, `/party` and `/party/remove`, with the realtime JWT),
+because only the controller can
 check the request against the live call and answer with what happened. How a
 transfer ended reaches the softphones as the `call_transfer_outcome` socket
 event. Who is on a call the host added somebody to reaches the host's and an
@@ -249,6 +251,22 @@ with an `ask` beside the parties (who asked, whom, `ringing` or `on-call`).
 same revision, for the host, an added teammate who joined, and a teammate
 an ask is talking to. See
 [decision 0033](../decisions/0033-a-transfer-can-ask-the-teammate-first.md).
+
+A transfer whose body says `toVoicemail: true` rings nobody: the other party
+(the caller, or the number dialed) is redirected to the voicemail TwiML with
+the reason `teammate-voicemail` and no line greeting, and the agent's leg is
+released after `call_transfer_outcome` says `completed`. It is refused as a
+blind transfer is, but the teammate's availability is not asked. Nobody is
+rung, so before anything is written the controller asks the API's
+`GET /internal/users/:userId/transfer-target` whether the user is one the
+transfer picker lists (it exists and was not deactivated): anyone else is
+`target-unknown` (409), and an API it cannot ask is `provider-error` (502).
+`askFirst` and `toVoicemail` together are a 400. From an ask the teammate answered,
+`/transfer/voicemail` does the same for the teammate asked, whose leg is
+released too (told `failed`, reason `left`). The write that takes the step
+appends `call:sent-to-voicemail`; a redirect Twilio refuses ends the call as
+the other party hanging up would, and the request answers `provider-error`. See
+[decision 0044](../decisions/0044-a-call-can-be-sent-to-a-teammates-voicemail.md).
 
 An outbound call starts the same way: the softphone asks
 `POST /api/voice/outbound-grants` for a grant to call a number from one of the

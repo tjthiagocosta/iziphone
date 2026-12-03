@@ -143,6 +143,12 @@ describe('callAgentsSentence', () => {
     );
   });
 
+  test('does not credit the teammate a call was sent to voicemail for with answering when the list starts there', () => {
+    expect(callAgentsSentence(on(['VOICEMAIL', 'Jordan']))).toBe(
+      'Voicemail for Jordan',
+    );
+  });
+
   describe('an outside number added to the call', () => {
     test('is named as joining it, by its number as the card shows numbers', () => {
       expect(callAgentsSentence(on(['ANSWERED', 'Alex'], '+15555550142'))).toBe(

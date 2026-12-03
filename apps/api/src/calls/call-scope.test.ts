@@ -49,6 +49,19 @@ describe('buildCallScope', () => {
     expect(JSON.stringify(scope)).not.toContain('joinedAs');
   });
 
+  test('lets an agent see a call sent to their voicemail, which they never had a leg on', () => {
+    // The teammate whose voicemail took the call is a participant with no
+    // leg; the match names neither a leg nor a way of joining.
+    const scope = buildCallScope({ id: 'user-2', role: 'AGENT' }, []);
+
+    expect(scope.OR).toContainEqual({
+      participants: { some: { userId: 'user-2' } },
+    });
+    expect(JSON.stringify(scope)).not.toContain('legUuid');
+    expect(JSON.stringify(scope)).not.toContain('joinedAs');
+    expect(canListenToRecording('AGENT', 'VOICEMAIL')).toBe(true);
+  });
+
   test('finds a participant by their user alone, so an outside number on a call shows it to nobody', () => {
     // An outside number added to a call is a participant with no user. The
     // match is on the user's id, which such a row does not have, and on

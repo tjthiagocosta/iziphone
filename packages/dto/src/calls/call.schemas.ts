@@ -147,17 +147,23 @@ export const CallRecordingSummarySchema = z.object({
   createdAt: IsoDateTimeSchema,
 });
 
-/** How an agent came to be on a call. */
+/**
+ * How an agent came to be on a call. `VOICEMAIL`: the agent on the call
+ * sent the other party to this teammate's voicemail; the teammate was never
+ * on the line, and the message is theirs.
+ */
 export const CallJoinedAsSchema = z.enum([
   'ANSWERED',
   'TRANSFERRED',
   'PLACED',
   'ADDED',
+  'VOICEMAIL',
 ]);
 
 /**
  * An agent who was on a call: who answered it, who placed it, each
- * teammate it was transferred to, and a teammate added to it. `name` is what
+ * teammate it was transferred to, a teammate added to it, and a teammate
+ * whose voicemail it was sent to. `name` is what
  * colleagues know them by, their email when they have no name, and stays
  * after they are deleted.
  */

@@ -7,6 +7,7 @@ import {
   CallMissedEventSchema,
   CallPartyAddedEventSchema,
   CallRecordingReadyEventSchema,
+  CallSentToVoicemailEventSchema,
   CallStartedEventSchema,
   CHANNEL_SCHEMAS,
   MessageActivityNotificationSchema,
@@ -226,5 +227,31 @@ describe('CallPartyAddedEventSchema', () => {
         party: { kind: 'teammate', userId: 'user-2' },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('CallSentToVoicemailEventSchema', () => {
+  const sent = {
+    conversationUuid: 'conv-1',
+    fromUserId: 'user-1',
+    toUserId: 'user-2',
+    legUuid: 'CA1',
+    timestamp: '2026-04-21T12:00:00.000Z',
+  };
+
+  test('names the agent who sent it, the teammate whose voicemail takes it and the leg that records it', () => {
+    expect(CallSentToVoicemailEventSchema.parse(sent)).toEqual(sent);
+    expect(CHANNEL_SCHEMAS['call:sent-to-voicemail']).toBe(
+      CallSentToVoicemailEventSchema,
+    );
+  });
+
+  test('refuses one with nobody to leave the message for, nobody sending it or no leg', () => {
+    for (const key of ['toUserId', 'fromUserId', 'legUuid'] as const) {
+      const { [key]: _missing, ...incomplete } = sent;
+      expect(CallSentToVoicemailEventSchema.safeParse(incomplete).success).toBe(
+        false,
+      );
+    }
   });
 });

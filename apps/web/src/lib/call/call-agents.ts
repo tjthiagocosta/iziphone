@@ -34,6 +34,7 @@ const OPENING = {
   // answering.
   TRANSFERRED: 'Transferred to',
   ADDED: 'Joined by',
+  VOICEMAIL: 'Voicemail for',
 } as const;
 
 /**

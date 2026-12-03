@@ -278,6 +278,33 @@ describe('call control bodies', () => {
     ).toBe(false);
   });
 
+  test("send to the teammate's voicemail only when the transfer says so, and never asking first too", () => {
+    expect(
+      TransferCallSchema.parse({ targetUserId: 'user-2', toVoicemail: true }),
+    ).toEqual({ targetUserId: 'user-2', toVoicemail: true });
+    expect(
+      TransferCallSchema.parse({ targetUserId: 'user-2' }).toVoicemail,
+    ).toBeUndefined();
+    expect(
+      TransferCallSchema.parse({
+        targetUserId: 'user-2',
+        askFirst: false,
+        toVoicemail: true,
+      }),
+    ).toEqual({ targetUserId: 'user-2', askFirst: false, toVoicemail: true });
+    expect(
+      TransferCallSchema.safeParse({
+        targetUserId: 'user-2',
+        askFirst: true,
+        toVoicemail: true,
+      }).success,
+    ).toBe(false);
+    expect(
+      TransferCallSchema.safeParse({ targetUserId: 'user-2', toVoicemail: 1 })
+        .success,
+    ).toBe(false);
+  });
+
   test('add a teammate by id or a number as typed, and never both', () => {
     expect(AddCallPartySchema.parse({ userId: ' user-2 ' })).toEqual({
       userId: 'user-2',

@@ -109,3 +109,66 @@ describe('RoutingLookupService', () => {
     );
   });
 });
+
+describe('RoutingLookupService.lookupTeammate', () => {
+  const fetchMock = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock);
+  });
+
+  test('a user the API lists is a teammate, asked with the internal token', async () => {
+    fetchMock.mockResolvedValue(Response.json({ userId: 'user-jordan' }));
+    const { service } = buildService();
+
+    await expect(service.lookupTeammate('user-jordan')).resolves.toBe(
+      'teammate',
+    );
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://api.example.com/internal/users/user-jordan/transfer-target',
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer a-fictional-internal-token-value' },
+      }),
+    );
+  });
+
+  test('a 404 means there is no such user', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 404 }));
+    const { service } = buildService();
+
+    await expect(service.lookupTeammate('user-gone')).resolves.toBe('unknown');
+  });
+
+  test.each([
+    ['the API cannot be reached', () => Promise.reject(new Error('boom'))],
+    [
+      'the API fails',
+      () => Promise.resolve(new Response(null, { status: 503 })),
+    ],
+    [
+      'the answer names somebody else',
+      () => Promise.resolve(Response.json({ userId: 'user-riley' })),
+    ],
+  ])('the lookup is unreachable when %s', async (_case, answer) => {
+    fetchMock.mockImplementation(answer);
+    const { service } = buildService();
+
+    await expect(service.lookupTeammate('user-jordan')).resolves.toBe(
+      'unreachable',
+    );
+  });
+
+  test('the open circuit answers unreachable without asking the API', async () => {
+    fetchMock.mockRejectedValue(new Error('connect ECONNREFUSED'));
+    const { service } = buildService();
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await service.lookupTeammate('user-jordan');
+    }
+    fetchMock.mockClear();
+
+    await expect(service.lookupTeammate('user-jordan')).resolves.toBe(
+      'unreachable',
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

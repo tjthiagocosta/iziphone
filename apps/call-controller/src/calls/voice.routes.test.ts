@@ -11,6 +11,7 @@ import {
   type UserAvailability,
   VoiceResumeResponseSchema,
   VoiceTransferCompleteResponseSchema,
+  VoiceTransferResponseSchema,
 } from '@repo/dto';
 import { signJWT } from '@repo/events';
 import type { FastifyInstance } from 'fastify';
@@ -94,6 +95,20 @@ function buildFlow() {
       conversationUuid: 'CAcall1',
     })),
     completeAskedTransfer: vi.fn<
+      () => Promise<CallControlResult<{ targetUserId: string }>>
+    >(async () => ({
+      ok: true,
+      conversationUuid: 'CAcall1',
+      targetUserId: 'user-2',
+    })),
+    transferToVoicemail: vi.fn<
+      () => Promise<CallControlResult<{ targetUserId: string }>>
+    >(async () => ({
+      ok: true,
+      conversationUuid: 'CAcall1',
+      targetUserId: 'user-2',
+    })),
+    sendAskToVoicemail: vi.fn<
       () => Promise<CallControlResult<{ targetUserId: string }>>
     >(async () => ({
       ok: true,
@@ -823,12 +838,82 @@ describe('voiceRoutes', () => {
         'an askFirst that is not a boolean',
         { targetUserId: 'user-2', askFirst: 'yes' },
       ],
+      [
+        'a toVoicemail that is not a boolean',
+        { targetUserId: 'user-2', toVoicemail: 'yes' },
+      ],
+      [
+        'asking first and sending to voicemail at once',
+        { targetUserId: 'user-2', askFirst: true, toVoicemail: true },
+      ],
     ])('answers 400 to %s', async (_name, payload) => {
       const response = await transfer(payload);
 
       expect(response.statusCode).toBe(400);
       expect(flow.transferCall).not.toHaveBeenCalled();
+      expect(flow.transferToVoicemail).not.toHaveBeenCalled();
     });
+
+    test('sends the other party to the teammate’s voicemail when the body says so', async () => {
+      const response = await transfer({
+        targetUserId: 'user-2',
+        toVoicemail: true,
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(VoiceTransferResponseSchema.parse(response.json())).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+        targetUserId: 'user-2',
+      });
+      expect(flow.transferToVoicemail).toHaveBeenCalledWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        'user-2',
+      );
+      expect(flow.transferCall).not.toHaveBeenCalled();
+    });
+
+    test('a toVoicemail of false is a blind transfer', async () => {
+      await transfer({ targetUserId: 'user-2', toVoicemail: false });
+
+      expect(flow.transferCall).toHaveBeenCalledWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        'user-2',
+        false,
+      );
+      expect(flow.transferToVoicemail).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['leg-not-found', 404],
+      ['not-on-call', 403],
+      ['not-connected', 409],
+      ['transfer-pending', 409],
+      ['transfer-to-self', 409],
+      ['target-on-call', 409],
+      ['party-ringing', 409],
+      ['party-on-call', 409],
+      ['call-gone', 409],
+      ['target-unknown', 409],
+      ['provider-error', 502],
+    ] as const)(
+      'refuses a transfer to voicemail with %s as %i',
+      async (refusal, status) => {
+        flow.transferToVoicemail.mockResolvedValue({ ok: false, refusal });
+
+        const response = await transfer({
+          targetUserId: 'user-2',
+          toVoicemail: true,
+        });
+
+        expect(response.statusCode).toBe(status);
+        expect(response.json()).toEqual({
+          error: 'Refused',
+          message: REFUSAL_MESSAGES[refusal],
+          code: refusal,
+        });
+      },
+    );
 
     test.each([
       ['leg-not-found', 404],
@@ -935,6 +1020,59 @@ describe('voiceRoutes', () => {
       flow.completeAskedTransfer.mockResolvedValue({ ok: false, refusal });
 
       const response = await complete();
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toEqual({
+        error: 'Refused',
+        message: REFUSAL_MESSAGES[refusal],
+        code: refusal,
+      });
+    });
+  });
+
+  describe('POST /api/voice/calls/:legUuid/transfer/voicemail', () => {
+    const sendToVoicemail = (
+      headers: Record<string, string> = { authorization },
+    ) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/voice/calls/CAleg1/transfer/voicemail',
+        headers,
+      });
+
+    test('sends the other party to the asked teammate’s voicemail, by the asker’s own leg', async () => {
+      const response = await sendToVoicemail();
+
+      expect(response.statusCode).toBe(200);
+      expect(VoiceTransferResponseSchema.parse(response.json())).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+        targetUserId: 'user-2',
+      });
+      expect(flow.sendAskToVoicemail).toHaveBeenCalledWith({
+        userId: 'user-1',
+        legUuid: 'CAleg1',
+      });
+    });
+
+    test('requires a bearer token', async () => {
+      const response = await sendToVoicemail({});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.sendAskToVoicemail).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['leg-not-found', 404],
+      ['not-on-call', 403],
+      ['not-connected', 409],
+      ['no-transfer-pending', 409],
+      ['transfer-ringing', 409],
+      ['call-gone', 409],
+    ] as const)('refuses with %s as %i', async (refusal, status) => {
+      flow.sendAskToVoicemail.mockResolvedValue({ ok: false, refusal });
+
+      const response = await sendToVoicemail();
 
       expect(response.statusCode).toBe(status);
       expect(response.json()).toEqual({
