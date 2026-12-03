@@ -1,18 +1,18 @@
 import type { PrismaClient } from '@repo/db';
 import { describe, expect, test } from 'vitest';
-import { createAuth } from './better-auth.js';
+import { createAuth, SESSION_COOKIE_NAMES } from './better-auth.js';
 
 /**
  * The database is never reached: a refused sign-up is refused before any query,
  * which is the whole point of the test.
  */
-function buildAuth() {
+function buildAuth({ secureCookies } = { secureCookies: true }) {
   return createAuth({
     db: {} as PrismaClient,
     secret: 'a-fictional-secret-that-is-long-enough',
     baseURL: 'https://api.example.com',
     trustedOrigins: ['https://app.example.com'],
-    secureCookies: true,
+    secureCookies,
   });
 }
 
@@ -39,4 +39,15 @@ describe('createAuth', () => {
     // that says only registration was closed.
     expect(typeof buildAuth().api.signInEmail).toBe('function');
   });
+
+  test.each([false, true])(
+    'names the session cookie as the cross-site rule expects (secure: %s)',
+    async (secureCookies) => {
+      const context = await buildAuth({ secureCookies }).$context;
+
+      expect(SESSION_COOKIE_NAMES).toContain(
+        context.authCookies.sessionToken.name,
+      );
+    },
+  );
 });

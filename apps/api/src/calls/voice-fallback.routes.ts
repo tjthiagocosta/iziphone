@@ -1,3 +1,4 @@
+import formbody from '@fastify/formbody';
 import type { FastifyPluginAsync } from 'fastify';
 import twilio from 'twilio';
 import { z } from 'zod';
@@ -35,6 +36,9 @@ const VoiceFallbackRequestSchema = z.object({
  */
 export const voiceFallbackRoutes: FastifyPluginAsync = async (fastify) => {
   const { config } = fastify;
+  // Twilio posts form bodies, and its signature covers the parsed fields.
+  // Only the webhook routes accept one.
+  await fastify.register(formbody);
   if (!config.checkTwilioSignatures) {
     fastify.log.warn(
       'TWILIO_SIGNATURE_CHECK is off: the Twilio voice fallback is accepted without a signature',

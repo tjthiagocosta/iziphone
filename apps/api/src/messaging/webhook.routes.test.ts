@@ -1,4 +1,3 @@
-import formbody from '@fastify/formbody';
 import type { FastifyInstance } from 'fastify';
 import twilio from 'twilio';
 import {
@@ -39,13 +38,7 @@ describe('twilioMessagesWebhookRoutes', () => {
       .spyOn(MessageWebhookService.prototype, 'processStatusEvent')
       .mockResolvedValue({ outcome: 'processed' });
 
-    app = await createApiRouteApp(
-      async (fastify) => {
-        await fastify.register(formbody);
-        await fastify.register(twilioMessagesWebhookRoutes);
-      },
-      { db: {} },
-    );
+    app = await createApiRouteApp(twilioMessagesWebhookRoutes, { db: {} });
   });
 
   afterEach(async () => {
@@ -163,13 +156,10 @@ describe('twilioMessagesWebhookRoutes', () => {
   ] as const)(
     'follows the signature check setting, not the environment ($checkTwilioSignatures in $nodeEnv)',
     async ({ status, ...config }) => {
-      const configured = await createApiRouteApp(
-        async (fastify) => {
-          await fastify.register(formbody);
-          await fastify.register(twilioMessagesWebhookRoutes);
-        },
-        { db: {}, config },
-      );
+      const configured = await createApiRouteApp(twilioMessagesWebhookRoutes, {
+        db: {},
+        config,
+      });
 
       const response = await configured.inject({
         method: 'POST',

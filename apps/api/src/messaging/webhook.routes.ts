@@ -1,3 +1,4 @@
+import formbody from '@fastify/formbody';
 import type { FastifyPluginAsync } from 'fastify';
 import twilio from 'twilio';
 import { createTwilioSignatureValidator } from '../infra/index.js';
@@ -7,6 +8,9 @@ export const twilioMessagesWebhookRoutes: FastifyPluginAsync = async (
   fastify,
 ) => {
   const { config, db, log, mediaStore, redis } = fastify;
+  // Twilio posts form bodies, and its signature covers the parsed fields.
+  // Only these routes accept one.
+  await fastify.register(formbody);
   if (!config.checkTwilioSignatures) {
     log.warn(
       'TWILIO_SIGNATURE_CHECK is off: Twilio messaging webhooks are accepted without a signature',

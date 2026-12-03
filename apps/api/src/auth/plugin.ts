@@ -3,6 +3,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 import { z } from 'zod';
 import { type Auth, createAuth } from './better-auth.js';
+import { cookieWriteAllowed } from './session-transport.js';
 
 /** What Better Auth hands back; validated because `role` is a free-form field there. */
 const AuthSessionSchema = z.object({
@@ -60,15 +61,36 @@ function toWebHeaders(headers: FastifyRequest['headers']): Headers {
 
 const register: FastifyPluginAsync = async (fastify) => {
   const { config } = fastify;
+  const trustedOrigins = [config.publicUrl, ...config.corsOrigins];
   const auth = createAuth({
     db: fastify.db,
     secret: config.authSecret,
     baseURL: config.publicUrl,
-    trustedOrigins: [config.publicUrl, ...config.corsOrigins],
+    trustedOrigins,
     secureCookies: config.nodeEnv === 'production',
   });
 
   fastify.decorate('auth', auth);
+
+  // On every route, before any guard or handler. The auth library checks
+  // origins on its own routes only.
+  fastify.addHook('onRequest', async (request, reply) => {
+    const allowed = cookieWriteAllowed(
+      {
+        method: request.method,
+        cookie: request.headers.cookie,
+        origin: request.headers.origin,
+      },
+      trustedOrigins,
+    );
+
+    if (!allowed) {
+      return reply.status(403).send({
+        error: 'Forbidden',
+        message: 'A change made with a session cookie must come from the app',
+      });
+    }
+  });
 
   async function readSession(
     request: FastifyRequest,

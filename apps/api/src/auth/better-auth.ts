@@ -2,6 +2,7 @@ import type { PrismaClient } from '@repo/db';
 import bcrypt from 'bcryptjs';
 import { betterAuth } from 'better-auth';
 import { prismaAdapter } from 'better-auth/adapters/prisma';
+import { bearer } from 'better-auth/plugins/bearer';
 
 export interface AuthOptions {
   db: PrismaClient;
@@ -17,11 +18,23 @@ export interface AuthOptions {
 export const BCRYPT_ROUNDS = 12;
 const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 const SESSION_REFRESH_SECONDS = 60 * 60 * 24;
+const COOKIE_PREFIX = 'iziphone';
+
+/**
+ * The names the session cookie goes by. Production adds the `__Secure-`
+ * prefix, so anything that looks for the cookie has to know both.
+ */
+export const SESSION_COOKIE_NAMES = [
+  `${COOKIE_PREFIX}.session_token`,
+  `__Secure-${COOKIE_PREFIX}.session_token`,
+] as const;
 
 /**
  * Email and password sessions backed by Postgres. No social providers.
  * Sessions are read from the database on every request so that revoking
- * one takes effect immediately.
+ * one takes effect immediately. A browser carries its session in a cookie;
+ * any other client carries the same session in an `Authorization: Bearer`
+ * header.
  */
 export function createAuth(options: AuthOptions) {
   return betterAuth({
@@ -70,9 +83,21 @@ export function createAuth(options: AuthOptions) {
     },
 
     advanced: {
-      cookiePrefix: 'iziphone',
+      cookiePrefix: COOKIE_PREFIX,
       useSecureCookies: options.secureCookies,
     },
+
+    plugins: [
+      /*
+       * The session for a client that is not a browser: a sign-in also
+       * answers with the signed session token in `set-auth-token`, and that
+       * value in an `Authorization: Bearer` header opens the very session the
+       * cookie would, with its expiry and its revocation. Only the signed
+       * form is accepted, so the raw token read off a session row is not a
+       * credential on its own.
+       */
+      bearer({ requireSignature: true }),
+    ],
   });
 }
 

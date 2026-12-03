@@ -1,9 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import { afterEach, describe, expect, test } from 'vitest';
-import { adminApiRoutes, userApiRoutes } from './routes.js';
+import twilio from 'twilio';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { MessageWebhookService } from './messaging/webhook.service.js';
+import { adminApiRoutes, registerRoutes, userApiRoutes } from './routes.js';
 import {
   createApiRouteApp,
   defaultAuthUser,
+  testApiConfig,
 } from './test/route-test-helpers.js';
 
 const emptyDb = { phoneNumber: {}, user: {}, department: {} };
@@ -91,4 +94,98 @@ describe('route groups', () => {
       expect(response.statusCode).toBe(403);
     },
   );
+});
+
+describe('form bodies', () => {
+  let app: FastifyInstance;
+  const form = { 'content-type': 'application/x-www-form-urlencoded' };
+
+  afterEach(async () => {
+    await app.close();
+  });
+
+  function buildWholeApi() {
+    return createApiRouteApp(
+      async (fastify) => registerRoutes(fastify, testApiConfig),
+      { db: emptyDb },
+    );
+  }
+
+  test.each([
+    ['PATCH', '/api/user/call-settings', 'callWaiting=true'],
+    ['POST', '/api/auth/sign-in/email', 'email=a%40example.com&password=x'],
+    ['POST', '/api/sessions/revoke-all', 'all=1'],
+  ] as const)(
+    'a form-encoded body on %s %s is answered 415',
+    async (method, url, payload) => {
+      app = await buildWholeApi();
+
+      const response = await app.inject({
+        method,
+        url,
+        headers: form,
+        payload,
+      });
+
+      expect(response.statusCode).toBe(415);
+      expect(response.json()).toMatchObject({
+        error: 'Unsupported Media Type',
+      });
+    },
+  );
+
+  test('a Twilio webhook still reads its form, signature and all', async () => {
+    const processInbound = vi
+      .spyOn(MessageWebhookService.prototype, 'processInboundEvent')
+      .mockResolvedValue({ outcome: 'processed' });
+    const fields = {
+      MessageSid: 'SMaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      From: '+15555550123',
+      To: '+15555550100',
+      Body: 'Hello there',
+      NumMedia: '0',
+    };
+    const url = '/webhooks/twilio/messages/inbound';
+    app = await buildWholeApi();
+
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: {
+        ...form,
+        'x-twilio-signature': twilio.getExpectedTwilioSignature(
+          testApiConfig.twilio?.authToken ?? '',
+          `${testApiConfig.publicUrl}${url}`,
+          fields,
+        ),
+      },
+      payload: new URLSearchParams(fields).toString(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(processInbound).toHaveBeenCalledWith(fields);
+  });
+
+  test('the voice fallback still reads its form, signature and all', async () => {
+    const fields = { CallSid: 'CAaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
+    const url = '/webhooks/twilio/fallback/voice';
+    app = await buildWholeApi();
+
+    const response = await app.inject({
+      method: 'POST',
+      url,
+      headers: {
+        ...form,
+        'x-twilio-signature': twilio.getExpectedTwilioSignature(
+          testApiConfig.twilio?.authToken ?? '',
+          `${testApiConfig.publicUrl}${url}`,
+          fields,
+        ),
+      },
+      payload: new URLSearchParams(fields).toString(),
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-type']).toContain('text/xml');
+  });
 });

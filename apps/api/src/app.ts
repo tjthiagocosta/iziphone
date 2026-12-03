@@ -1,5 +1,4 @@
 import cors from '@fastify/cors';
-import formbody from '@fastify/formbody';
 import Fastify from 'fastify';
 import { AuditLogService, SystemSettingsService } from './admin/index.js';
 import { authPlugin } from './auth/index.js';
@@ -60,7 +59,8 @@ export async function buildApp(config: ApiConfig) {
   fastify.setErrorHandler(apiErrorHandler);
 
   await fastify.register(cors, corsOptions(config.corsOrigins));
-  await fastify.register(formbody);
+  // No form bodies here: a page on any site can post one without asking
+  // first. The Twilio webhook routes register the parser for themselves.
 
   await fastify.register(prismaPlugin);
   await fastify.register(redisPlugin);

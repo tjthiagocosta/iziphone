@@ -7,7 +7,8 @@ import { authPlugin } from './plugin.js';
 
 const { getSession } = vi.hoisted(() => ({ getSession: vi.fn() }));
 
-vi.mock('./better-auth.js', () => ({
+vi.mock('./better-auth.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./better-auth.js')>()),
   createAuth: () => ({ api: { getSession } }),
 }));
 
@@ -83,6 +84,16 @@ async function buildGuardApp(
       return { by: request.user?.id ?? null };
     },
   );
+
+  app.get('/public', async () => {
+    handled.push('public');
+    return { ok: true };
+  });
+
+  app.post('/public', async () => {
+    handled.push('public write');
+    return { ok: true };
+  });
 
   await app.ready();
 
@@ -215,5 +226,95 @@ describe('the auth guards', () => {
       expect(response.json()).toEqual({ by: 'user-1' });
       expect(guard.handled).toEqual(['admin']);
     });
+  });
+
+  describe('a write that carries the session cookie', () => {
+    const cookie = 'iziphone.session_token=a-session-token.signature';
+
+    test('is refused from another site before any guard or handler runs', async () => {
+      getSession.mockResolvedValue(sessionFor('ADMIN'));
+      guard = await buildGuardApp({ deferResponses: true });
+
+      const response = await guard.app.inject({
+        method: 'POST',
+        url: '/admin',
+        headers: { cookie, origin: 'https://elsewhere.example.com' },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json()).toEqual({
+        error: 'Forbidden',
+        message: 'A change made with a session cookie must come from the app',
+      });
+      expect(guard.handled).toEqual([]);
+      expect(getSession).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['no origin', {}],
+      ['a null origin', { origin: 'null' }],
+    ])(
+      'is refused with %s, on a route with no guard too',
+      async (_label, headers) => {
+        guard = await buildGuardApp();
+
+        const response = await guard.app.inject({
+          method: 'POST',
+          url: '/public',
+          headers: { cookie: `__Secure-${cookie}`, ...headers },
+        });
+
+        expect(response.statusCode).toBe(403);
+        expect(guard.handled).toEqual([]);
+      },
+    );
+
+    test.each([
+      testApiConfig.corsOrigins[0] ?? '',
+      new URL(testApiConfig.publicUrl).origin,
+    ])('runs from a trusted origin (%s)', async (origin) => {
+      getSession.mockResolvedValue(sessionFor('ADMIN'));
+      guard = await buildGuardApp();
+
+      const response = await guard.app.inject({
+        method: 'POST',
+        url: '/admin',
+        headers: { cookie, origin },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(guard.handled).toEqual(['admin']);
+    });
+
+    test('a read with the cookie from another site is not held to it', async () => {
+      guard = await buildGuardApp();
+
+      const response = await guard.app.inject({
+        method: 'GET',
+        url: '/public',
+        headers: { cookie, origin: 'https://elsewhere.example.com' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(guard.handled).toEqual(['public']);
+    });
+  });
+
+  test('a write with the session in a header, no cookie and no origin runs', async () => {
+    getSession.mockResolvedValue(sessionFor('ADMIN'));
+    guard = await buildGuardApp();
+
+    const response = await guard.app.inject({
+      method: 'POST',
+      url: '/admin',
+      headers: { authorization: 'Bearer a-session-token.signature' },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(guard.handled).toEqual(['admin']);
+    const [lookup] = getSession.mock.calls[0] ?? [];
+    expect(lookup?.headers.get('authorization')).toBe(
+      'Bearer a-session-token.signature',
+    );
   });
 });

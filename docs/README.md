@@ -53,7 +53,8 @@ For developers.
 - [Browser tests](develop/browser-tests.md) — the web app in a real browser against fakes: running them and writing one
 - [Devices](develop/devices.md) — the phones a user is signed in on: the record, its two routes, its lifetime, its tokens
 - [Contributing](develop/contributing.md) — issue first, and where the full policy lives
-- [Reporting a security issue](develop/security.md) — report privately, never in an issue
+- [Security](develop/security.md) — how a request is authenticated, the cross-site rule, form bodies, and reporting a vulnerability privately
+- [A client that is not the web app](develop/clients.md) — signing in, carrying the session in a header, signing out
 - [Costs](develop/costs.md) — what Twilio and your bucket charge for
 
 ## Decisions

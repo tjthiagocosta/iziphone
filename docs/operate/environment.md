@@ -17,7 +17,7 @@ every variable with local defaults.
 | `BETTER_AUTH_SECRET` | api, call-controller | Session signing secret. Also signs the socket JWT. Generate with `openssl rand -base64 32` |
 | `BETTER_AUTH_URL` | api | Public URL of the API. Auth callbacks, Twilio messaging webhooks and media links are built on it |
 | `INTERNAL_API_TOKEN` | api, call-controller | Shared secret the call controller presents on the API's `/internal` routes. Generate with `openssl rand -base64 32` |
-| `CORS_ORIGIN` | api, call-controller | Allowed browser origin (the web app URL). Its first entry is also where invite and reset links point |
+| `CORS_ORIGIN` | api, call-controller | Allowed browser origin (the web app URL); a comma-separated list for more than one. Only a page on one of these origins (or on the API's own) may change anything with the session cookie: any other write that carries it is refused with 403. Give each entry as the browser sends its origin (`https://app.example.com`): it is matched exactly, with no wildcards. Its first entry is also where invite and reset links point |
 | `TRUST_PROXY` | api | Whom to believe about `X-Forwarded-For` when deciding a client's address. `false` (the default), `true`, or the proxies' addresses or CIDR ranges. See [Deploying](deploy.md) |
 | `SMTP_URL` | api | Optional. Where to send mail, as `smtp://user:pass@host:587` or `smtps://…`. Set it together with `EMAIL_FROM` |
 | `EMAIL_FROM` | api | Optional. The `From` header, e.g. `Phone system <no-reply@example.com>`. Without these two the API sends no mail and the admin console shows every link to copy |

@@ -1,4 +1,3 @@
-import formbody from '@fastify/formbody';
 import type { PrismaClient } from '@repo/db';
 import type { FastifyInstance } from 'fastify';
 import type { Redis } from 'ioredis';
@@ -65,29 +64,23 @@ function signed(payload: Record<string, string>) {
 }
 
 async function buildApp(lines?: string[]) {
-  return createApiRouteApp(
-    async (fastify) => {
-      await fastify.register(formbody);
-      await fastify.register(voiceFallbackRoutes);
-    },
-    {
-      db: unreachable<PrismaClient>('Postgres'),
-      redis: unreachable<Redis>('Redis'),
-      mediaStore: unreachable<MediaStore>('Object storage'),
-      ...(lines
-        ? {
-            logger: {
-              level: 'info',
-              stream: {
-                write(line: string) {
-                  lines.push(line);
-                },
+  return createApiRouteApp(voiceFallbackRoutes, {
+    db: unreachable<PrismaClient>('Postgres'),
+    redis: unreachable<Redis>('Redis'),
+    mediaStore: unreachable<MediaStore>('Object storage'),
+    ...(lines
+      ? {
+          logger: {
+            level: 'info',
+            stream: {
+              write(line: string) {
+                lines.push(line);
               },
             },
-          }
-        : {}),
-    },
-  );
+          },
+        }
+      : {}),
+  });
 }
 
 describe('buildVoiceFallbackTwiml', () => {

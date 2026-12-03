@@ -125,7 +125,7 @@ rules below refine them.
 - Validation at the HTTP boundary uses the Zod schemas in `packages/dto`. Add new request/response shapes there, not inline in routes.
 - Services hold logic, routes stay thin. Admin mutations write an audit log entry.
 - Redis channel names and cache key prefixes come from `packages/events`. Do not hard-code strings for them.
-- Twilio webhooks must go through the signature-validation preHandler. Any new webhook route needs it.
+- Twilio webhooks must go through the signature-validation preHandler. Any new webhook route needs it. In the API, form bodies are parsed only inside the Twilio webhook plugins, so a new one registers `@fastify/formbody` itself; every other route answers a form body with 415.
 
 ## Data and privacy rules
 

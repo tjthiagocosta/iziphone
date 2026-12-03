@@ -2,6 +2,7 @@ import { signJWT } from '@repo/events';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { authRateLimit } from '../infra/index.js';
 import { authenticatedUser } from './plugin.js';
+import { receivesSessionToken } from './session-transport.js';
 
 const HOP_BY_HOP_HEADERS = new Set([
   'accept-encoding',
@@ -52,13 +53,28 @@ function toFetchRequest(request: FastifyRequest, publicUrl: string): Request {
   return new Request(url, { method, headers, body });
 }
 
-async function forwardResponse(response: Response, reply: FastifyReply) {
+/**
+ * Headers of the auth library's answer that are not passed on as they are:
+ * cookies are set one by one below, and which headers a page may read is the
+ * CORS plugin's to say, not the library's.
+ */
+const HELD_BACK_HEADERS = new Set([
+  'set-cookie',
+  'access-control-expose-headers',
+]);
+
+async function forwardResponse(
+  response: Response,
+  reply: FastifyReply,
+  { handOverSessionToken }: { handOverSessionToken: boolean },
+) {
   reply.status(response.status);
 
   response.headers.forEach((value, key) => {
-    if (key.toLowerCase() !== 'set-cookie') {
-      reply.header(key, value);
-    }
+    const name = key.toLowerCase();
+    if (HELD_BACK_HEADERS.has(name)) return;
+    if (name === 'set-auth-token' && !handOverSessionToken) return;
+    reply.header(key, value);
   });
 
   const setCookies = response.headers.getSetCookie();
@@ -93,7 +109,12 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
       const response = await fastify.auth.handler(
         toFetchRequest(request, config.publicUrl),
       );
-      return await forwardResponse(response, reply);
+      return await forwardResponse(response, reply, {
+        handOverSessionToken: receivesSessionToken({
+          cookie: request.headers.cookie,
+          origin: request.headers.origin,
+        }),
+      });
     } catch (error) {
       fastify.log.error({ error }, 'Auth handler error');
       return reply.status(500).send({

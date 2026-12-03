@@ -475,7 +475,7 @@ registers is not replaced every second. See
 | Web app | [Next.js](https://nextjs.org) 16 (App Router), React 19, Tailwind CSS 4, [shadcn/ui](https://ui.shadcn.com) |
 | Browser telephony | [@twilio/voice-sdk](https://www.twilio.com/docs/voice/sdks/javascript) 2 |
 | API and call controller | [Fastify](https://fastify.dev) 5 |
-| Authentication | [Better Auth](https://www.better-auth.com) 1.7 (cookie sessions, HS256 JWT for the call controller) |
+| Authentication | [Better Auth](https://www.better-auth.com) 1.7 (sessions in a cookie or a bearer header, HS256 JWT for the call controller) |
 | Database | PostgreSQL 18 via [Prisma](https://www.prisma.io) 7 |
 | Cache, call event stream, pub/sub, routing state | Redis 8 via ioredis 6 |
 | Media storage | Any S3-compatible bucket via `@aws-sdk/client-s3` 3 (MinIO in development) |
