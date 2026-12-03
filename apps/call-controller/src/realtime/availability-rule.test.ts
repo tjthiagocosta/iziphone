@@ -1,5 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import { decideAvailability } from './availability-rule.js';
+import {
+  decideAvailability,
+  doNotDisturbInForce,
+} from './availability-rule.js';
 
 const free = { sockets: 1, doNotDisturb: false, calls: [] };
 
@@ -38,5 +41,29 @@ describe('decideAvailability', () => {
     expect(decideAvailability({ ...free, calls: ['CA1', 'CA2'] }, 'CA1')).toBe(
       'busy',
     );
+  });
+});
+
+describe('doNotDisturbInForce', () => {
+  const now = Date.parse('2026-12-03T15:00:00.000Z');
+
+  test('a do not disturb that is off holds nothing back', () => {
+    expect(doNotDisturbInForce(null, now)).toBe(false);
+  });
+
+  test('one with no end holds for as long as it is on', () => {
+    expect(doNotDisturbInForce({ endsAt: null }, now)).toBe(true);
+  });
+
+  test('one whose end is still to come holds', () => {
+    expect(doNotDisturbInForce({ endsAt: now + 1 }, now)).toBe(true);
+  });
+
+  test('one whose end has passed no longer holds, though nothing turned it off', () => {
+    expect(doNotDisturbInForce({ endsAt: now - 1 }, now)).toBe(false);
+  });
+
+  test('one no longer holds at the very moment it ends', () => {
+    expect(doNotDisturbInForce({ endsAt: now }, now)).toBe(false);
   });
 });

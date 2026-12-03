@@ -6,6 +6,8 @@ import {
   type AvailabilityLookupResponse,
   type CallControlRefusal,
   type CallParties,
+  type DoNotDisturb,
+  DoNotDisturbDurationSchema,
   DoNotDisturbSchema,
   HoldCallSchema,
   type OutboundGrantRefusal,
@@ -65,7 +67,7 @@ export interface AvailabilityLookup {
   ownAvailability(userId: string): Promise<OwnAvailabilityResponse>;
   setDoNotDisturb(
     userId: string,
-    on: boolean,
+    request: DoNotDisturb,
   ): Promise<OwnAvailabilityResponse>;
 }
 
@@ -442,16 +444,17 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
       if (!body.success) {
         return reply.status(400).send({
           error: 'Bad Request',
-          message: 'doNotDisturb must be a boolean',
+          message: `doNotDisturb must be a boolean, and duration one of ${DoNotDisturbDurationSchema.options.join(', ')}`,
         });
       }
 
-      const own = await availability.setDoNotDisturb(
-        user.id,
-        body.data.doNotDisturb,
-      );
+      const own = await availability.setDoNotDisturb(user.id, body.data);
       request.log.info(
-        { userId: user.id, doNotDisturb: own.doNotDisturb },
+        {
+          userId: user.id,
+          doNotDisturb: own.doNotDisturb,
+          doNotDisturbUntil: own.doNotDisturbUntil,
+        },
         'Changed do not disturb',
       );
       return own satisfies OwnAvailabilityResponse;

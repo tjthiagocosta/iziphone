@@ -3,6 +3,8 @@ import {
   AnswerOfferResponseSchema,
   type CallParties,
   CallPartiesSchema,
+  type DoNotDisturb,
+  DoNotDisturbDurationSchema,
   type IncomingCall,
   type OwnAvailabilityResponse,
   RingingOffersResponseSchema,
@@ -109,6 +111,7 @@ function buildFlow() {
 const ownAvailability: OwnAvailabilityResponse = {
   availability: { userId: 'user-1', state: 'available', revision: 4 },
   doNotDisturb: false,
+  doNotDisturbUntil: null,
 };
 
 function buildAvailability() {
@@ -126,14 +129,18 @@ function buildAvailability() {
     setDoNotDisturb: vi.fn(
       async (
         _userId: string,
-        on: boolean,
+        request: DoNotDisturb,
       ): Promise<OwnAvailabilityResponse> => ({
         availability: {
           userId: 'user-1',
-          state: on ? 'dnd' : 'available',
+          state: request.doNotDisturb ? 'dnd' : 'available',
           revision: 5,
         },
-        doNotDisturb: on,
+        doNotDisturb: request.doNotDisturb,
+        doNotDisturbUntil:
+          request.doNotDisturb && request.duration
+            ? '2026-12-03T16:00:00.000Z'
+            : null,
       }),
     ),
   };
@@ -1082,10 +1089,92 @@ describe('voiceRoutes', () => {
       expect(response.json()).toEqual({
         availability: { userId: 'user-1', state: 'dnd', revision: 5 },
         doNotDisturb: true,
+        doNotDisturbUntil: null,
       });
       expect(availability.setDoNotDisturb).toHaveBeenCalledExactlyOnceWith(
         'user-1',
-        true,
+        { doNotDisturb: true },
+      );
+    });
+
+    test('turns do not disturb off', async () => {
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/api/voice/availability/me/do-not-disturb',
+        headers: { authorization },
+        payload: { doNotDisturb: false },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({ doNotDisturb: false });
+      expect(availability.setDoNotDisturb).toHaveBeenCalledExactlyOnceWith(
+        'user-1',
+        { doNotDisturb: false },
+      );
+    });
+
+    test.each(DoNotDisturbDurationSchema.options)(
+      'turns do not disturb on for %s',
+      async (duration) => {
+        const response = await app.inject({
+          method: 'PUT',
+          url: '/api/voice/availability/me/do-not-disturb',
+          headers: { authorization },
+          payload: { doNotDisturb: true, duration },
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({
+          doNotDisturb: true,
+          doNotDisturbUntil: '2026-12-03T16:00:00.000Z',
+        });
+        expect(availability.setDoNotDisturb).toHaveBeenCalledExactlyOnceWith(
+          'user-1',
+          { doNotDisturb: true, duration },
+        );
+      },
+    );
+
+    test.each([
+      ['a duration not offered', '45m'],
+      ['a number of minutes', 90],
+      ['a moment', '2026-12-03T16:00:00.000Z'],
+    ])('answers 400 to do not disturb for %s', async (_name, duration) => {
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/api/voice/availability/me/do-not-disturb',
+        headers: { authorization },
+        payload: { doNotDisturb: true, duration },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(availability.setDoNotDisturb).not.toHaveBeenCalled();
+    });
+
+    test('answers 400 to turning do not disturb off with a duration not offered', async () => {
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/api/voice/availability/me/do-not-disturb',
+        headers: { authorization },
+        payload: { doNotDisturb: false, duration: 'bogus' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(availability.setDoNotDisturb).not.toHaveBeenCalled();
+    });
+
+    test('turns do not disturb off when an offered duration comes with it, ignoring it', async () => {
+      const response = await app.inject({
+        method: 'PUT',
+        url: '/api/voice/availability/me/do-not-disturb',
+        headers: { authorization },
+        payload: { doNotDisturb: false, duration: '1h' },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(availability.setDoNotDisturb).toHaveBeenCalledExactlyOnceWith(
+        'user-1',
+        { doNotDisturb: false },
       );
     });
 

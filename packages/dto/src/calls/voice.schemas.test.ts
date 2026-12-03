@@ -5,11 +5,14 @@ import {
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   CallControlRefusalSchema,
+  DO_NOT_DISTURB_DURATION_MS,
+  DoNotDisturbDurationSchema,
   DoNotDisturbSchema,
   HoldCallSchema,
   OutboundGrantRefusalSchema,
   OutboundGrantRequestSchema,
   OutboundGrantResponseSchema,
+  OwnAvailabilityResponseSchema,
   RingingOffersResponseSchema,
   TransferCallSchema,
   VoiceCallPartyResponseSchema,
@@ -408,8 +411,84 @@ describe('availability', () => {
     expect(DoNotDisturbSchema.parse({ doNotDisturb: true })).toEqual({
       doNotDisturb: true,
     });
+    expect(DoNotDisturbSchema.parse({ doNotDisturb: false })).toEqual({
+      doNotDisturb: false,
+    });
     expect(DoNotDisturbSchema.safeParse({ doNotDisturb: 'on' }).success).toBe(
       false,
     );
+  });
+
+  test.each(DoNotDisturbDurationSchema.options)(
+    'do not disturb can be turned on for %s',
+    (duration) => {
+      expect(
+        DoNotDisturbSchema.parse({ doNotDisturb: true, duration }),
+      ).toEqual({ doNotDisturb: true, duration });
+    },
+  );
+
+  test('do not disturb is turned on only for one of the offered durations', () => {
+    for (const duration of ['45m', 90, '', null]) {
+      expect(
+        DoNotDisturbSchema.safeParse({ doNotDisturb: true, duration }).success,
+      ).toBe(false);
+    }
+  });
+
+  test('turning do not disturb off carries no duration', () => {
+    expect(
+      DoNotDisturbSchema.parse({ doNotDisturb: false, duration: '1h' }),
+    ).toEqual({ doNotDisturb: false });
+  });
+
+  test('turning do not disturb off still refuses a duration not offered', () => {
+    for (const duration of ['bogus', '45m', 90, null]) {
+      expect(
+        DoNotDisturbSchema.safeParse({ doNotDisturb: false, duration }).success,
+      ).toBe(false);
+    }
+  });
+
+  test('the durations last from half an hour to a week', () => {
+    expect(DO_NOT_DISTURB_DURATION_MS).toEqual({
+      '30m': 30 * 60_000,
+      '1h': 60 * 60_000,
+      '2h': 2 * 60 * 60_000,
+      '4h': 4 * 60 * 60_000,
+      '24h': 24 * 60 * 60_000,
+      '1w': 7 * 24 * 60 * 60_000,
+    });
+  });
+
+  test('the own availability says when do not disturb ends, or null', () => {
+    const availability = { userId: 'user-1', state: 'dnd', revision: 3 };
+    expect(
+      OwnAvailabilityResponseSchema.parse({
+        availability,
+        doNotDisturb: true,
+        doNotDisturbUntil: '2026-12-03T15:45:00.000Z',
+      }).doNotDisturbUntil,
+    ).toBe('2026-12-03T15:45:00.000Z');
+    expect(
+      OwnAvailabilityResponseSchema.parse({
+        availability,
+        doNotDisturb: true,
+        doNotDisturbUntil: null,
+      }).doNotDisturbUntil,
+    ).toBeNull();
+    expect(
+      OwnAvailabilityResponseSchema.safeParse({
+        availability,
+        doNotDisturb: true,
+        doNotDisturbUntil: 'in an hour',
+      }).success,
+    ).toBe(false);
+    expect(
+      OwnAvailabilityResponseSchema.safeParse({
+        availability,
+        doNotDisturb: true,
+      }).success,
+    ).toBe(false);
   });
 });

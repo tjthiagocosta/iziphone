@@ -53,7 +53,8 @@ telephony service, the call flow the webhooks drive, the pure rules of an
 inbound call's ring (`ring.ts`: no call is placed to ring a softphone for a
 call from outside; the offer on the socket is the ring), the voice and webhook
 routes and the Redis command and event bridges, `realtime/` the Socket.IO
-server, its auth, presence, availability (do not disturb, the per-user call
+server, its auth, presence, availability (do not disturb and the sweep that
+turns a timed one off, the per-user call
 claims and the pure rule over them) and the call-ended broadcast, and `health/` the
 health routes. `calls` never imports `realtime`; `app.ts` passes it in behind
 the `CallRealtime` interface.

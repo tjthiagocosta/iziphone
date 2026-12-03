@@ -1,6 +1,6 @@
 'use client';
 
-import type { UserAvailability } from '@repo/dto';
+import type { DoNotDisturb, OwnAvailabilityEvent } from '@repo/dto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   fetchOwnAvailability,
@@ -25,12 +25,15 @@ export interface OwnAvailabilityState {
    * said, again after each reconnect, and while a read of it has failed.
    */
   doNotDisturb: boolean | null;
+  /** When do not disturb ends; null while it is off, unknown, or has no end. */
+  doNotDisturbUntil: string | null;
   isChangingDoNotDisturb: boolean;
   /** Why do not disturb could not be read, or the last switch failed. */
   doNotDisturbError: string | null;
-  setDoNotDisturb: (on: boolean) => void;
+  /** Turn it on, until turned off or for one of the durations, or off. */
+  setDoNotDisturb: (request: DoNotDisturb) => void;
   /** For each `user_availability` the socket delivers. */
-  applyEvent: (event: UserAvailability) => void;
+  applyEvent: (event: OwnAvailabilityEvent) => void;
   /**
    * Forget what was known and read it afresh. The socket asks each time it
    * connects, because what was known may be from before a restart of the
@@ -72,7 +75,7 @@ export function useOwnAvailability({
   }, [userId]);
 
   const applyEvent = useCallback(
-    (event: UserAvailability) => {
+    (event: OwnAvailabilityEvent) => {
       if (event.userId === userId) {
         setOwn((current) => applyOwnEvent(current, event));
       }
@@ -104,14 +107,14 @@ export function useOwnAvailability({
       );
   }, []);
 
-  const setDoNotDisturb = useCallback((on: boolean) => {
+  const setDoNotDisturb = useCallback((request: DoNotDisturb) => {
     const generation = generationRef.current;
     setIsChangingDoNotDisturb(true);
     setDoNotDisturbError(null);
 
     getRealtimeTokenRef
       .current()
-      .then((token) => requestDoNotDisturb(token, on))
+      .then((token) => requestDoNotDisturb(token, request))
       .then(
         (answer) => {
           if (generation === generationRef.current) {
@@ -132,6 +135,7 @@ export function useOwnAvailability({
 
   return {
     doNotDisturb: own?.doNotDisturb ?? null,
+    doNotDisturbUntil: own?.doNotDisturbUntil ?? null,
     isChangingDoNotDisturb,
     doNotDisturbError,
     setDoNotDisturb,

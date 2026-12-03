@@ -67,7 +67,12 @@ export class Softphone {
   constructor(private readonly page: Page) {}
 
   /** The status dot in the navbar, by what it says. */
-  status(label: 'Online - Ready to receive calls' | 'Connecting...') {
+  status(
+    label:
+      | 'Online - Ready to receive calls'
+      | 'Connecting...'
+      | `Do not disturb - Calls will not ring here ${string}`,
+  ) {
     return this.page.getByRole('button', { name: label });
   }
 
@@ -295,6 +300,7 @@ function answerAsSignedInAgent(api: FakeApi): void {
     ok(OwnAvailabilityResponseSchema, {
       availability: { userId: agent.id, state: 'available', revision: 1 },
       doNotDisturb: false,
+      doNotDisturbUntil: null,
     }),
   );
   api.answer(

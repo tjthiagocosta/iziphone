@@ -2,7 +2,9 @@ import type { Redis } from 'ioredis';
 import { vi } from 'vitest';
 import {
   CLAIM_SCRIPT,
+  DO_NOT_DISTURB_DUE_SCRIPT,
   DO_NOT_DISTURB_SCRIPT,
+  END_DO_NOT_DISTURB_SCRIPT,
   MARK_CHANGED_SCRIPT,
   READ_AVAILABILITY_SCRIPT,
   RECORD_ELIGIBILITY_SCRIPT,
@@ -53,7 +55,8 @@ export function createFakeAvailabilityRedis() {
   const scripts = new Map<string, (keys: string[], args: string[]) => unknown>([
     [
       READ_AVAILABILITY_SCRIPT,
-      (keys, [lifetime]) =>
+      (keys, [lifetime]) => [
+        clock.now,
         pairsOf(keys).map(({ userKey, claimsKey }) => {
           const hash = hashAt(userKey);
           const oldest = clock.now - Number(lifetime);
@@ -65,8 +68,10 @@ export function createFakeAvailabilityRedis() {
             hash.get('dnd') ?? '',
             hash.get('availableSince') ?? '',
             calls,
+            hash.get('dndUntil') ?? '',
           ];
         }),
+      ],
     ],
     [
       CLAIM_SCRIPT,
@@ -108,14 +113,58 @@ export function createFakeAvailabilityRedis() {
     [MARK_CHANGED_SCRIPT, ([userKey = '']) => bumpRevision(userKey)],
     [
       DO_NOT_DISTURB_SCRIPT,
-      ([userKey = ''], [on]) => {
+      ([userKey = '', endsKey = ''], [userId = '', on, lastsMs]) => {
         const hash = hashAt(userKey);
-        if (hash.has('dnd') === (on === '1')) {
+        const ends = sortedSetAt(endsKey);
+        const unchanged =
+          on !== '1'
+            ? !hash.has('dnd')
+            : lastsMs === '' && hash.has('dnd') && !hash.has('dndUntil');
+        if (unchanged) {
           return [Number(hash.get('revision') ?? '0'), 0];
         }
-        if (on === '1') hash.set('dnd', '1');
-        else hash.delete('dnd');
+        if (on !== '1') {
+          hash.delete('dnd');
+          hash.delete('dndUntil');
+          ends.delete(userId);
+        } else if (lastsMs === '') {
+          hash.set('dnd', '1');
+          hash.delete('dndUntil');
+          ends.delete(userId);
+        } else {
+          const endsAt = clock.now + Number(lastsMs);
+          hash.set('dnd', '1');
+          hash.set('dndUntil', String(endsAt));
+          ends.set(userId, endsAt);
+        }
         return [bumpRevision(userKey), 1];
+      },
+    ],
+    [
+      DO_NOT_DISTURB_DUE_SCRIPT,
+      ([endsKey = ''], [limit]) => [
+        clock.now,
+        [...sortedSetAt(endsKey)]
+          .filter(([, endsAt]) => endsAt <= clock.now)
+          .sort(([, a], [, b]) => a - b)
+          .slice(0, Number(limit))
+          .flatMap(([userId, endsAt]) => [userId, String(endsAt)]),
+      ],
+    ],
+    [
+      END_DO_NOT_DISTURB_SCRIPT,
+      ([userKey = '', endsKey = ''], [userId = '', endsAt]) => {
+        const ends = sortedSetAt(endsKey);
+        if (ends.get(userId) === Number(endsAt)) {
+          ends.delete(userId);
+        }
+        const hash = hashAt(userKey);
+        if (hash.get('dndUntil') !== endsAt) {
+          return 0;
+        }
+        hash.delete('dnd');
+        hash.delete('dndUntil');
+        return bumpRevision(userKey);
       },
     ],
     [
@@ -163,6 +212,7 @@ export function createFakeAvailabilityRedis() {
     redis: redis as unknown as Redis,
     clock,
     hashes,
+    sortedSets,
     /** Run something after the next claim was decided and before it is taken, once. */
     beforeNextClaim(hook: () => Promise<void>) {
       beforeNextClaim = hook;

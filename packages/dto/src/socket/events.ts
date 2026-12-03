@@ -10,8 +10,8 @@ import type {
   CallTransferOutcome,
   IncomingCall,
   MessageActivity,
+  OwnAvailabilityEvent,
   SocketError,
-  UserAvailability,
   UserSocketRegistration,
 } from './payloads.js';
 
@@ -28,7 +28,7 @@ export interface ServerToClientEvents {
   call_transfer_outcome: (data: CallTransferOutcome) => void;
   call_parties: (data: CallParties) => void;
   message_activity: (data: MessageActivity) => void;
-  user_availability: (data: UserAvailability) => void;
+  user_availability: (data: OwnAvailabilityEvent) => void;
   'auth:refreshed': (data: AuthRefreshed) => void;
   error: (data: SocketError) => void;
 }

@@ -1,7 +1,14 @@
+import {
+  DO_NOT_DISTURB_DURATION_MS,
+  DoNotDisturbDurationSchema,
+} from '@repo/dto';
 import { AVAILABILITY } from '@repo/events';
 import { describe, expect, test, vi } from 'vitest';
 import { createFakeAvailabilityRedis } from '../test/fake-availability-redis.js';
 import { AvailabilityStore } from './availability-store.js';
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 
 function buildStore() {
   const fake = createFakeAvailabilityRedis();
@@ -15,7 +22,7 @@ describe('AvailabilityStore', () => {
     await expect(store.read('user-1')).resolves.toEqual({
       userId: 'user-1',
       revision: 0,
-      doNotDisturb: false,
+      doNotDisturb: null,
       calls: [],
       availableSince: null,
     });
@@ -24,14 +31,17 @@ describe('AvailabilityStore', () => {
   test('reads many users in one trip, in the order asked', async () => {
     const { store, redis } = buildStore();
     await store.claim('user-2', 'CAcall1', null);
-    await store.setDoNotDisturb('user-3', true);
+    await store.setDoNotDisturb('user-3', { on: true, lastsMs: null });
     const trips = vi.mocked(redis.eval).mock.calls.length;
 
     const users = await store.readMany(['user-3', 'user-1', 'user-2']);
 
     expect(vi.mocked(redis.eval).mock.calls.length).toBe(trips + 1);
     expect(users).toEqual([
-      expect.objectContaining({ userId: 'user-3', doNotDisturb: true }),
+      expect.objectContaining({
+        userId: 'user-3',
+        doNotDisturb: { endsAt: null },
+      }),
       expect.objectContaining({ userId: 'user-1', revision: 0, calls: [] }),
       expect.objectContaining({ userId: 'user-2', calls: ['CAcall1'] }),
     ]);
@@ -78,7 +88,7 @@ describe('AvailabilityStore', () => {
 
     test('a claim without an expected revision is taken whatever the revision', async () => {
       const { store } = buildStore();
-      await store.setDoNotDisturb('user-1', true);
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: null });
 
       await expect(store.claim('user-1', 'CAcall1', null)).resolves.toEqual({
         revision: 2,
@@ -213,34 +223,209 @@ describe('AvailabilityStore', () => {
     test('turning it on or off moves the revision on only when it changes', async () => {
       const { store } = buildStore();
 
-      await expect(store.setDoNotDisturb('user-1', true)).resolves.toEqual({
+      await expect(
+        store.setDoNotDisturb('user-1', { on: true, lastsMs: null }),
+      ).resolves.toEqual({
         revision: 1,
         changed: true,
       });
-      await expect(store.setDoNotDisturb('user-1', true)).resolves.toEqual({
+      await expect(
+        store.setDoNotDisturb('user-1', { on: true, lastsMs: null }),
+      ).resolves.toEqual({
         revision: 1,
         changed: false,
       });
-      await expect(store.setDoNotDisturb('user-1', false)).resolves.toEqual({
+      await expect(
+        store.setDoNotDisturb('user-1', { on: false }),
+      ).resolves.toEqual({
         revision: 2,
         changed: true,
       });
       await expect(store.read('user-1')).resolves.toMatchObject({
-        doNotDisturb: false,
+        doNotDisturb: null,
       });
     });
 
     test('stays on while calls claim and release the user', async () => {
       const { store } = buildStore();
-      await store.setDoNotDisturb('user-1', true);
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: null });
 
       await store.claim('user-1', 'CAcall1', null);
       await store.release('user-1', 'CAcall1');
 
       await expect(store.read('user-1')).resolves.toMatchObject({
-        doNotDisturb: true,
+        doNotDisturb: { endsAt: null },
         calls: [],
       });
+    });
+  });
+
+  describe('do not disturb for a while', () => {
+    test.each(DoNotDisturbDurationSchema.options)(
+      "turned on for %s, it ends that long from now on Redis's clock",
+      async (duration) => {
+        const { store, clock } = buildStore();
+        const lastsMs = DO_NOT_DISTURB_DURATION_MS[duration];
+
+        await expect(
+          store.setDoNotDisturb('user-1', { on: true, lastsMs }),
+        ).resolves.toEqual({ revision: 1, changed: true });
+
+        await expect(store.read('user-1')).resolves.toMatchObject({
+          revision: 1,
+          doNotDisturb: { endsAt: clock.now + lastsMs },
+        });
+      },
+    );
+
+    test('choosing another duration replaces the end, counted from now', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+      clock.now += 10 * MINUTE;
+
+      await expect(
+        store.setDoNotDisturb('user-1', { on: true, lastsMs: 30 * MINUTE }),
+      ).resolves.toEqual({ revision: 2, changed: true });
+
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        doNotDisturb: { endsAt: clock.now + 30 * MINUTE },
+      });
+      clock.now += 30 * MINUTE;
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([
+        { userId: 'user-1', endsAt: clock.now },
+      ]);
+    });
+
+    test('choosing until it is turned off takes the end away', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+
+      await expect(
+        store.setDoNotDisturb('user-1', { on: true, lastsMs: null }),
+      ).resolves.toEqual({ revision: 2, changed: true });
+
+      clock.now += 2 * HOUR;
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        doNotDisturb: { endsAt: null },
+      });
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([]);
+    });
+
+    test('turning it off ends it at once, and leaves nothing for the sweep', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+
+      await expect(
+        store.setDoNotDisturb('user-1', { on: false }),
+      ).resolves.toEqual({ revision: 2, changed: true });
+
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        doNotDisturb: null,
+      });
+      clock.now += 2 * HOUR;
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([]);
+    });
+
+    test('is read as off from its end on, before anything turned it off', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+
+      clock.now += HOUR - 1;
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        doNotDisturb: { endsAt: clock.now + 1 },
+      });
+
+      clock.now += 1;
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        revision: 1,
+        doNotDisturb: null,
+      });
+    });
+
+    test('a claim decided on a user whose end passed unswept is taken', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+      clock.now += HOUR;
+      const { revision } = await store.read('user-1');
+
+      await expect(store.claim('user-1', 'CAcall1', revision)).resolves.toEqual(
+        { revision: revision + 1, added: true },
+      );
+    });
+
+    test('the sweep finds only the ends that have come, soonest first', async () => {
+      const { store, clock } = buildStore();
+      const start = clock.now;
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: 2 * HOUR });
+      await store.setDoNotDisturb('user-2', { on: true, lastsMs: HOUR });
+      await store.setDoNotDisturb('user-3', { on: true, lastsMs: 4 * HOUR });
+      await store.setDoNotDisturb('user-4', { on: true, lastsMs: null });
+
+      clock.now += 2 * HOUR;
+
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([
+        { userId: 'user-2', endsAt: start + HOUR },
+        { userId: 'user-1', endsAt: start + 2 * HOUR },
+      ]);
+      await expect(store.endedDoNotDisturbs(1)).resolves.toEqual([
+        { userId: 'user-2', endsAt: start + HOUR },
+      ]);
+    });
+
+    test('turning it off at its end moves the revision on once, however often it is asked', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+      clock.now += HOUR;
+      const [ended] = await store.endedDoNotDisturbs(10);
+      if (!ended) throw new Error('The end was not found');
+
+      await expect(store.endDoNotDisturb('user-1', ended.endsAt)).resolves.toBe(
+        2,
+      );
+      await expect(
+        store.endDoNotDisturb('user-1', ended.endsAt),
+      ).resolves.toBeNull();
+
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        revision: 2,
+        doNotDisturb: null,
+      });
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([]);
+    });
+
+    test('an end the user replaced since the sweep read it is left alone', async () => {
+      const { store, clock } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+      clock.now += HOUR;
+      const [ended] = await store.endedDoNotDisturbs(10);
+      if (!ended) throw new Error('The end was not found');
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+
+      await expect(
+        store.endDoNotDisturb('user-1', ended.endsAt),
+      ).resolves.toBeNull();
+
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        revision: 2,
+        doNotDisturb: { endsAt: clock.now + HOUR },
+      });
+      clock.now += HOUR;
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([
+        { userId: 'user-1', endsAt: clock.now },
+      ]);
+    });
+
+    test('is forgotten with everything else when Redis is flushed', async () => {
+      const { store, hashes, sortedSets } = buildStore();
+      await store.setDoNotDisturb('user-1', { on: true, lastsMs: HOUR });
+
+      hashes.clear();
+      sortedSets.clear();
+
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        doNotDisturb: null,
+      });
+      await expect(store.endedDoNotDisturbs(10)).resolves.toEqual([]);
     });
   });
 

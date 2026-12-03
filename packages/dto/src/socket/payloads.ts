@@ -198,16 +198,26 @@ export const AvailabilityStateSchema = z.enum([
 ]);
 
 /**
- * A user's availability, sent to that user's own softphones whenever it
- * changes. Nothing about the call that made them busy travels with it.
- * `revision` only grows: a softphone keeps the highest it has applied and
- * drops anything older, and reads a snapshot on every (re)connect, because a
- * change sent while it was away is not sent again.
+ * A user's availability, as the transfer and add pickers read a teammate's.
+ * Nothing about the call that made them busy travels with it. `revision`
+ * only grows: a softphone keeps the highest it has applied and drops
+ * anything older.
  */
 export const UserAvailabilitySchema = z.object({
   userId: EntityIdSchema,
   state: AvailabilityStateSchema,
   revision: z.number().int().nonnegative(),
+});
+
+/**
+ * A user's availability, sent to that user's own softphones whenever it
+ * changes, with when their do not disturb ends (null while it is off or
+ * lasts until turned off), which only they are told. A softphone reads a
+ * snapshot on every (re)connect, because a change sent while it was away is
+ * not sent again.
+ */
+export const OwnAvailabilityEventSchema = UserAvailabilitySchema.extend({
+  doNotDisturbUntil: IsoDateTimeSchema.nullable(),
 });
 
 export const AuthRefreshedSchema = z.object({
@@ -264,6 +274,7 @@ export type AvailabilityState = z.infer<typeof AvailabilityStateSchema>;
 /** Why a user cannot be offered a call: every state but `available`. */
 export type UnavailableReason = Exclude<AvailabilityState, 'available'>;
 export type UserAvailability = z.infer<typeof UserAvailabilitySchema>;
+export type OwnAvailabilityEvent = z.infer<typeof OwnAvailabilityEventSchema>;
 export type AuthRefreshed = z.infer<typeof AuthRefreshedSchema>;
 export type SocketError = z.infer<typeof SocketErrorSchema>;
 export type UserSocketRegistration = z.infer<

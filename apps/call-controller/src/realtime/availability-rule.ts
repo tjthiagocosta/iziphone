@@ -8,6 +8,27 @@ import type { AvailabilityState } from '@repo/dto';
  * can never disagree.
  */
 
+/** A do not disturb that was turned on, as Redis keeps it. */
+export interface StoredDoNotDisturb {
+  /** When it ends, in ms on Redis's clock; null while it lasts until turned off. */
+  endsAt: number | null;
+}
+
+/**
+ * Whether a do not disturb holds at `now` (ms on Redis's clock). One with an
+ * end holds until that moment and not from it on, whether or not anything
+ * has turned it off yet: a sweep only tells the user, it never decides.
+ */
+export function doNotDisturbInForce(
+  stored: StoredDoNotDisturb | null,
+  now: number,
+): boolean {
+  if (stored === null) {
+    return false;
+  }
+  return stored.endsAt === null || now < stored.endsAt;
+}
+
 export interface AvailabilityFacts {
   /** How many of the user's softphones are connected. */
   sockets: number;

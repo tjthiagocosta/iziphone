@@ -51,6 +51,7 @@ would otherwise ask "why not the obvious way?".
 | [0036](0036-a-send-twilio-turned-away-for-the-moment-reads-message-failed.md) | A send Twilio turned away for the moment reads "Message failed" | 2026-12-03 |
 | [0037](0037-a-number-can-leave-iziphone-and-stay-on-the-account.md) | A number can leave iziphone and stay on the Twilio account | 2026-12-03 |
 | [0038](0038-a-call-names-an-outside-number-that-was-added-to-it.md) | A call names an outside number that was added to it | 2026-12-03 |
+| [0042](0042-do-not-disturb-for-a-while.md) | Do not disturb for a while | 2026-12-03 |
 
 ## Writing one
 

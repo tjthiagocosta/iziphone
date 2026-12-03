@@ -2,6 +2,7 @@ import type { Server as HttpServer } from 'node:http';
 import type {
   CallParties,
   CallTransferOutcome,
+  DoNotDisturb,
   IncomingCall,
   OwnAvailabilityResponse,
   UserAvailability,
@@ -16,6 +17,10 @@ import {
   startCallEndedBroadcaster,
 } from './call-ended-broadcaster.js';
 import { createCallNotices } from './call-notices.js';
+import {
+  type DoNotDisturbSweep,
+  startDoNotDisturbSweep,
+} from './do-not-disturb-sweep.js';
 import {
   type MessageActivityRelay,
   startMessageActivityRelay,
@@ -48,10 +53,13 @@ export interface Realtime {
   /** Where each of these users stands now. */
   availabilityOf(userIds: string[]): Promise<UserAvailability[]>;
   ownAvailability(userId: string): Promise<OwnAvailabilityResponse>;
-  /** Turn do not disturb on or off for all of the user's softphones. */
+  /**
+   * Turn do not disturb on, until turned off or for one of the offered
+   * durations, or off, for all of the user's softphones.
+   */
   setDoNotDisturb(
     userId: string,
-    on: boolean,
+    request: DoNotDisturb,
   ): Promise<OwnAvailabilityResponse>;
   /** Remember users who must hear that the call ended without being offered it. */
   trackCallParticipants(
@@ -68,8 +76,9 @@ export interface Realtime {
   /** Tell these users' softphones that the call no longer rings them. */
   withdrawOffer(userIds: string[], conversationUuid: string): Promise<void>;
   /**
-   * Start listening for the channels whose only audience is the browsers:
-   * `call:ended` and `message:activity`. Call once the app is ready.
+   * Start listening for the channels whose only audience is the browsers
+   * (`call:ended` and `message:activity`), and sweeping for do not disturbs
+   * that ran out. Call once the app is ready.
    */
   start(): Promise<void>;
   close(): Promise<void>;
@@ -100,6 +109,7 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
   const notices = createCallNotices({ io: server.io, presence });
   let broadcaster: CallEndedBroadcaster | null = null;
   let messageActivity: MessageActivityRelay | null = null;
+  let doNotDisturbSweep: DoNotDisturbSweep | null = null;
 
   server.io.use(createSocketAuthMiddleware(deps.authSecret, deps.log));
   registerSocketHandlers(server.io, {
@@ -121,7 +131,8 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
       availability.renew(conversationUuid, userIds),
     availabilityOf: (userIds) => availability.availabilityOf(userIds),
     ownAvailability: (userId) => availability.ownAvailability(userId),
-    setDoNotDisturb: (userId, on) => availability.setDoNotDisturb(userId, on),
+    setDoNotDisturb: (userId, request) =>
+      availability.setDoNotDisturb(userId, request),
 
     trackCallParticipants(conversationUuid, userIds) {
       return presence.addCallParticipants(conversationUuid, userIds);
@@ -147,9 +158,15 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
         presence,
         log: deps.log,
       });
+      doNotDisturbSweep = startDoNotDisturbSweep({
+        availability,
+        log: deps.log,
+      });
     },
 
     async close() {
+      doNotDisturbSweep?.stop();
+      doNotDisturbSweep = null;
       await broadcaster?.close();
       broadcaster = null;
       await messageActivity?.close();

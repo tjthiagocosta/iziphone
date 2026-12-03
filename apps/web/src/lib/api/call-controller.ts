@@ -267,17 +267,20 @@ export function fetchOwnAvailability(
   });
 }
 
-/** Turns do not disturb on or off on every device of the user. */
+/**
+ * Turns do not disturb on, until turned off or for one of the offered
+ * durations, or off, on every device of the user.
+ */
 export function requestDoNotDisturb(
   realtimeToken: string,
-  doNotDisturb: boolean,
+  request: DoNotDisturb,
 ): Promise<OwnAvailabilityResponse> {
   return requestCallController(
     '/api/voice/availability/me/do-not-disturb',
     realtimeToken,
     {
       method: 'PUT',
-      body: { doNotDisturb } satisfies DoNotDisturb,
+      body: request,
       schema: OwnAvailabilityResponseSchema,
     },
   );

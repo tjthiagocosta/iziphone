@@ -1,8 +1,10 @@
-import type {
-  IncomingCall,
-  OwnAvailabilityResponse,
-  UnavailableReason,
-  UserAvailability,
+import {
+  DO_NOT_DISTURB_DURATION_MS,
+  type DoNotDisturb,
+  type IncomingCall,
+  type OwnAvailabilityResponse,
+  type UnavailableReason,
+  type UserAvailability,
 } from '@repo/dto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { CallOffer } from '../calls/index.js';
@@ -166,23 +168,67 @@ export class AvailabilityService {
 
     return {
       availability: availabilityFrom(stored, sockets.get(userId)?.length ?? 0),
-      doNotDisturb: stored.doNotDisturb,
+      doNotDisturb: stored.doNotDisturb !== null,
+      doNotDisturbUntil: doNotDisturbUntil(stored),
     };
   }
 
   /**
-   * Turn do not disturb on or off for every softphone of the user. It stays
-   * as set until they change it again, whatever calls come and go.
+   * Turn do not disturb on or off for every softphone of the user. Turned on
+   * for one of the offered durations it ends that long from now, replacing
+   * any end it had; without one it stays on until they turn it off, whatever
+   * calls come and go.
    */
   async setDoNotDisturb(
     userId: string,
-    on: boolean,
+    request: DoNotDisturb,
   ): Promise<OwnAvailabilityResponse> {
-    const { changed } = await this.deps.store.setDoNotDisturb(userId, on);
+    const { changed } = await this.deps.store.setDoNotDisturb(
+      userId,
+      request.doNotDisturb
+        ? {
+            on: true,
+            lastsMs: request.duration
+              ? DO_NOT_DISTURB_DURATION_MS[request.duration]
+              : null,
+          }
+        : { on: false },
+    );
     if (changed) {
       await this.announceAll([userId]);
     }
     return this.ownAvailability(userId);
+  }
+
+  /**
+   * Turn off every do not disturb whose end has come and tell each user's
+   * softphones, at most `limit` of them. One that another sweep, or the
+   * user, turned off first is told nothing. Resolves to how many it ended.
+   */
+  async endDoNotDisturbDue(limit: number): Promise<number> {
+    const { store } = this.deps;
+    const ended = await store.endedDoNotDisturbs(limit);
+    // Settled one by one: a user whose end was applied must be told even if
+    // another user's failed, since no later sweep finds theirs again.
+    const outcomes = await Promise.allSettled(
+      ended.map(async ({ userId, endsAt }) => ({
+        userId,
+        revision: await store.endDoNotDisturb(userId, endsAt),
+      })),
+    );
+    const turnedOff = outcomes.flatMap((outcome) =>
+      outcome.status === 'fulfilled' && outcome.value.revision !== null
+        ? [outcome.value.userId]
+        : [],
+    );
+    await this.announceAll(turnedOff);
+
+    const failure = outcomes.find((outcome) => outcome.status === 'rejected');
+    if (failure) {
+      // The next sweep finds the ends that were not applied and tries again.
+      throw failure.reason;
+    }
+    return turnedOff.length;
   }
 
   /**
@@ -209,7 +255,7 @@ export class AvailabilityService {
       const state = decideAvailability(
         {
           sockets: socketIds.length,
-          doNotDisturb: stored.doNotDisturb,
+          doNotDisturb: stored.doNotDisturb !== null,
           calls: stored.calls,
         },
         conversationUuid,
@@ -259,7 +305,10 @@ export class AvailabilityService {
             availability.state === 'available',
           );
           if (socketIds.length > 0) {
-            io.to(socketIds).emit('user_availability', availability);
+            io.to(socketIds).emit('user_availability', {
+              ...availability,
+              doNotDisturbUntil: doNotDisturbUntil(user),
+            });
           }
         }),
       );
@@ -280,9 +329,15 @@ function availabilityFrom(
     userId: stored.userId,
     state: decideAvailability({
       sockets,
-      doNotDisturb: stored.doNotDisturb,
+      doNotDisturb: stored.doNotDisturb !== null,
       calls: stored.calls,
     }),
     revision: stored.revision,
   };
+}
+
+/** When the user's do not disturb ends, for them alone to be told. */
+function doNotDisturbUntil(stored: StoredAvailability): string | null {
+  const endsAt = stored.doNotDisturb?.endsAt ?? null;
+  return endsAt === null ? null : new Date(endsAt).toISOString();
 }

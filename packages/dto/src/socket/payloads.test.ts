@@ -6,6 +6,7 @@ import {
   CallTransferOutcomeSchema,
   IncomingCallSchema,
   MessageActivitySchema,
+  OwnAvailabilityEventSchema,
   UserAvailabilitySchema,
   UserSocketRegistrationSchema,
 } from './payloads.js';
@@ -315,5 +316,53 @@ describe('UserAvailabilitySchema', () => {
         revision: 1.5,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('OwnAvailabilityEventSchema', () => {
+  test("carries when the user's own do not disturb ends, or null", () => {
+    expect(
+      OwnAvailabilityEventSchema.parse({
+        userId: 'user-1',
+        state: 'dnd',
+        revision: 4,
+        doNotDisturbUntil: '2026-12-03T15:45:00.000Z',
+      }),
+    ).toEqual({
+      userId: 'user-1',
+      state: 'dnd',
+      revision: 4,
+      doNotDisturbUntil: '2026-12-03T15:45:00.000Z',
+    });
+    expect(
+      OwnAvailabilityEventSchema.parse({
+        userId: 'user-1',
+        state: 'available',
+        revision: 5,
+        doNotDisturbUntil: null,
+      }).doNotDisturbUntil,
+    ).toBeNull();
+  });
+
+  test('rejects an end that is not a moment', () => {
+    expect(
+      OwnAvailabilityEventSchema.safeParse({
+        userId: 'user-1',
+        state: 'dnd',
+        revision: 4,
+        doNotDisturbUntil: 'later',
+      }).success,
+    ).toBe(false);
+  });
+
+  test('is not what a teammate lookup reports', () => {
+    expect(
+      UserAvailabilitySchema.parse({
+        userId: 'user-1',
+        state: 'dnd',
+        revision: 4,
+        doNotDisturbUntil: '2026-12-03T15:45:00.000Z',
+      }),
+    ).toEqual({ userId: 'user-1', state: 'dnd', revision: 4 });
   });
 });

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   E164PhoneNumberSchema,
   EntityIdSchema,
+  IsoDateTimeSchema,
   PhoneNumberInputSchema,
 } from '../common/primitives.js';
 import {
@@ -221,20 +222,69 @@ export const AvailabilityLookupResponseSchema = z.object({
   users: z.array(UserAvailabilitySchema),
 });
 
-/** Turns the asking user's do not disturb on or off, on all their devices. */
-export const DoNotDisturbSchema = z.object({
-  doNotDisturb: z.boolean(),
-});
+/**
+ * How long do not disturb can be turned on for, besides until the user turns
+ * it off. The list is fixed here: a softphone names one of these, and the
+ * controller works out when it ends on its own clock, so no browser's clock
+ * or arbitrary length is ever involved.
+ */
+export const DoNotDisturbDurationSchema = z.enum([
+  '30m',
+  '1h',
+  '2h',
+  '4h',
+  '24h',
+  '1w',
+]);
+
+const MINUTE_MS = 60_000;
+
+/** What each duration lasts, in milliseconds. */
+export const DO_NOT_DISTURB_DURATION_MS: Record<DoNotDisturbDuration, number> =
+  {
+    '30m': 30 * MINUTE_MS,
+    '1h': 60 * MINUTE_MS,
+    '2h': 2 * 60 * MINUTE_MS,
+    '4h': 4 * 60 * MINUTE_MS,
+    '24h': 24 * 60 * MINUTE_MS,
+    '1w': 7 * 24 * 60 * MINUTE_MS,
+  };
+
+/**
+ * Turns the asking user's do not disturb on or off, on all their devices.
+ * Turned on with a duration it ends by itself that long from now; without
+ * one it lasts until it is turned off. Asking again while it is on replaces
+ * the end. A duration sent with off must still be one of the offered ones,
+ * so an unknown one is refused either way; it is then dropped, since off
+ * has no end.
+ */
+export const DoNotDisturbSchema = z
+  .discriminatedUnion('doNotDisturb', [
+    z.object({
+      doNotDisturb: z.literal(true),
+      duration: DoNotDisturbDurationSchema.optional(),
+    }),
+    z.object({
+      doNotDisturb: z.literal(false),
+      duration: DoNotDisturbDurationSchema.optional(),
+    }),
+  ])
+  .transform((request) =>
+    request.doNotDisturb ? request : { doNotDisturb: false as const },
+  );
 
 /**
  * The asking user's own availability. Do not disturb is given apart from the
  * state because `offline` outranks it, and the softphone asks for this in
  * the same moment its socket registers: the controller may not count the
  * socket yet, and the state read then says offline whatever the switch is.
+ * `doNotDisturbUntil` is when it ends, null while it is off or lasts until
+ * it is turned off.
  */
 export const OwnAvailabilityResponseSchema = z.object({
   availability: UserAvailabilitySchema,
   doNotDisturb: z.boolean(),
+  doNotDisturbUntil: IsoDateTimeSchema.nullable(),
 });
 
 export type VoiceTokenResponse = z.infer<typeof VoiceTokenResponseSchema>;
@@ -265,6 +315,7 @@ export type AvailabilityLookupQuery = z.infer<
 export type AvailabilityLookupResponse = z.infer<
   typeof AvailabilityLookupResponseSchema
 >;
+export type DoNotDisturbDuration = z.infer<typeof DoNotDisturbDurationSchema>;
 export type DoNotDisturb = z.infer<typeof DoNotDisturbSchema>;
 export type OwnAvailabilityResponse = z.infer<
   typeof OwnAvailabilityResponseSchema

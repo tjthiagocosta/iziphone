@@ -1,5 +1,7 @@
 import type {
   AvailabilityState,
+  DoNotDisturbDuration,
+  OwnAvailabilityEvent,
   OwnAvailabilityResponse,
   UnavailableReason,
   UserAvailability,
@@ -21,6 +23,8 @@ import type { ConnectionStatus } from './connection-status';
  */
 export interface OwnAvailability {
   doNotDisturb: boolean;
+  /** When do not disturb ends; null while it is off or lasts until turned off. */
+  doNotDisturbUntil: string | null;
   revision: number;
 }
 
@@ -57,7 +61,7 @@ export function applyOwnAnswer(
  */
 export function applyOwnEvent(
   current: OwnAvailability | null,
-  event: UserAvailability,
+  event: OwnAvailabilityEvent,
 ): OwnAvailability | null {
   if (current && event.revision <= current.revision) {
     return current;
@@ -65,14 +69,80 @@ export function applyOwnEvent(
   if (event.state === 'offline') {
     return current && { ...current, revision: event.revision };
   }
-  return { doNotDisturb: event.state === 'dnd', revision: event.revision };
+  const doNotDisturb = event.state === 'dnd';
+  return {
+    doNotDisturb,
+    doNotDisturbUntil: doNotDisturb ? event.doNotDisturbUntil : null,
+    revision: event.revision,
+  };
 }
 
 function ownAvailabilityOf({
   availability,
   doNotDisturb,
+  doNotDisturbUntil,
 }: OwnAvailabilityResponse): OwnAvailability {
-  return { doNotDisturb, revision: availability.revision };
+  return {
+    doNotDisturb,
+    doNotDisturbUntil: doNotDisturb ? doNotDisturbUntil : null,
+    revision: availability.revision,
+  };
+}
+
+/** What the status menu calls each duration do not disturb can be turned on for. */
+export const DO_NOT_DISTURB_DURATION_LABEL: Record<
+  DoNotDisturbDuration,
+  string
+> = {
+  '30m': '30 minutes',
+  '1h': '1 hour',
+  '2h': '2 hours',
+  '4h': '4 hours',
+  '24h': '24 hours',
+  '1w': '1 week',
+};
+
+/** Days ahead within which an end is named by its weekday alone. */
+const WEEKDAY_IS_ENOUGH_DAYS = 6;
+
+/**
+ * Until when the user's do not disturb lasts, in their local time: the time
+ * alone for an end later today, the weekday as well for one within the
+ * week, and the date too for one further off (a week from now falls on
+ * today's weekday). `now` is a parameter so this stays testable.
+ */
+export function doNotDisturbEndWording(
+  until: string | null,
+  now: Date = new Date(),
+): string {
+  if (until === null) {
+    return 'until you turn it off';
+  }
+  const end = new Date(until);
+  const time = end.toLocaleTimeString('en-US', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  const days = calendarDaysBetween(now, end);
+  if (days <= 0) {
+    return `until ${time}`;
+  }
+  const weekday = end.toLocaleDateString('en-US', { weekday: 'short' });
+  if (days <= WEEKDAY_IS_ENOUGH_DAYS) {
+    return `until ${weekday} ${time}`;
+  }
+  const date = end.toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+  });
+  return `until ${weekday}, ${date}, ${time}`;
+}
+
+function calendarDaysBetween(from: Date, to: Date): number {
+  const startOf = (date: Date) =>
+    new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  return Math.round((startOf(to) - startOf(from)) / (24 * 60 * 60 * 1000));
 }
 
 /**

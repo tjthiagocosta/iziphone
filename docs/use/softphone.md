@@ -26,13 +26,27 @@ over.
 
 ## Do not disturb
 
-Click the dot to switch **Do not disturb** on or off. While it is on, the dot is
-red and no call is offered to you: a call to your own number goes to your
-voicemail without ringing, a department call rings your teammates and not you,
-and a teammate cannot transfer a call to you. You can still place calls.
+Click the dot to turn **Do not disturb** on, under "Do not disturb for": for
+**30 minutes**, **1 hour**, **2 hours**, **4 hours**, **24 hours** or **1
+week**, or **Until you turn it off**. While it is on, the dot is red and no
+call is offered to you: a call to your own number goes to your voicemail
+without ringing, a department call rings your teammates and not you, and a
+teammate cannot transfer a call to you. You can still place calls.
 
-It applies to every tab and device you are signed in on, and it stays on until
-you switch it off, however many calls you make in between.
+The dot and the menu say until when, in your own time: "until 3:45 PM" for
+later today, "until Thu 3:45 PM" for another day this week, the date as well
+for a week from now, or "until you turn it off". Choosing another length
+while it is on starts it again from now, and **Turn off do not disturb**
+ends it at once.
+
+When a length runs out, do not disturb is off: calls reach you again from
+that moment, and within half a minute the dot turns green on every tab and
+device. One turned on until you turn it off stays on however many calls you
+make in between. Either way it applies to every tab and device you are
+signed in on. It is not kept across a restart of the server's call state: if
+that is wiped, do not disturb is off for everybody.
+
+Your teammates see only that you are in do not disturb, never until when.
 
 ## When you are busy
 

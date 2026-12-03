@@ -69,6 +69,7 @@ describe('own availability', () => {
   const snapshot = {
     availability: { userId: 'user-1', state: 'dnd', revision: 4 },
     doNotDisturb: true,
+    doNotDisturbUntil: '2026-12-03T16:00:00.000Z',
   };
 
   test('reads it with the realtime token', async () => {
@@ -90,9 +91,12 @@ describe('own availability', () => {
   test('switches do not disturb and answers with where the user stands now', async () => {
     const fetchMock = stubFetch(() => snapshot);
 
-    await expect(requestDoNotDisturb('realtime-token', true)).resolves.toEqual(
-      snapshot,
-    );
+    await expect(
+      requestDoNotDisturb('realtime-token', {
+        doNotDisturb: true,
+        duration: '1h',
+      }),
+    ).resolves.toEqual(snapshot);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [
       string,
       RequestInit,
@@ -101,7 +105,10 @@ describe('own availability', () => {
       '/api/voice/availability/me/do-not-disturb',
     );
     expect(init.method).toBe('PUT');
-    expect(JSON.parse(String(init.body))).toEqual({ doNotDisturb: true });
+    expect(JSON.parse(String(init.body))).toEqual({
+      doNotDisturb: true,
+      duration: '1h',
+    });
   });
 });
 

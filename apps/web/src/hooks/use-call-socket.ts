@@ -13,9 +13,9 @@ import {
   IncomingCallSchema,
   type MessageActivity,
   MessageActivitySchema,
+  type OwnAvailabilityEvent,
+  OwnAvailabilityEventSchema,
   type ServerToClientEvents,
-  type UserAvailability,
-  UserAvailabilitySchema,
 } from '@repo/dto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
@@ -37,7 +37,7 @@ export interface CallSocketOptions {
   /** Every time the socket connects, the first time and after each drop. */
   onConnected?: () => void;
   /** The user's own availability changed; older news may still arrive late. */
-  onAvailability?: (availability: UserAvailability) => void;
+  onAvailability?: (availability: OwnAvailabilityEvent) => void;
 }
 
 export interface CallSocketState {
@@ -288,7 +288,7 @@ export function useCallSocket({
     });
 
     socket.on('user_availability', (data) => {
-      const parsed = UserAvailabilitySchema.safeParse(data);
+      const parsed = OwnAvailabilityEventSchema.safeParse(data);
       if (!parsed.success) {
         console.error(
           'Ignored an availability change with an unexpected payload',

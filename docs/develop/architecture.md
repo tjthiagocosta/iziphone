@@ -321,9 +321,13 @@ calls at a time and for at most five seconds a leg, and handles a leg that is
 over as its lost status callback would have been, so a call whose end was
 never reported does not keep its people busy. With several controller
 instances, a Redis lock (`telephony:reconcile`) has one of them do it per
-period. A user's softphones hear
+period. A do not disturb turned on for a while keeps its end, on Redis's
+clock, in the user's hash and in `availability:dnd-ends`; every rule reads it
+as off from that end on, and every controller sweeps the ends at start and
+every 10 seconds to turn it off and tell the user
+([0042](../decisions/0042-do-not-disturb-for-a-while.md)). A user's softphones hear
 `user_availability` when theirs changes, including when one of them connects
-or goes away. Every change to a call's state is a conditional write on its
+or goes away, with when their do not disturb ends. Every change to a call's state is a conditional write on its
 `version`. The call-state keys (`telephony:call:*`, `telephony:calls`,
 `telephony:leg:*`, `telephony:reconcile`) are declared in `@repo/events` with
 the other Redis keys.

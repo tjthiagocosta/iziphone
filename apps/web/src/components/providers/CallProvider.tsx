@@ -4,6 +4,7 @@ import type {
   CallEnded,
   CallParties,
   CallParty,
+  DoNotDisturb,
   IncomingCall,
   MessageActivity,
   Teammate,
@@ -156,9 +157,12 @@ export interface CallContextValue {
    * place.
    */
   doNotDisturb: boolean | null;
+  /** When do not disturb ends; null while it is off, unknown, or has no end. */
+  doNotDisturbUntil: string | null;
   isChangingDoNotDisturb: boolean;
   doNotDisturbError: string | null;
-  setDoNotDisturb: (on: boolean) => void;
+  /** Turn it on, until turned off or for one of the durations, or off. */
+  setDoNotDisturb: (request: DoNotDisturb) => void;
   /** Read do not disturb afresh, as after a read of it failed. */
   reloadDoNotDisturb: () => void;
   /** The user's numbers a call may leave from; see `lib/telephony/call-line`. */
@@ -511,6 +515,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
     lastMessageActivity: socket.lastMessageActivity,
     isSocketConnected: socket.isConnected,
     doNotDisturb: availability.doNotDisturb,
+    doNotDisturbUntil: availability.doNotDisturbUntil,
     isChangingDoNotDisturb: availability.isChangingDoNotDisturb,
     doNotDisturbError: availability.doNotDisturbError,
     setDoNotDisturb: availability.setDoNotDisturb,

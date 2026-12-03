@@ -11,6 +11,8 @@ import {
 import type { PresenceService } from './presence.service.js';
 import type { TypedSocketServer } from './socket-server.js';
 
+const HOUR = 60 * 60_000;
+
 /** Let the notices an offer sends without waiting go out. */
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -81,7 +83,7 @@ describe('AvailabilityService', () => {
         'user-2': ['socket-2'],
         'user-4': ['socket-4'],
       });
-      await service.setDoNotDisturb('user-2', true);
+      await service.setDoNotDisturb('user-2', { doNotDisturb: true });
       await service.occupy('CAother', ['user-4']);
 
       const offer = await service.offerCall(
@@ -149,7 +151,7 @@ describe('AvailabilityService', () => {
     test('decides again when the user changed between the read and the claim', async () => {
       const { service, beforeNextClaim } = buildService();
       beforeNextClaim(async () => {
-        await service.setDoNotDisturb('user-1', true);
+        await service.setDoNotDisturb('user-1', { doNotDisturb: true });
       });
 
       await expect(
@@ -222,7 +224,12 @@ describe('AvailabilityService', () => {
         {
           to: ['socket-1a', 'socket-1b'],
           event: 'user_availability',
-          payload: { userId: 'user-1', state: 'busy', revision: 1 },
+          payload: {
+            userId: 'user-1',
+            state: 'busy',
+            revision: 1,
+            doNotDisturbUntil: null,
+          },
         },
       ]);
     });
@@ -257,7 +264,12 @@ describe('AvailabilityService', () => {
       expect(availabilityEvents()).toContainEqual({
         to: ['socket-2'],
         event: 'user_availability',
-        payload: { userId: 'user-2', state: 'available', revision: 2 },
+        payload: {
+          userId: 'user-2',
+          state: 'available',
+          revision: 2,
+          doNotDisturbUntil: null,
+        },
       });
     });
 
@@ -271,10 +283,10 @@ describe('AvailabilityService', () => {
 
     test('a user who dials out is claimed even with do not disturb on', async () => {
       const { service } = buildService();
-      await service.setDoNotDisturb('user-1', true);
+      await service.setDoNotDisturb('user-1', { doNotDisturb: true });
 
       await service.occupy('CAout1', ['user-1']);
-      await service.setDoNotDisturb('user-1', false);
+      await service.setDoNotDisturb('user-1', { doNotDisturb: false });
 
       await expect(service.availabilityOf(['user-1'])).resolves.toEqual([
         { userId: 'user-1', state: 'busy', revision: 3 },
@@ -320,7 +332,12 @@ describe('AvailabilityService', () => {
       expect(availabilityEvents().at(-1)).toEqual({
         to: ['socket-1a', 'socket-1b'],
         event: 'user_availability',
-        payload: { userId: 'user-1', state: 'busy', revision: 2 },
+        payload: {
+          userId: 'user-1',
+          state: 'busy',
+          revision: 2,
+          doNotDisturbUntil: null,
+        },
       });
     });
 
@@ -346,7 +363,12 @@ describe('AvailabilityService', () => {
         {
           to: ['socket-1a', 'socket-1b'],
           event: 'user_availability',
-          payload: { userId: 'user-1', state: 'busy', revision: 1 },
+          payload: {
+            userId: 'user-1',
+            state: 'busy',
+            revision: 1,
+            doNotDisturbUntil: null,
+          },
         },
       ]);
     });
@@ -365,7 +387,12 @@ describe('AvailabilityService', () => {
         {
           to: ['socket-1a'],
           event: 'user_availability',
-          payload: { userId: 'user-1', state: 'available', revision: 1 },
+          payload: {
+            userId: 'user-1',
+            state: 'available',
+            revision: 1,
+            doNotDisturbUntil: null,
+          },
         },
       ]);
       await expect(store.read('user-1')).resolves.toMatchObject({
@@ -409,15 +436,23 @@ describe('AvailabilityService', () => {
     test('turning it on tells every softphone of the user and answers with where they stand', async () => {
       const { service, availabilityEvents } = buildService();
 
-      await expect(service.setDoNotDisturb('user-1', true)).resolves.toEqual({
+      await expect(
+        service.setDoNotDisturb('user-1', { doNotDisturb: true }),
+      ).resolves.toEqual({
         availability: { userId: 'user-1', state: 'dnd', revision: 1 },
         doNotDisturb: true,
+        doNotDisturbUntil: null,
       });
       expect(availabilityEvents()).toEqual([
         {
           to: ['socket-1a', 'socket-1b'],
           event: 'user_availability',
-          payload: { userId: 'user-1', state: 'dnd', revision: 1 },
+          payload: {
+            userId: 'user-1',
+            state: 'dnd',
+            revision: 1,
+            doNotDisturbUntil: null,
+          },
         },
       ]);
     });
@@ -425,7 +460,7 @@ describe('AvailabilityService', () => {
     test('asking for what is already so tells nobody anything', async () => {
       const { service, availabilityEvents } = buildService();
 
-      await service.setDoNotDisturb('user-1', false);
+      await service.setDoNotDisturb('user-1', { doNotDisturb: false });
 
       expect(availabilityEvents()).toEqual([]);
     });
@@ -433,24 +468,219 @@ describe('AvailabilityService', () => {
     test('outlasts a call: once it ends, the user is still not disturbed', async () => {
       const { service } = buildService();
       await service.occupy('CAout1', ['user-1']);
-      await service.setDoNotDisturb('user-1', true);
+      await service.setDoNotDisturb('user-1', { doNotDisturb: true });
 
       await service.release('CAout1', ['user-1']);
 
       await expect(service.ownAvailability('user-1')).resolves.toEqual({
         availability: { userId: 'user-1', state: 'dnd', revision: 3 },
         doNotDisturb: true,
+        doNotDisturbUntil: null,
       });
     });
 
     test('is reported to a user whose softphone has not connected yet', async () => {
       const { service } = buildService({});
-      await service.setDoNotDisturb('user-1', true);
+      await service.setDoNotDisturb('user-1', { doNotDisturb: true });
 
       await expect(service.ownAvailability('user-1')).resolves.toEqual({
         availability: { userId: 'user-1', state: 'offline', revision: 1 },
         doNotDisturb: true,
+        doNotDisturbUntil: null,
       });
+    });
+  });
+
+  describe('do not disturb for a while', () => {
+    test('turned on for an hour, it tells the user and answers when it ends', async () => {
+      const { service, availabilityEvents, clock } = buildService();
+      const endsAt = new Date(clock.now + HOUR).toISOString();
+
+      await expect(
+        service.setDoNotDisturb('user-1', {
+          doNotDisturb: true,
+          duration: '1h',
+        }),
+      ).resolves.toEqual({
+        availability: { userId: 'user-1', state: 'dnd', revision: 1 },
+        doNotDisturb: true,
+        doNotDisturbUntil: endsAt,
+      });
+      expect(availabilityEvents()).toEqual([
+        {
+          to: ['socket-1a', 'socket-1b'],
+          event: 'user_availability',
+          payload: {
+            userId: 'user-1',
+            state: 'dnd',
+            revision: 1,
+            doNotDisturbUntil: endsAt,
+          },
+        },
+      ]);
+    });
+
+    test('choosing another duration while it is on tells the user the new end', async () => {
+      const { service, availabilityEvents, clock } = buildService();
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '1h',
+      });
+      clock.now += 5 * 60_000;
+
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '30m',
+      });
+
+      expect(availabilityEvents().at(-1)?.payload).toEqual({
+        userId: 'user-1',
+        state: 'dnd',
+        revision: 2,
+        doNotDisturbUntil: new Date(clock.now + 30 * 60_000).toISOString(),
+      });
+    });
+
+    test('an ended do not disturb holds no call back, though nothing turned it off yet', async () => {
+      const { service, offers, clock } = buildService();
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '30m',
+      });
+      clock.now += 30 * 60_000;
+
+      await expect(
+        service.offerCall(['user-1'], callFor('CAcall1')),
+      ).resolves.toEqual({ offered: ['user-1'], refused: [] });
+      expect(offers()).toHaveLength(1);
+    });
+
+    test('an ended do not disturb reads as off to the user and to the pickers', async () => {
+      const { service, clock } = buildService();
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '30m',
+      });
+      clock.now += 30 * 60_000;
+
+      await expect(service.ownAvailability('user-1')).resolves.toEqual({
+        availability: { userId: 'user-1', state: 'available', revision: 1 },
+        doNotDisturb: false,
+        doNotDisturbUntil: null,
+      });
+      await expect(service.availabilityOf(['user-1'])).resolves.toEqual([
+        { userId: 'user-1', state: 'available', revision: 1 },
+      ]);
+    });
+
+    test("when the end comes, the sweep turns it off and tells the user's softphones", async () => {
+      const { service, availabilityEvents, clock } = buildService();
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '1h',
+      });
+      await expect(service.endDoNotDisturbDue(10)).resolves.toBe(0);
+
+      clock.now += HOUR;
+      await expect(service.endDoNotDisturbDue(10)).resolves.toBe(1);
+
+      expect(availabilityEvents().at(-1)).toEqual({
+        to: ['socket-1a', 'socket-1b'],
+        event: 'user_availability',
+        payload: {
+          userId: 'user-1',
+          state: 'available',
+          revision: 2,
+          doNotDisturbUntil: null,
+        },
+      });
+    });
+
+    test('two sweeps at once tell the user once', async () => {
+      const { service, availabilityEvents, clock, redis, presence, to, log } =
+        buildService();
+      const otherInstance = new AvailabilityService({
+        store: new AvailabilityStore(redis),
+        presence,
+        io: { to } as unknown as Pick<TypedSocketServer, 'to'>,
+        log,
+      });
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '1h',
+      });
+      const before = availabilityEvents().length;
+      clock.now += HOUR;
+
+      const ended = await Promise.all([
+        service.endDoNotDisturbDue(10),
+        otherInstance.endDoNotDisturbDue(10),
+      ]);
+
+      expect(ended.sort()).toEqual([0, 1]);
+      expect(availabilityEvents().slice(before)).toEqual([
+        expect.objectContaining({
+          payload: expect.objectContaining({ state: 'available', revision: 2 }),
+        }),
+      ]);
+    });
+
+    test("a user whose end was applied is told, even when another user's failed", async () => {
+      const { service, store, availabilityEvents, clock } = buildService();
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '30m',
+      });
+      await service.setDoNotDisturb('user-2', {
+        doNotDisturb: true,
+        duration: '1h',
+      });
+      clock.now += HOUR;
+      const endDoNotDisturb = store.endDoNotDisturb.bind(store);
+      vi.spyOn(store, 'endDoNotDisturb').mockImplementation(
+        async (userId, endsAt) => {
+          if (userId === 'user-1') throw new Error('Redis is away');
+          return endDoNotDisturb(userId, endsAt);
+        },
+      );
+
+      await expect(service.endDoNotDisturbDue(10)).rejects.toThrow(
+        'Redis is away',
+      );
+
+      expect(availabilityEvents().at(-1)).toMatchObject({
+        to: ['socket-2'],
+        payload: { userId: 'user-2', state: 'available' },
+      });
+    });
+
+    test('a do not disturb with no end is never swept', async () => {
+      const { service, availabilityEvents, clock } = buildService();
+      await service.setDoNotDisturb('user-1', { doNotDisturb: true });
+      const before = availabilityEvents().length;
+
+      clock.now += 8 * 24 * HOUR;
+
+      await expect(service.endDoNotDisturbDue(10)).resolves.toBe(0);
+      expect(availabilityEvents()).toHaveLength(before);
+      await expect(service.ownAvailability('user-1')).resolves.toMatchObject({
+        doNotDisturb: true,
+      });
+    });
+
+    test('one turned off before its end tells nobody anything when the end comes', async () => {
+      const { service, availabilityEvents, clock } = buildService();
+      await service.setDoNotDisturb('user-1', {
+        doNotDisturb: true,
+        duration: '1h',
+      });
+      await service.setDoNotDisturb('user-1', { doNotDisturb: false });
+      const before = availabilityEvents().length;
+
+      clock.now += HOUR;
+
+      await expect(service.endDoNotDisturbDue(10)).resolves.toBe(0);
+      expect(availabilityEvents()).toHaveLength(before);
     });
   });
 
@@ -479,13 +709,13 @@ describe('AvailabilityService', () => {
       availableSince: freedAt,
     });
 
-    await service.setDoNotDisturb('user-1', true);
+    await service.setDoNotDisturb('user-1', { doNotDisturb: true });
     await expect(store.read('user-1')).resolves.toMatchObject({
       availableSince: null,
     });
 
     clock.now += 60_000;
-    await service.setDoNotDisturb('user-1', false);
+    await service.setDoNotDisturb('user-1', { doNotDisturb: false });
     await expect(store.read('user-1')).resolves.toMatchObject({
       availableSince: clock.now,
     });
