@@ -29,8 +29,20 @@ export const PhoneNumberStatusSchema = z.enum([
   'ACTIVE',
   'RESERVED',
   'RELEASED',
+  'REMOVED',
 ]);
 export type PhoneNumberStatus = z.infer<typeof PhoneNumberStatusSchema>;
+
+/**
+ * The statuses of a number that is leaving the list or has left it: given
+ * back to Twilio (`RELEASED`), or taken off this deployment while the Twilio
+ * account keeps it (`REMOVED`). Such a number is not a line: nobody is given
+ * it, and nothing changes it but finishing what took it away.
+ */
+export const DEPARTING_NUMBER_STATUSES = [
+  'RELEASED',
+  'REMOVED',
+] as const satisfies readonly PhoneNumberStatus[];
 
 /** `VONAGE` only remains for numbers imported from the previous provider. */
 export const TelephonyProviderSchema = z.enum(['TWILIO', 'VONAGE']);

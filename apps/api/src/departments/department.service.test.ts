@@ -60,11 +60,15 @@ function departmentNumbers() {
   let afterNextRead: (() => void) | null = null;
 
   const matches = (candidate: Record<string, unknown>, where: object) =>
-    Object.entries(where).every(([field, condition]) =>
-      condition !== null && typeof condition === 'object' && 'not' in condition
-        ? candidate[field] !== condition.not
-        : candidate[field] === condition,
-    );
+    Object.entries(where).every(([field, condition]) => {
+      if (condition !== null && typeof condition === 'object') {
+        if ('not' in condition) return candidate[field] !== condition.not;
+        if ('notIn' in condition && Array.isArray(condition.notIn)) {
+          return !condition.notIn.includes(candidate[field]);
+        }
+      }
+      return candidate[field] === condition;
+    });
 
   return {
     row,
@@ -76,6 +80,15 @@ function departmentNumbers() {
         const target = row(id);
         if (target) {
           Object.assign(target, owner, { status: 'ACTIVE' });
+        }
+      };
+    },
+    /** A release or removal marks the number right after the next read of it. */
+    markRightAfterItIsRead(id: string, status: 'RELEASED' | 'REMOVED') {
+      afterNextRead = () => {
+        const target = row(id);
+        if (target) {
+          Object.assign(target, { status });
         }
       };
     },
@@ -417,22 +430,53 @@ describe('DepartmentService', () => {
     },
   );
 
-  test('should refuse a number that is being released', async () => {
+  test.each([
+    ['a release', 'RELEASED'],
+    ['a removal', 'REMOVED'],
+  ] as const)(
+    'should refuse a number %s marked while it was being assigned, and assign nothing',
+    async (_, status) => {
+      const numbers = departmentNumbers();
+      numbers.markRightAfterItIsRead('phone-2', status);
+      const { service, auditCreate, routingCache } = buildService({
+        department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
+        phoneNumber: numbers.table,
+      });
+
+      expect(
+        await service.assignPhoneNumber('dept-1', 'phone-2', true, 'admin-1'),
+      ).toBe(false);
+      expect(numbers.row('phone-2')).toMatchObject({
+        status,
+        userId: null,
+        departmentId: null,
+        isPrimary: false,
+      });
+      expect(numbers.row('phone-1')).toMatchObject({ isPrimary: true });
+      expect(auditCreate).not.toHaveBeenCalled();
+      expect(routingCache.refreshPhoneNumbers).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    ['released', 'RELEASED'],
+    ['removed from this deployment', 'REMOVED'],
+  ])('should refuse a number that is being %s', async (_doing, status) => {
     const update = vi.fn(async () => ({}));
     const { service, routingCache } = buildService({
       department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
       phoneNumber: {
-        // One row, being released, read through the filter the service asks for.
+        // One row, on its way out, read through the filter the service asks for.
         findUnique: vi.fn(
-          async ({ where }: { where: { status?: { not?: string } } }) =>
-            where.status?.not === 'RELEASED'
+          async ({ where }: { where: { status?: { notIn?: string[] } } }) =>
+            where.status?.notIn?.includes(status)
               ? null
               : {
                   id: 'phone-2',
                   phoneNumber: SECOND_LINE,
                   userId: null,
                   departmentId: null,
-                  status: 'RELEASED',
+                  status,
                 },
         ),
         updateMany: vi.fn(async () => ({ count: 0 })),

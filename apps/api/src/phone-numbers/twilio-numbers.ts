@@ -24,6 +24,7 @@ import {
   describeReconnect,
   describeTextingNote,
   detachableSmsApplication,
+  disconnectingUpdate,
   keepsIncomingTexts,
   type MessagingServiceRef,
   type NumberSettings,
@@ -32,6 +33,7 @@ import {
   type TwilioCampaignFields,
   textingNote,
   type WebhookAddresses,
+  webhooksStillSet,
 } from './number-connection.js';
 
 type SupportedCountry = typeof SUPPORTED_NUMBER_COUNTRY;
@@ -104,6 +106,14 @@ const PURCHASE_ANSWER_SKEW_MS = 24 * 60 * 60 * 1000;
  * number gone, so it may be gone or not.
  */
 export type CancelOutcome = 'released' | 'not-in-account' | 'unconfirmed';
+
+/**
+ * What taking a number's webhooks off found: they are off, with what the
+ * number carried until then, or the account does not have the number.
+ */
+export type DisconnectOutcome =
+  | { state: 'disconnected'; previously: NumberSettings }
+  | { state: 'not-in-account' };
 
 interface TwilioPhoneNumberCapabilities {
   voice?: boolean;
@@ -289,7 +299,10 @@ export interface TrackedNumber {
 }
 
 /** A number on the account as the import list shows it, before it is matched with the list. */
-export type AccountNumber = Omit<OwnedPhoneNumber, 'releasedHere'>;
+export type AccountNumber = Omit<
+  OwnedPhoneNumber,
+  'releasedHere' | 'removedHere'
+>;
 
 /** The number as the account holds it, read before it is imported. */
 export interface NumberToImport {
@@ -749,6 +762,43 @@ export class TwilioNumberManagementService {
       return 'released';
     } catch (error) {
       throw this.wrapProviderError(error, 'Failed to release Twilio number');
+    }
+  }
+
+  /**
+   * Takes the number's webhooks off, so Twilio stops sending its calls and
+   * texts here. The number stays on the account and in its messaging
+   * service. Answers what it carried until then, and fails unless Twilio's
+   * answer shows the webhooks gone. A number the account does not have is
+   * reported rather than refused, so the caller can stop listing it.
+   */
+  async disconnectNumber(phoneNumber: string): Promise<DisconnectOutcome> {
+    try {
+      const ownedNumber = await this.getOwnedNumber(phoneNumber);
+
+      if (!ownedNumber?.sid) {
+        return { state: 'not-in-account' };
+      }
+
+      const after = await this.getClient()
+        .incomingPhoneNumbers(ownedNumber.sid)
+        .update(disconnectingUpdate());
+      const remaining = webhooksStillSet(settingsOf(after));
+
+      if (remaining.length > 0) {
+        throw new TwilioProviderError(
+          `Twilio took the change, but ${normalizePhoneNumber(
+            ownedNumber.phoneNumber,
+          )} still has its ${remaining.join(', ')}.`,
+        );
+      }
+
+      return { state: 'disconnected', previously: settingsOf(ownedNumber) };
+    } catch (error) {
+      throw this.wrapProviderError(
+        error,
+        'Failed to take the webhooks off the Twilio number',
+      );
     }
   }
 

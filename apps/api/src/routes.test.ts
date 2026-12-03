@@ -38,14 +38,20 @@ describe('route groups', () => {
     expect(response.statusCode).toBe(401);
   });
 
-  test('admin routes reject users without the ADMIN role', async () => {
-    app = await createApiRouteApp(adminApiRoutes, {
-      user: { ...defaultAuthUser, role: 'AGENT' },
-      db: emptyDb,
-    });
+  test.each([
+    ['GET', '/stats'],
+    ['POST', '/phone-numbers/phone-1/remove'],
+  ] as const)(
+    'admin routes reject users without the ADMIN role (%s %s)',
+    async (method, url) => {
+      app = await createApiRouteApp(adminApiRoutes, {
+        user: { ...defaultAuthUser, role: 'AGENT' },
+        db: emptyDb,
+      });
 
-    const response = await app.inject({ method: 'GET', url: '/stats' });
+      const response = await app.inject({ method, url });
 
-    expect(response.statusCode).toBe(403);
-  });
+      expect(response.statusCode).toBe(403);
+    },
+  );
 });

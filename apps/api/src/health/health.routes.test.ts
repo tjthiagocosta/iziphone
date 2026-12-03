@@ -213,7 +213,10 @@ describe('healthRoutes', () => {
     expect(readiness).toHaveBeenCalledWith(listedNumbers);
     expect(findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { deletedAt: null, status: { not: 'RELEASED' } },
+        where: {
+          deletedAt: null,
+          status: { notIn: ['RELEASED', 'REMOVED'] },
+        },
       }),
     );
   });

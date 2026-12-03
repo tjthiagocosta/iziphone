@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from '@repo/db';
 import {
   type AvailableNumbersResponse,
+  DEPARTING_NUMBER_STATUSES,
   type DefaultMessagingServiceResponse,
   defaultRefusal,
   type ImportedPhoneNumber,
@@ -23,6 +24,7 @@ import {
   type PurchasePhoneNumber,
   REFUSAL_TEXT,
   type ReleasedPhoneNumber,
+  type RemovedPhoneNumber,
   type SearchAvailableNumbers,
   type SetMessagingService,
   type UpdatePhoneNumber,
@@ -46,6 +48,7 @@ import {
 } from './number-holder.js';
 import {
   type CancelOutcome,
+  type DisconnectOutcome,
   type OwnedNumberMetadata,
   ReleaseRefusedError,
   type TwilioNumberManagementService,
@@ -70,6 +73,7 @@ export type NumberProvider = Pick<
   | 'configureNumber'
   | 'getOwnedNumberMetadata'
   | 'cancelNumber'
+  | 'disconnectNumber'
   | 'readNumberForImport'
   | 'listAccountNumbers'
   | 'checkConnection'
@@ -110,7 +114,7 @@ type JoinPlan =
 /** A number the account holds, about to be written to the list with its holder. */
 interface HeldNumberRecord {
   phoneNumber: string;
-  /** The row the number left behind when it was released here, to revive. */
+  /** The row the number left behind when it was released or removed here, to revive. */
   releasedRow: { id: string } | null;
   holder: NumberHolder;
   /** The form's primary switch, which defaults to off; off means "not asked". */
@@ -153,9 +157,9 @@ export class PhoneNumberService {
     } else if (assignedTo === 'nobody') {
       where.userId = null;
       where.departmentId = null;
-      // A number whose release did not finish is on its way out, and cannot
-      // be given to anyone.
-      where.status ??= { not: 'RELEASED' };
+      // A number whose release or removal did not finish is on its way out,
+      // and cannot be given to anyone.
+      where.status ??= notDeparting();
     }
 
     if (search) {
@@ -238,15 +242,12 @@ export class PhoneNumberService {
       select: { id: true, deletedAt: true, status: true },
     });
 
-    if (previous && !previous.deletedAt && previous.status === 'RELEASED') {
-      throw new AdminServiceError(
-        'The last release of this number did not finish. Choose Finish release on it in the list before buying it again.',
-        409,
-      );
-    }
-
     if (previous && !previous.deletedAt) {
-      throw alreadyOnAccount();
+      const departing = departingStatus(previous.status);
+
+      throw departing
+        ? unfinishedDeparture(departing, 'buying it again')
+        : alreadyOnAccount();
     }
 
     // Search offers only numbers that can text, so a bought number does.
@@ -360,9 +361,9 @@ export class PhoneNumberService {
 
   /**
    * The numbers the Twilio account holds that the list does not: those never
-   * added here and those released here before, each with what takes its
-   * calls and texts today. A number whose release did not finish is still in
-   * the list, so it is not offered.
+   * added here and those released or removed here before, each with what
+   * takes its calls and texts today. A number whose release or removal did
+   * not finish is still in the list, so it is not offered.
    */
   async listOwned(): Promise<OwnedPhoneNumbersResponse> {
     const account = await this.provider.listAccountNumbers();
@@ -372,13 +373,20 @@ export class PhoneNumberService {
           in: account.numbers.map((number) => number.phoneNumber),
         },
       },
-      select: { phoneNumber: true, deletedAt: true },
+      select: { phoneNumber: true, deletedAt: true, status: true },
     });
     const listed = new Set(
       rows.filter((row) => !row.deletedAt).map((row) => row.phoneNumber),
     );
+    const removed = new Set(
+      rows
+        .filter((row) => row.deletedAt && row.status === 'REMOVED')
+        .map((row) => row.phoneNumber),
+    );
     const released = new Set(
-      rows.filter((row) => row.deletedAt).map((row) => row.phoneNumber),
+      rows
+        .filter((row) => row.deletedAt && row.status !== 'REMOVED')
+        .map((row) => row.phoneNumber),
     );
 
     return {
@@ -391,6 +399,7 @@ export class PhoneNumberService {
         .map((number) => ({
           ...number,
           releasedHere: released.has(number.phoneNumber),
+          removedHere: removed.has(number.phoneNumber),
         })),
     };
   }
@@ -403,11 +412,11 @@ export class PhoneNumberService {
    * back by hand, are written before Twilio is touched: a failure there
    * changes nothing at Twilio, and a failure at Twilio afterwards leaves a
    * listed number to reconnect, answered as not `connected`. A number
-   * released here earlier revives its row, as a purchase does.
+   * released or removed here earlier revives its row, as a purchase does.
    *
    * @throws AdminServiceError 400 on a number outside the US or an unknown
-   *   owner, 409 when the number is in the list already or its release did
-   *   not finish.
+   *   owner, 409 when the number is in the list already or its release or
+   *   removal did not finish.
    * @throws TwilioProviderError 409 when the account does not hold the
    *   number, 503 when this deployment could not point it here; both before
    *   anything is recorded.
@@ -429,16 +438,19 @@ export class PhoneNumberService {
       select: { id: true, deletedAt: true, status: true },
     });
 
-    if (previous && !previous.deletedAt && previous.status === 'RELEASED') {
-      throw new AdminServiceError(
-        'The last release of this number did not finish. Choose Finish release on it in the list before adding it again.',
-        409,
-      );
+    if (previous && !previous.deletedAt) {
+      const departing = departingStatus(previous.status);
+
+      throw departing
+        ? unfinishedDeparture(departing, 'adding it again')
+        : alreadyListed();
     }
 
-    if (previous && !previous.deletedAt) {
-      throw alreadyListed();
-    }
+    const cameBack = previous
+      ? previous.status === 'REMOVED'
+        ? { removedHereBefore: true }
+        : { releasedHereBefore: true }
+      : {};
 
     const { metadata, settings } = await this.provider.readNumberForImport(
       data.phoneNumber,
@@ -470,9 +482,10 @@ export class PhoneNumberService {
             type: row.type,
             label: data.label,
             owner: ownerOf(holder),
-            // Removing the number later leaves these as importing set them.
+            // Nothing puts these back: removing the number later only
+            // clears the webhooks importing sets.
             previously: settings,
-            ...(previous ? { releasedHereBefore: true } : {}),
+            ...cameBack,
           },
           ipAddress,
         }),
@@ -512,7 +525,7 @@ export class PhoneNumberService {
       {
         phoneNumberId: recorded.id,
         actorId,
-        releasedHereBefore: Boolean(previous),
+        ...cameBack,
         connected,
         messagingService: messagingService.state,
       },
@@ -573,7 +586,7 @@ export class PhoneNumberService {
    *
    * @throws AdminServiceError 400 when the number cannot text through a
    *   service here or the service cannot register it, 409 while it is being
-   *   released.
+   *   released or removed.
    * @throws TwilioProviderError 409 when the number is in a service other
    *   than the one the admin saw.
    */
@@ -591,8 +604,9 @@ export class PhoneNumberService {
     if (!row) {
       return null;
     }
-    if (row.status === 'RELEASED') {
-      throw beingReleased();
+    const departing = departingStatus(row.status);
+    if (departing) {
+      throw leaving(departing);
     }
     if (row.type !== 'LOCAL' || !row.smsEnabled) {
       throw cannotJoin();
@@ -670,8 +684,9 @@ export class PhoneNumberService {
       return null;
     }
 
-    if (existing.status === 'RELEASED') {
-      throw beingReleased();
+    const departing = departingStatus(existing.status);
+    if (departing) {
+      throw leaving(departing);
     }
 
     const before: NumberHolder = {
@@ -732,7 +747,7 @@ export class PhoneNumberService {
         where: {
           id,
           deletedAt: null,
-          status: { not: 'RELEASED' },
+          status: notDeparting(),
           ...(holderMatters
             ? { userId: before.userId, departmentId: before.departmentId }
             : {}),
@@ -752,9 +767,8 @@ export class PhoneNumberService {
       });
 
       if (count === 0) {
-        throw (await isBeingReleased(tx, id))
-          ? beingReleased()
-          : changedHands();
+        const departed = await departureOf(tx, id);
+        throw departed ? leaving(departed) : changedHands();
       }
 
       if (isPrimary && after.departmentId) {
@@ -807,8 +821,9 @@ export class PhoneNumberService {
       return null;
     }
 
-    if (existing.status === 'RELEASED') {
-      throw beingReleased();
+    const leavingNow = departingStatus(existing.status);
+    if (leavingNow) {
+      throw leaving(leavingNow);
     }
 
     // Written once the number is read and before Twilio changes it, so what
@@ -850,7 +865,8 @@ export class PhoneNumberService {
    * nothing was cancelled at Twilio.
    *
    * @throws AdminServiceError 409 when a user or department holds the number,
-   *   or somebody gave it to one while this release began.
+   *   somebody gave it to one while this release began, or it is being
+   *   removed from this deployment.
    */
   async release(
     id: string,
@@ -880,6 +896,10 @@ export class PhoneNumberService {
       );
     }
 
+    if (phoneNumber.status === 'REMOVED') {
+      throw leaving('REMOVED');
+    }
+
     // Already marked by an earlier release that did not finish: asking again
     // finishes it, and a failure leaves the mark for the next try.
     const resuming = phoneNumber.status === 'RELEASED';
@@ -891,13 +911,13 @@ export class PhoneNumberService {
           deletedAt: null,
           userId: null,
           departmentId: null,
-          status: { not: 'RELEASED' },
+          status: notDeparting(),
         },
         data: { status: 'RELEASED', isPrimary: false, updatedBy: actorId },
       });
 
       if (count === 0) {
-        throw await this.claimRefusal(id);
+        throw await this.claimRefusal(id, 'RELEASED');
       }
     }
 
@@ -911,9 +931,10 @@ export class PhoneNumberService {
       const returnedToReserve =
         resuming && !(error instanceof ReleaseRefusedError)
           ? false
-          : await this.returnToReserve(id, actorId);
+          : await this.returnToReserve(id, 'RELEASED', actorId);
 
-      await this.auditRefusedRelease({
+      await this.auditRefusal({
+        action: 'phone_number.release_failed',
         id,
         phoneNumber: phoneNumber.phoneNumber,
         error,
@@ -933,7 +954,8 @@ export class PhoneNumberService {
         504,
       );
 
-      await this.auditRefusedRelease({
+      await this.auditRefusal({
+        action: 'phone_number.release_failed',
         id,
         phoneNumber: phoneNumber.phoneNumber,
         error: unconfirmed,
@@ -989,7 +1011,7 @@ export class PhoneNumberService {
     }
 
     if (!finished) {
-      await this.assertReleasedElsewhere(id, actorId);
+      await this.assertFinishedElsewhere(id, 'RELEASED', actorId);
     }
 
     await this.refreshRoutingAfterward(phoneNumber, actorId);
@@ -1010,13 +1032,169 @@ export class PhoneNumberService {
   }
 
   /**
-   * The closing write found no number being released. Another request
-   * finishing the same release is fine; a number put back or given to
-   * someone meanwhile is listed while Twilio no longer has it, and the admin
-   * must hear that.
+   * Takes a number in the reserve off this deployment while the Twilio
+   * account keeps it: its webhooks are cleared at Twilio, so its calls stop
+   * coming here, and its texts too unless its messaging service sends them
+   * here itself, and the row leaves the list as `REMOVED`. The
+   * number stays on the account, billed there, and in its messaging service.
+   * Only a number in the reserve can be removed, as only one can be released.
+   *
+   * It follows release's shape. The number is first marked as being removed,
+   * on the condition that it is still in the reserve, so nobody gives it to
+   * someone while Twilio is changed. If Twilio refuses, it goes back to the
+   * reserve; if this stops after the mark, removing it again finishes the
+   * job, since clearing webhooks twice changes nothing. One Twilio's account
+   * no longer has is removed here all the same, and the answer says nothing
+   * was cleared at Twilio.
+   *
+   * @throws AdminServiceError 409 when a user or department holds the number,
+   *   somebody gave it to one while this removal began, or it is being
+   *   released.
    */
-  private async assertReleasedElsewhere(
+  async remove(
     id: string,
+    actorId: string,
+    ipAddress?: string,
+  ): Promise<RemovedPhoneNumber | null> {
+    const phoneNumber = await this.db.phoneNumber.findUnique({
+      where: { id, deletedAt: null },
+      select: {
+        id: true,
+        phoneNumber: true,
+        userId: true,
+        departmentId: true,
+        status: true,
+      },
+    });
+
+    if (!phoneNumber) {
+      return null;
+    }
+
+    if (ownerOf(phoneNumber)) {
+      throw new AdminServiceError(
+        'Move this number to the reserve before removing it from iziphone.',
+        409,
+      );
+    }
+
+    if (phoneNumber.status === 'RELEASED') {
+      throw leaving('RELEASED');
+    }
+
+    // Already marked by an earlier removal that did not finish: asking again
+    // finishes it, and a failure leaves the mark for the next try.
+    const resuming = phoneNumber.status === 'REMOVED';
+
+    if (!resuming) {
+      const { count } = await this.db.phoneNumber.updateMany({
+        where: {
+          id,
+          deletedAt: null,
+          userId: null,
+          departmentId: null,
+          status: notDeparting(),
+        },
+        data: { status: 'REMOVED', isPrimary: false, updatedBy: actorId },
+      });
+
+      if (count === 0) {
+        throw await this.claimRefusal(id, 'REMOVED');
+      }
+    }
+
+    let outcome: DisconnectOutcome;
+
+    try {
+      outcome = await this.provider.disconnectNumber(phoneNumber.phoneNumber);
+    } catch (error) {
+      // A number Twilio still sends here stays usable. A resumed removal
+      // keeps its mark: the admin asked for it twice, and the next try
+      // finishes it.
+      const returnedToReserve = resuming
+        ? false
+        : await this.returnToReserve(id, 'REMOVED', actorId);
+
+      await this.auditRefusal({
+        action: 'phone_number.removal_failed',
+        id,
+        phoneNumber: phoneNumber.phoneNumber,
+        error,
+        returnedToReserve,
+        actorId,
+        ipAddress,
+      });
+      throw error;
+    }
+
+    let finished: boolean;
+
+    try {
+      finished = await this.db.$transaction(async (tx) => {
+        const { count } = await tx.phoneNumber.updateMany({
+          where: { id, deletedAt: null, status: 'REMOVED' },
+          data: { deletedAt: new Date(), updatedBy: actorId },
+        });
+
+        if (count === 0) {
+          return false;
+        }
+
+        await this.auditLog.create(
+          {
+            action: 'phone_number.removed',
+            entityType: 'PhoneNumber',
+            entityId: id,
+            userId: actorId,
+            changes: {
+              phoneNumber: phoneNumber.phoneNumber,
+              // What its webhooks were, so an operator can put them back by
+              // hand in the Twilio Console.
+              ...(outcome.state === 'disconnected'
+                ? { previously: outcome.previously }
+                : { alreadyGoneFromTwilio: true }),
+              ...(resuming ? { finishedEarlierRemoval: true } : {}),
+            },
+            ipAddress,
+          },
+          tx,
+        );
+
+        return true;
+      });
+    } catch (error) {
+      this.log.error(
+        { error, phoneNumberId: id, actorId, outcome: outcome.state },
+        'Number no longer reaches this deployment but could not be taken off the list',
+      );
+      throw new AdminServiceError(
+        'The number’s calls no longer reach iziphone, nor its texts unless its messaging service sends them here itself, but it could not be taken off the list here. Remove it again to finish.',
+        500,
+      );
+    }
+
+    if (!finished) {
+      await this.assertFinishedElsewhere(id, 'REMOVED', actorId);
+    }
+
+    await this.refreshRoutingAfterward(phoneNumber, actorId);
+    this.log.info(
+      { phoneNumberId: id, actorId, outcome: outcome.state, resuming },
+      'Phone number removed',
+    );
+
+    return { clearedAtTwilio: outcome.state === 'disconnected' };
+  }
+
+  /**
+   * The closing write found no number being released or removed. Another
+   * request finishing the same job is fine; a number put back or given to
+   * someone meanwhile is listed while Twilio no longer has it or no longer
+   * sends it here, and the admin must hear that.
+   */
+  private async assertFinishedElsewhere(
+    id: string,
+    departure: DepartingStatus,
     actorId: string,
   ): Promise<void> {
     const current = await this.db.phoneNumber.findUnique({
@@ -1029,35 +1207,41 @@ export class PhoneNumberService {
     }
 
     this.log.error(
-      { phoneNumberId: id, actorId },
-      'Number is gone from Twilio but was changed here while it was being released',
+      { phoneNumberId: id, actorId, departure },
+      'Number was changed here while it was leaving the list',
     );
     throw new AdminServiceError(
-      'Twilio no longer has this number, but it was changed here while it was being released. Move it to the reserve if it is not there, then release it again to take it off the list.',
+      departure === 'RELEASED'
+        ? 'Twilio no longer has this number, but it was changed here while it was being released. Move it to the reserve if it is not there, then release it again to take it off the list.'
+        : 'Twilio no longer sends this number’s calls here, but it was changed here while it was being removed. Choose Reconnect on it to keep it, or move it to the reserve and remove it again.',
       409,
     );
   }
 
   /**
-   * Undoes a release Twilio refused: a number we still pay for stays usable.
-   * Answers whether the number is back in the reserve.
+   * Undoes a release or removal Twilio refused: a number we still pay for
+   * stays usable. Answers whether the number is back in the reserve.
    */
-  private async returnToReserve(id: string, actorId: string): Promise<boolean> {
+  private async returnToReserve(
+    id: string,
+    departure: DepartingStatus,
+    actorId: string,
+  ): Promise<boolean> {
     this.log.warn(
-      { phoneNumberId: id, actorId },
-      'Twilio did not release the number; putting it back in the reserve',
+      { phoneNumberId: id, actorId, departure },
+      'Twilio did not take the change; putting the number back in the reserve',
     );
 
     try {
       const { count } = await this.db.phoneNumber.updateMany({
-        where: { id, deletedAt: null, status: 'RELEASED' },
+        where: { id, deletedAt: null, status: departure },
         data: { status: 'RESERVED', updatedBy: actorId },
       });
 
       return count > 0;
     } catch (error) {
       // Twilio's refusal is what the admin must see. The number stays listed
-      // as being released, and releasing it again tries once more.
+      // as leaving, and asking again tries once more.
       this.log.error(
         { error, phoneNumberId: id, actorId },
         'Could not put a number Twilio kept back in the reserve',
@@ -1066,7 +1250,8 @@ export class PhoneNumberService {
     }
   }
 
-  private async auditRefusedRelease(refusal: {
+  private async auditRefusal(refusal: {
+    action: 'phone_number.release_failed' | 'phone_number.removal_failed';
     id: string;
     phoneNumber: string;
     error: unknown;
@@ -1076,7 +1261,7 @@ export class PhoneNumberService {
   }): Promise<void> {
     try {
       await this.auditLog.create({
-        action: 'phone_number.release_failed',
+        action: refusal.action,
         entityType: 'PhoneNumber',
         entityId: refusal.id,
         userId: refusal.actorId,
@@ -1094,22 +1279,32 @@ export class PhoneNumberService {
       // Twilio's refusal is what the admin must see; the log keeps the rest.
       this.log.error(
         { error, phoneNumberId: refusal.id, actorId: refusal.actorId },
-        'Could not record a refused release in the audit log',
+        'Could not record a refused release or removal in the audit log',
       );
     }
   }
 
   /**
-   * Why a release could not mark the number: another release got there
-   * first, or somebody gave the number to someone.
+   * Why a release or removal could not mark the number: another one of the
+   * same got there first, the other one did, or somebody gave the number to
+   * someone.
    */
-  private async claimRefusal(id: string): Promise<AdminServiceError> {
-    return (await isBeingReleased(this.db, id))
-      ? new AdminServiceError(
-          'Somebody else is releasing this number already. Reload the list to see how it ended.',
-          409,
-        )
-      : changedHands();
+  private async claimRefusal(
+    id: string,
+    attempt: DepartingStatus,
+  ): Promise<AdminServiceError> {
+    const departed = await departureOf(this.db, id);
+
+    if (departed === attempt) {
+      return new AdminServiceError(
+        attempt === 'RELEASED'
+          ? 'Somebody else is releasing this number already. Reload the list to see how it ended.'
+          : 'Somebody else is removing this number already. Reload the list to see how it ended.',
+        409,
+      );
+    }
+
+    return departed ? leaving(departed) : changedHands();
   }
 
   /**
@@ -1496,21 +1691,40 @@ async function demoteOtherPrimaries(
   });
 }
 
+type DepartingStatus = (typeof DEPARTING_NUMBER_STATUSES)[number];
+
+/** The status a number leaving the list has, or null for a live one. */
+function departingStatus(status: string): DepartingStatus | null {
+  return (
+    DEPARTING_NUMBER_STATUSES.find((departing) => departing === status) ?? null
+  );
+}
+
+/** The filter that keeps a write or a list to numbers that are not leaving. */
+function notDeparting() {
+  return { notIn: [...DEPARTING_NUMBER_STATUSES] };
+}
+
 /**
- * Whether a number is being released, or already was: what a conditional
- * write that matched nothing ran into, if not a move.
+ * Whether a number is being released or removed, or already was, and which:
+ * what a conditional write that matched nothing ran into, if not a move. A
+ * row gone from the list reads as released, as it always has.
  */
-async function isBeingReleased(
+async function departureOf(
   db: Prisma.TransactionClient,
   id: string,
-): Promise<boolean> {
+): Promise<DepartingStatus | null> {
   const current = await db.phoneNumber.findUnique({
     where: { id },
     select: { deletedAt: true, status: true },
   });
 
+  if (!current) {
+    return 'RELEASED';
+  }
+
   return (
-    !current || current.deletedAt !== null || current.status === 'RELEASED'
+    departingStatus(current.status) ?? (current.deletedAt ? 'RELEASED' : null)
   );
 }
 
@@ -1548,9 +1762,25 @@ function serviceName(service: MessagingServiceOption): MessagingServiceName {
   return { sid: service.sid, friendlyName: service.friendlyName };
 }
 
-function beingReleased(): AdminServiceError {
+/** What a change to a number that is leaving the list is told. */
+function leaving(departure: DepartingStatus): AdminServiceError {
   return new AdminServiceError(
-    'This number is being released. Release it again to finish, or reload the list.',
+    departure === 'RELEASED'
+      ? 'This number is being released. Release it again to finish, or reload the list.'
+      : 'This number is being removed from iziphone. Remove it again to finish, or reload the list.',
+    409,
+  );
+}
+
+/** What bringing back a number whose release or removal did not finish is told. */
+function unfinishedDeparture(
+  departure: DepartingStatus,
+  attempt: string,
+): AdminServiceError {
+  return new AdminServiceError(
+    departure === 'RELEASED'
+      ? `The last release of this number did not finish. Choose Finish release on it in the list before ${attempt}.`
+      : `The last removal of this number did not finish. Choose Finish removal on it in the list before ${attempt}.`,
     409,
   );
 }

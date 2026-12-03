@@ -103,6 +103,10 @@ function reservedNumber() {
     ) {
       afterNextRead = () => Object.assign(row, owner, { status: 'ACTIVE' });
     },
+    /** A release or removal marks the number right after the next read of it. */
+    markRightAfterItIsRead(status: 'RELEASED' | 'REMOVED') {
+      afterNextRead = () => Object.assign(row, { status });
+    },
     table: {
       findUnique: vi.fn(async () => {
         const read = { ...row };
@@ -118,8 +122,13 @@ function reservedNumber() {
           where: Record<string, unknown>;
           data: Record<string, unknown>;
         }) => {
-          const matches = Object.entries(where).every(
-            ([field, value]) => row[field] === value,
+          const matches = Object.entries(where).every(([field, value]) =>
+            value !== null &&
+            typeof value === 'object' &&
+            'notIn' in value &&
+            Array.isArray(value.notIn)
+              ? !value.notIn.includes(row[field])
+              : row[field] === value,
           );
           if (matches) {
             Object.assign(row, data);
@@ -197,6 +206,32 @@ describe('UserService', () => {
     },
   );
 
+  test.each([
+    ['a release', 'RELEASED'],
+    ['a removal', 'REMOVED'],
+  ] as const)(
+    'should refuse a number %s marked while it was being assigned, and assign nothing',
+    async (_, status) => {
+      const number = reservedNumber();
+      number.markRightAfterItIsRead(status);
+      const { service, auditCreate, routingCache } = buildService({
+        user: { findUnique: vi.fn(async () => ({ id: 'user-1' })) },
+        phoneNumber: number.table,
+      });
+
+      expect(
+        await service.assignPhoneNumber('user-1', 'phone-1', 'admin-1'),
+      ).toBe(false);
+      expect(number.row).toMatchObject({
+        status,
+        userId: null,
+        departmentId: null,
+      });
+      expect(auditCreate).not.toHaveBeenCalled();
+      expect(routingCache.refreshPhoneNumbers).not.toHaveBeenCalled();
+    },
+  );
+
   test('should refuse a number that already belongs to someone', async () => {
     const { service, routingCache } = buildService({
       user: { findUnique: vi.fn(async () => ({ id: 'user-1' })) },
@@ -216,22 +251,25 @@ describe('UserService', () => {
     expect(routingCache.refreshPhoneNumbers).not.toHaveBeenCalled();
   });
 
-  test('should refuse a number that is being released', async () => {
+  test.each([
+    ['released', 'RELEASED'],
+    ['removed from this deployment', 'REMOVED'],
+  ])('should refuse a number that is being %s', async (_doing, status) => {
     const update = vi.fn(async () => ({}));
     const { service, routingCache } = buildService({
       user: { findUnique: vi.fn(async () => ({ id: 'user-1' })) },
       phoneNumber: {
-        // One row, being released, read through the filter the service asks for.
+        // One row, on its way out, read through the filter the service asks for.
         findUnique: vi.fn(
-          async ({ where }: { where: { status?: { not?: string } } }) =>
-            where.status?.not === 'RELEASED'
+          async ({ where }: { where: { status?: { notIn?: string[] } } }) =>
+            where.status?.notIn?.includes(status)
               ? null
               : {
                   id: 'phone-1',
                   phoneNumber: DIRECT_LINE,
                   userId: null,
                   departmentId: null,
-                  status: 'RELEASED',
+                  status,
                 },
         ),
         update,
@@ -460,8 +498,10 @@ describe('UserService', () => {
     expect(user.id).toBe('user-1');
     expect(updateMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        // Nor a number on its way back to Twilio.
-        where: expect.objectContaining({ status: { not: 'RELEASED' } }),
+        // Nor a number on its way out.
+        where: expect.objectContaining({
+          status: { notIn: ['RELEASED', 'REMOVED'] },
+        }),
         data: expect.objectContaining({ userId: 'user-1', status: 'ACTIVE' }),
       }),
     );

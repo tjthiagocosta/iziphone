@@ -14,6 +14,7 @@ import { CapabilityBadges } from '@/components/admin/phone-numbers/CapabilityBad
 import { ChangeMessagingServiceDialog } from '@/components/admin/phone-numbers/ChangeMessagingServiceDialog';
 import { MoveNumberDialog } from '@/components/admin/phone-numbers/MoveNumberDialog';
 import { ReleaseNumberDialog } from '@/components/admin/phone-numbers/ReleaseNumberDialog';
+import { RemoveNumberDialog } from '@/components/admin/phone-numbers/RemoveNumberDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -41,7 +42,13 @@ import {
 import { ownerOf } from '@/lib/phone-numbers/owner-selection';
 import { textingStatus } from '@/lib/phone-numbers/texting-registration';
 
-type OpenDialog = 'move' | 'reserve' | 'release' | 'messaging' | null;
+type OpenDialog =
+  | 'move'
+  | 'reserve'
+  | 'release'
+  | 'remove'
+  | 'messaging'
+  | null;
 
 export default function PhoneNumberDetailPage() {
   const params = useParams();
@@ -65,6 +72,7 @@ export default function PhoneNumberDetailPage() {
     reconnect,
     setMessagingService,
     release,
+    remove,
     isLoading: isMutating,
     error: mutationError,
     clearError,
@@ -171,6 +179,20 @@ export default function PhoneNumberDetailPage() {
     }
   };
 
+  const handleRemove = async () => {
+    try {
+      const removed = await remove(phoneNumberId);
+      router.push(
+        removed.clearedAtTwilio
+          ? '/admin/phone-numbers'
+          : '/admin/phone-numbers?removed=not-in-account',
+      );
+    } catch {
+      // The mutation hook keeps the error, and the dialog shows it.
+      await refetch();
+    }
+  };
+
   if (isLoading && !phoneNumber) {
     return (
       <div className="flex items-center justify-center h-[50vh]">
@@ -200,9 +222,11 @@ export default function PhoneNumberDetailPage() {
   const holder = phoneNumber.assignedTo;
   const labelChanged = label.trim() !== (phoneNumber.label ?? '');
   const pageError = openDialog === null ? mutationError : null;
-  // A release that stopped half-way: only releasing again changes it.
+  // A release or removal that stopped half-way: only finishing it changes it.
   const releaseUnfinished = phoneNumber.status === 'RELEASED';
-  const frozen = isMutating || releaseUnfinished;
+  const removalUnfinished = phoneNumber.status === 'REMOVED';
+  const unfinished = releaseUnfinished || removalUnfinished;
+  const frozen = isMutating || unfinished;
 
   return (
     <div className="space-y-6">
@@ -232,6 +256,13 @@ export default function PhoneNumberDetailPage() {
           A release of this number did not finish, so Twilio may still have it
           and bill for it. Choose Finish release below; nothing else can change
           the number until then.
+        </div>
+      )}
+      {removalUnfinished && (
+        <div className="p-3 text-sm text-red-600 bg-red-50 rounded-md dark:bg-red-900/20 dark:text-red-400">
+          A removal of this number from iziphone did not finish, so its calls
+          and texts may no longer reach iziphone. Choose Finish removal below;
+          nothing else can change the number until then.
         </div>
       )}
       {notice && !pageError && (
@@ -272,6 +303,8 @@ export default function PhoneNumberDetailPage() {
                 </div>
               ) : releaseUnfinished ? (
                 <Badge variant="destructive">Release unfinished</Badge>
+              ) : removalUnfinished ? (
+                <Badge variant="destructive">Removal unfinished</Badge>
               ) : (
                 <div className="space-y-1">
                   <Badge variant="outline">In reserve</Badge>
@@ -342,7 +375,7 @@ export default function PhoneNumberDetailPage() {
                   onChange={(event) => setLabel(event.target.value)}
                   placeholder="Main sales line"
                   maxLength={50}
-                  disabled={releaseUnfinished}
+                  disabled={unfinished}
                 />
                 <Button
                   type="submit"
@@ -418,7 +451,7 @@ export default function PhoneNumberDetailPage() {
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              {!releaseUnfinished && (
+              {!unfinished && (
                 <ConnectionStatus
                   connection={connection}
                   isChecking={isCheckingConnection}
@@ -433,7 +466,7 @@ export default function PhoneNumberDetailPage() {
                 >
                   Reconnect
                 </Button>
-                {!releaseUnfinished && (
+                {!unfinished && (
                   <Button
                     variant="ghost"
                     onClick={() => void recheckConnection()}
@@ -447,7 +480,7 @@ export default function PhoneNumberDetailPage() {
             </CardContent>
           </Card>
 
-          {!releaseUnfinished && (
+          {!unfinished && (
             <TextingCard
               phoneNumber={phoneNumber}
               connection={connection}
@@ -460,22 +493,50 @@ export default function PhoneNumberDetailPage() {
             />
           )}
 
+          {!releaseUnfinished && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Remove from iziphone</CardTitle>
+                <CardDescription>
+                  {holder
+                    ? 'Only a number in the reserve can be removed. Move it to the reserve first.'
+                    : removalUnfinished
+                      ? 'Clears the number’s webhooks at Twilio again, then takes it off the list.'
+                      : 'Stops its calls reaching iziphone, and its texts unless its messaging service sends them here itself. The number stays on your Twilio account, which keeps billing it.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button
+                  variant="outline"
+                  onClick={() => openOne('remove')}
+                  disabled={isMutating || holder !== null}
+                >
+                  {removalUnfinished
+                    ? 'Finish removal'
+                    : 'Remove from iziphone'}
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+
           <Card className="border-destructive/50">
             <CardHeader>
               <CardTitle className="text-destructive">Release</CardTitle>
               <CardDescription>
                 {holder
                   ? 'Only a number in the reserve can be released. Move it to the reserve first.'
-                  : releaseUnfinished
-                    ? 'Asks Twilio again to take the number back, then takes it off the list.'
-                    : 'Gives the number back to Twilio, which stops charging for it.'}
+                  : removalUnfinished
+                    ? 'Finish removing it from iziphone first.'
+                    : releaseUnfinished
+                      ? 'Asks Twilio again to take the number back, then takes it off the list.'
+                      : 'Gives the number back to Twilio, which stops charging for it.'}
               </CardDescription>
             </CardHeader>
             <CardContent>
               <Button
                 variant="destructive"
                 onClick={() => openOne('release')}
-                disabled={isMutating || holder !== null}
+                disabled={isMutating || holder !== null || removalUnfinished}
               >
                 {releaseUnfinished ? 'Finish release' : 'Release number'}
               </Button>
@@ -512,6 +573,14 @@ export default function PhoneNumberDetailPage() {
         phoneNumber={openDialog === 'release' ? phoneNumber : null}
         onClose={closeDialog}
         onConfirm={() => void handleRelease()}
+        isLoading={isMutating}
+        error={mutationError?.message ?? null}
+      />
+
+      <RemoveNumberDialog
+        phoneNumber={openDialog === 'remove' ? phoneNumber : null}
+        onClose={closeDialog}
+        onConfirm={() => void handleRemove()}
         isLoading={isMutating}
         error={mutationError?.message ?? null}
       />

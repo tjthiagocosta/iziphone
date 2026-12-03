@@ -5,11 +5,13 @@ import {
   connectingUpdate,
   describeReconnect,
   describeTextingNote,
+  disconnectingUpdate,
   keepsIncomingTexts,
   type NumberSettings,
   reconnectReasons,
   textingNote,
   type WebhookAddresses,
+  webhooksStillSet,
 } from './number-connection.js';
 
 const EXPECTED: WebhookAddresses = {
@@ -161,6 +163,43 @@ describe('connectingUpdate', () => {
         EXPECTED,
       ),
     ).toMatchObject({ smsApplicationSid: '' });
+  });
+});
+
+describe('disconnectingUpdate', () => {
+  test('clears the four webhooks pointing a number here sets, and nothing else', () => {
+    expect(disconnectingUpdate()).toEqual({
+      smsUrl: '',
+      statusCallback: '',
+      voiceUrl: '',
+      voiceFallbackUrl: '',
+    });
+  });
+});
+
+describe('webhooksStillSet', () => {
+  test('names every webhook a number still carries', () => {
+    expect(webhooksStillSet(POINTED_HERE)).toEqual([
+      'voice URL',
+      'voice fallback URL',
+      'status callback',
+      'messaging URL',
+    ]);
+  });
+
+  test('finds none on a number whose webhooks are off, whatever else it has', () => {
+    expect(
+      webhooksStillSet({
+        ...POINTED_HERE,
+        voiceUrl: null,
+        voiceFallbackUrl: '',
+        statusCallback: null,
+        smsUrl: ' ',
+        // Methods mean nothing without an address, and neither is a webhook.
+        voiceMethod: 'POST',
+        smsApplicationSid: CUSTOMER_CARE.sid,
+      }),
+    ).toEqual([]);
   });
 });
 

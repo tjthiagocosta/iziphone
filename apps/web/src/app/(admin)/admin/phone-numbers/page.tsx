@@ -18,6 +18,7 @@ import { MoveNumberDialog } from '@/components/admin/phone-numbers/MoveNumberDia
 import { PhoneNumberTable } from '@/components/admin/phone-numbers/PhoneNumberTable';
 import { PurchaseNumberDialog } from '@/components/admin/phone-numbers/PurchaseNumberDialog';
 import { ReleaseNumberDialog } from '@/components/admin/phone-numbers/ReleaseNumberDialog';
+import { RemoveNumberDialog } from '@/components/admin/phone-numbers/RemoveNumberDialog';
 import { Pagination } from '@/components/admin/shared/Pagination';
 import { SearchInput } from '@/components/admin/shared/SearchInput';
 import { Button } from '@/components/ui/button';
@@ -38,6 +39,7 @@ import {
   importNotice,
   purchaseNotice,
   releaseNotice,
+  removeNotice,
 } from '@/lib/phone-numbers/number-terms';
 import { ownerOf } from '@/lib/phone-numbers/owner-selection';
 
@@ -56,13 +58,19 @@ interface Notice {
 
 /**
  * A number's page sends the admin here, naming the number's provider, after a
- * release Twilio had nothing to cancel for.
+ * release Twilio had nothing to cancel for, or with `removed` after a removal
+ * Twilio had nothing to clear for.
  */
-function noticeFromLink(released: string | null): Notice | null {
+function noticeFromLink(
+  released: string | null,
+  removed: string | null,
+): Notice | null {
   const provider = TelephonyProviderSchema.safeParse(released);
   const message = provider.success
     ? releaseNotice({ cancelledAtTwilio: false }, provider.data)
-    : null;
+    : removed === 'not-in-account'
+      ? removeNotice({ clearedAtTwilio: false })
+      : null;
 
   return message ? { message } : null;
 }
@@ -77,18 +85,20 @@ export default function PhoneNumbersPage() {
   const [moveRequest, setMoveRequest] = useState<MoveRequest | null>(null);
   const [numberToRelease, setNumberToRelease] =
     useState<PhoneNumberResponse | null>(null);
+  const [numberToRemove, setNumberToRemove] =
+    useState<PhoneNumberResponse | null>(null);
   const [search, setSearch] = useState('');
   const [assignedToFilter, setAssignedToFilter] = useState<
     AssignedToFilter | 'all'
   >('all');
   const [typeFilter, setTypeFilter] = useState<PhoneNumberType | 'all'>('all');
   const [notice, setNotice] = useState<Notice | null>(() =>
-    noticeFromLink(searchParams.get('released')),
+    noticeFromLink(searchParams.get('released'), searchParams.get('removed')),
   );
 
   // Read once into the notice; a reload or Back must not raise it again.
   useEffect(() => {
-    if (searchParams.get('released')) {
+    if (searchParams.get('released') || searchParams.get('removed')) {
       router.replace('/admin/phone-numbers');
     }
   }, [searchParams, router]);
@@ -108,6 +118,7 @@ export default function PhoneNumbersPage() {
     importNumber,
     update,
     release,
+    remove,
     isLoading: isMutating,
     error: mutationError,
     clearError,
@@ -213,6 +224,22 @@ export default function PhoneNumbersPage() {
       const message = releaseNotice(released, numberToRelease.provider);
 
       setNumberToRelease(null);
+      setNotice(message ? { message } : null);
+    } catch {
+      // The mutation hook keeps the error, and the dialog shows it.
+    } finally {
+      await refetch();
+    }
+  };
+
+  const handleRemove = async () => {
+    if (!numberToRemove) return;
+
+    try {
+      const removed = await remove(numberToRemove.id);
+      const message = removeNotice(removed);
+
+      setNumberToRemove(null);
       setNotice(message ? { message } : null);
     } catch {
       // The mutation hook keeps the error, and the dialog shows it.
@@ -355,6 +382,10 @@ export default function PhoneNumbersPage() {
             clearError();
             setNumberToRelease(phoneNumber);
           }}
+          onRemove={(phoneNumber) => {
+            clearError();
+            setNumberToRemove(phoneNumber);
+          }}
         />
       )}
 
@@ -393,6 +424,14 @@ export default function PhoneNumbersPage() {
         phoneNumber={numberToRelease}
         onClose={() => setNumberToRelease(null)}
         onConfirm={handleRelease}
+        isLoading={isMutating}
+        error={mutationError?.message ?? null}
+      />
+
+      <RemoveNumberDialog
+        phoneNumber={numberToRemove}
+        onClose={() => setNumberToRemove(null)}
+        onConfirm={handleRemove}
         isLoading={isMutating}
         error={mutationError?.message ?? null}
       />

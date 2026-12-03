@@ -4,6 +4,7 @@ import type { PhoneNumberResponse } from '@repo/dto';
 import {
   Archive,
   ArrowRightLeft,
+  LogOut,
   MoreHorizontal,
   Settings2,
   Trash2,
@@ -36,6 +37,7 @@ interface PhoneNumberTableProps {
   onMove: (phoneNumber: PhoneNumberResponse) => void;
   onMoveToReserve: (phoneNumber: PhoneNumberResponse) => void;
   onRelease: (phoneNumber: PhoneNumberResponse) => void;
+  onRemove: (phoneNumber: PhoneNumberResponse) => void;
 }
 
 export function PhoneNumberTable({
@@ -44,6 +46,7 @@ export function PhoneNumberTable({
   onMove,
   onMoveToReserve,
   onRelease,
+  onRemove,
 }: PhoneNumberTableProps) {
   return (
     <div className="border rounded-lg">
@@ -93,6 +96,7 @@ export function PhoneNumberTable({
                   onMove={onMove}
                   onMoveToReserve={onMoveToReserve}
                   onRelease={onRelease}
+                  onRemove={onRemove}
                 />
               ))}
         </TableBody>
@@ -106,11 +110,13 @@ function PhoneNumberRow({
   onMove,
   onMoveToReserve,
   onRelease,
+  onRemove,
 }: {
   phone: PhoneNumberResponse;
   onMove: (phoneNumber: PhoneNumberResponse) => void;
   onMoveToReserve: (phoneNumber: PhoneNumberResponse) => void;
   onRelease: (phoneNumber: PhoneNumberResponse) => void;
+  onRemove: (phoneNumber: PhoneNumberResponse) => void;
 }) {
   const place = [phone.locality, phone.region].filter(Boolean).join(', ');
 
@@ -152,6 +158,8 @@ function PhoneNumberRow({
           </div>
         ) : phone.status === 'RELEASED' ? (
           <Badge variant="destructive">Release unfinished</Badge>
+        ) : phone.status === 'REMOVED' ? (
+          <Badge variant="destructive">Removal unfinished</Badge>
         ) : (
           <Badge variant="outline">In reserve</Badge>
         )}
@@ -186,7 +194,7 @@ function PhoneNumberRow({
                 Manage
               </Link>
             </DropdownMenuItem>
-            {phone.status !== 'RELEASED' && (
+            {phone.status !== 'RELEASED' && phone.status !== 'REMOVED' && (
               <DropdownMenuItem onClick={() => onMove(phone)}>
                 <ArrowRightLeft className="mr-2 h-4 w-4" />
                 {phone.assignedTo ? 'Move to...' : 'Assign to...'}
@@ -200,15 +208,25 @@ function PhoneNumberRow({
             ) : (
               <>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  className="text-destructive"
-                  onClick={() => onRelease(phone)}
-                >
-                  <Trash2 className="mr-2 h-4 w-4" />
-                  {phone.status === 'RELEASED'
-                    ? 'Finish release'
-                    : 'Release number'}
-                </DropdownMenuItem>
+                {phone.status !== 'RELEASED' && (
+                  <DropdownMenuItem onClick={() => onRemove(phone)}>
+                    <LogOut className="mr-2 h-4 w-4" />
+                    {phone.status === 'REMOVED'
+                      ? 'Finish removal'
+                      : 'Remove from iziphone'}
+                  </DropdownMenuItem>
+                )}
+                {phone.status !== 'REMOVED' && (
+                  <DropdownMenuItem
+                    className="text-destructive"
+                    onClick={() => onRelease(phone)}
+                  >
+                    <Trash2 className="mr-2 h-4 w-4" />
+                    {phone.status === 'RELEASED'
+                      ? 'Finish release'
+                      : 'Release number'}
+                  </DropdownMenuItem>
+                )}
               </>
             )}
           </DropdownMenuContent>

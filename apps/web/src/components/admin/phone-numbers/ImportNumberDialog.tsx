@@ -335,6 +335,11 @@ function OwnedNumberOption({
               Released here before
             </Badge>
           )}
+          {number.removedHere && (
+            <Badge variant="outline" className="text-xs">
+              Removed here before
+            </Badge>
+          )}
         </div>
         {number.friendlyName !== number.phoneNumber && (
           <p className="text-sm text-muted-foreground truncate">

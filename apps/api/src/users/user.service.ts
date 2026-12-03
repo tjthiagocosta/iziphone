@@ -9,6 +9,7 @@ import type {
   UserListResponse,
   UserResponse,
 } from '@repo/dto';
+import { DEPARTING_NUMBER_STATUSES } from '@repo/dto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AuditAction, AuditLogService } from '../admin/index.js';
 import {
@@ -181,7 +182,7 @@ export class UserService {
                 deletedAt: null,
                 userId: null,
                 departmentId: null,
-                status: { not: 'RELEASED' },
+                status: { notIn: [...DEPARTING_NUMBER_STATUSES] },
               },
               data: {
                 userId: created.id,
@@ -500,11 +501,11 @@ export class UserService {
     }
 
     const phoneNumber = await this.db.phoneNumber.findUnique({
-      // A number being released is on its way back to Twilio.
+      // A number being released or removed is on its way out.
       where: {
         id: phoneNumberId,
         deletedAt: null,
-        status: { not: 'RELEASED' },
+        status: { notIn: [...DEPARTING_NUMBER_STATUSES] },
       },
       select: { id: true, phoneNumber: true, userId: true, departmentId: true },
     });
@@ -517,13 +518,16 @@ export class UserService {
       // Only while nobody holds it: another administrator can assign it after
       // the check above. Unconditionally, this would take it from another
       // user, or leave it held by a department as well, and a number held by
-      // both files the department's messages under this user alone.
+      // both files the department's messages under this user alone. Nor
+      // once a release or removal has marked it since: it would be a line
+      // Twilio no longer sends here.
       const claimed = await tx.phoneNumber.updateMany({
         where: {
           id: phoneNumberId,
           deletedAt: null,
           userId: null,
           departmentId: null,
+          status: { notIn: [...DEPARTING_NUMBER_STATUSES] },
         },
         data: { userId, status: 'ACTIVE', updatedBy: actorId },
       });

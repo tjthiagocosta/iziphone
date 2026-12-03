@@ -192,6 +192,30 @@ export const adminPhoneNumberRoutes: FastifyPluginAsync = async (fastify) => {
     },
   );
 
+  // Takes the number off this deployment; Twilio's account keeps it. Release,
+  // `DELETE`, gives it back to Twilio.
+  fastify.post<{ Params: { id: string } }>(
+    '/:id/remove',
+    async (request, reply) => {
+      const actor = authenticatedUser(request);
+
+      const removed = await phoneNumberService.remove(
+        request.params.id,
+        actor.id,
+        request.ip,
+      );
+
+      if (!removed) {
+        return reply.status(404).send({
+          error: 'Not Found',
+          message: 'Phone number not found',
+        });
+      }
+
+      return reply.send(removed);
+    },
+  );
+
   fastify.delete<{ Params: { id: string } }>('/:id', async (request, reply) => {
     const actor = authenticatedUser(request);
 

@@ -278,6 +278,7 @@ describe('mayChooseServiceOnImport', () => {
     type: 'LOCAL',
     capabilities: { voice: true, sms: true, mms: false, fax: false },
     releasedHere: false,
+    removedHere: false,
     attached: {
       voiceUrlHost: null,
       smsUrlHost: null,

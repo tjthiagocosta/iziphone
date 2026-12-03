@@ -386,6 +386,8 @@ export const OwnedPhoneNumberSchema = z.object({
   }),
   /** Released here before: importing it brings its row and history back. */
   releasedHere: z.boolean(),
+  /** Removed from this deployment before, the account keeping it: importing it does the same. */
+  removedHere: z.boolean(),
   /** What takes the number's calls and texts today; importing replaces all of it. */
   attached: z.object({
     voiceUrlHost: z.string().nullable(),
@@ -412,6 +414,14 @@ export const ReleasedPhoneNumberSchema = z.object({
    * cancelled there; it may still be billed on another account.
    */
   cancelledAtTwilio: z.boolean(),
+});
+
+export const RemovedPhoneNumberSchema = z.object({
+  /**
+   * False when Twilio's account did not have the number, so none of its
+   * webhooks was cleared there.
+   */
+  clearedAtTwilio: z.boolean(),
 });
 
 export const AvailablePhoneNumberSchema = z.object({
@@ -472,6 +482,7 @@ export type OwnedPhoneNumbersResponse = z.infer<
   typeof OwnedPhoneNumbersResponseSchema
 >;
 export type ReleasedPhoneNumber = z.infer<typeof ReleasedPhoneNumberSchema>;
+export type RemovedPhoneNumber = z.infer<typeof RemovedPhoneNumberSchema>;
 export type AvailablePhoneNumber = z.infer<typeof AvailablePhoneNumberSchema>;
 export type ContainsAt = z.infer<typeof ContainsAtSchema>;
 export type MonthlyPrice = z.infer<typeof MonthlyPriceSchema>;

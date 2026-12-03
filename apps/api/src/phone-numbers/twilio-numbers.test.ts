@@ -1129,6 +1129,106 @@ describe('TwilioNumberManagementService', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  test('should take a number’s webhooks off without removing it from the account or from its messaging service, and answer what it had', async () => {
+    const update = vi.fn(async (params: Record<string, unknown>) => ({
+      sid: OWNED_SID,
+      phoneNumber: OWNED_LINE,
+      ...params,
+    }));
+    const remove = vi.fn(async () => true);
+    const messaging = buildMessagingResource([
+      {
+        sid: 'MGaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+        friendlyName: 'Customer care',
+        useInboundWebhookOnNumber: true,
+        senders: [OWNED_LINE],
+      },
+    ]);
+    const service = buildService({
+      incomingPhoneNumbers: buildIncomingPhoneNumbersResource({
+        list: vi.fn(async () => [
+          { sid: OWNED_SID, phoneNumber: OWNED_LINE, ...POINTED_HERE },
+        ]),
+        update,
+        remove,
+      }),
+      messaging,
+    });
+
+    await expect(service.disconnectNumber(OWNED_LINE)).resolves.toEqual({
+      state: 'disconnected',
+      previously: expect.objectContaining({
+        voiceUrl: POINTED_HERE.voiceUrl,
+        voiceFallbackUrl: POINTED_HERE.voiceFallbackUrl,
+        statusCallback: POINTED_HERE.statusCallback,
+        smsUrl: POINTED_HERE.smsUrl,
+      }),
+    });
+    expect(update).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith({
+      smsUrl: '',
+      statusCallback: '',
+      voiceUrl: '',
+      voiceFallbackUrl: '',
+    });
+    expect(remove).not.toHaveBeenCalled();
+    expect(messaging.v1.services).not.toHaveBeenCalled();
+    expect(messaging.sendersOf('MGaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa')).toEqual([
+      OWNED_LINE,
+    ]);
+  });
+
+  test('should report a number the account does not have instead of taking webhooks off', async () => {
+    const update = vi.fn();
+    const service = buildService({
+      incomingPhoneNumbers: buildIncomingPhoneNumbersResource({
+        list: vi.fn(async () => []),
+        update,
+      }),
+    });
+
+    await expect(service.disconnectNumber(OWNED_LINE)).resolves.toEqual({
+      state: 'not-in-account',
+    });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  test('should fail when Twilio’s answer still shows a webhook on the number', async () => {
+    const service = buildService({
+      incomingPhoneNumbers: buildIncomingPhoneNumbersResource({
+        list: vi.fn(async () => [
+          { sid: OWNED_SID, phoneNumber: OWNED_LINE, ...POINTED_HERE },
+        ]),
+        update: vi.fn(async () => ({
+          sid: OWNED_SID,
+          phoneNumber: OWNED_LINE,
+          voiceUrl: POINTED_HERE.voiceUrl,
+        })),
+      }),
+    });
+
+    await expect(service.disconnectNumber(OWNED_LINE)).rejects.toMatchObject({
+      statusCode: 502,
+      message: expect.stringContaining('still has its voice URL'),
+    });
+  });
+
+  test('should pass on Twilio’s refusal to take the webhooks off', async () => {
+    const service = buildService({
+      incomingPhoneNumbers: buildIncomingPhoneNumbersResource({
+        list: vi.fn(async () => [{ sid: OWNED_SID, phoneNumber: OWNED_LINE }]),
+        update: vi.fn(async () => {
+          throw new Error('Account suspended');
+        }),
+      }),
+    });
+
+    await expect(service.disconnectNumber(OWNED_LINE)).rejects.toMatchObject({
+      statusCode: 502,
+      message: 'Account suspended',
+    });
+  });
+
   test('should read text capabilities written in capitals', async () => {
     const localList = vi.fn(async () => [
       {

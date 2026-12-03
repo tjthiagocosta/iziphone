@@ -8,6 +8,7 @@ import type {
   PurchasedPhoneNumber,
   ReconnectReason,
   ReleasedPhoneNumber,
+  RemovedPhoneNumber,
   TelephonyProvider,
   TextingNote,
 } from '@repo/dto';
@@ -117,10 +118,23 @@ export function releaseTerms(provider: TelephonyProvider): string[] {
   }
 
   return [
-    'The number goes back to Twilio at once, and calls and texts to it stop.',
+    'The number leaves your Twilio account: it goes back to Twilio at once, and calls and texts to it stop.',
     'Twilio stops charging for it. The month already billed is not refunded.',
     'This cannot be undone here. For about 10 days Twilio keeps the number for your account and can give it back from the Twilio Console, as a new purchase; after that anyone may get it.',
     history,
+  ];
+}
+
+/**
+ * What removing a number in the reserve from iziphone does: its webhooks are
+ * cleared at Twilio, and the account keeps it and goes on billing it.
+ */
+export function removeTerms(): string[] {
+  return [
+    'Its calls stop reaching iziphone, and so do its texts: its webhooks are cleared at Twilio, so nothing answers it until it is pointed somewhere else in the Twilio Console.',
+    'It stays on your Twilio account, which keeps billing its monthly fee. Release it instead to stop paying for it.',
+    'Whatever answered it before iziphone is not put back. If it is a sender of a messaging service, it stays one; if that service sends its texts here itself, they keep arriving and are dropped until the number is taken out of the service in Twilio.',
+    'Its call and message history stays here. Adding it back with Add a number you own brings that history back with it.',
   ];
 }
 
@@ -175,7 +189,7 @@ export function importTerms(
     replaced.length > 0
       ? `What takes them now stops getting them (${replaced.join('; ')}), and any TwiML App, application or SIP trunk on the number is detached. The audit log keeps what it had, so it can be put back by hand in the Twilio Console.`
       : `Nothing on Twilio takes its ${moving} today.`,
-    'Removing it from this list later leaves its calls and texts pointed here; nothing puts the old settings back.',
+    'Removing it from iziphone later clears its webhooks, so its calls stop reaching iziphone, and its texts too unless its messaging service sends them here itself; nothing puts the old settings back.',
     'Nothing is bought: it keeps costing what it costs on your Twilio account today.',
   ];
 
@@ -200,6 +214,11 @@ export function importTerms(
   if (number.releasedHere) {
     terms.push(
       'It was released here before: its call and message history comes back with it, still with the owners it was written under.',
+    );
+  }
+  if (number.removedHere) {
+    terms.push(
+      'It was removed from iziphone before: its call and message history comes back with it, still with the owners it was written under.',
     );
   }
   if (holder !== undefined) {
@@ -361,6 +380,16 @@ export function releaseNotice(
   return provider === 'TWILIO'
     ? 'The number is released here, but this Twilio account did not have it, so nothing was cancelled at Twilio. If you are still billed for it, it is on another account: release it in the Twilio Console there.'
     : 'The number is released here. Twilio did not have it, so it may still be with the previous provider: cancel it there to stop paying for it.';
+}
+
+/**
+ * What the admin must know after a removal that found nothing to clear at
+ * Twilio, or null when its webhooks were cleared.
+ */
+export function removeNotice(removed: RemovedPhoneNumber): string | null {
+  return removed.clearedAtTwilio
+    ? null
+    : 'The number is removed from iziphone, but this Twilio account did not have it, so nothing was changed at Twilio.';
 }
 
 function holderName(holder: PhoneNumberAssignment): string {

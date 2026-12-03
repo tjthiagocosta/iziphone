@@ -24,6 +24,7 @@ import {
   purchasePhoneNumber,
   reconnectPhoneNumber,
   releasePhoneNumber,
+  removePhoneNumber,
   searchAvailableNumbers,
   setPhoneNumberMessagingService,
   updatePhoneNumber,
@@ -467,6 +468,23 @@ export function usePhoneNumberMutations() {
     }
   }, []);
 
+  const remove = useCallback(async (id: string) => {
+    try {
+      setIsLoading(true);
+      setError(null);
+      return await removePhoneNumber(id);
+    } catch (err) {
+      const error =
+        err instanceof Error
+          ? err
+          : new Error('Failed to remove the phone number from iziphone');
+      setError(error);
+      throw error;
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
   const clearError = useCallback(() => setError(null), []);
 
   return {
@@ -478,6 +496,7 @@ export function usePhoneNumberMutations() {
     reconnect,
     setMessagingService,
     release,
+    remove,
     clearError,
   };
 }

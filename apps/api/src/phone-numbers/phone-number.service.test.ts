@@ -61,7 +61,7 @@ function phoneRow(overrides: Record<string, unknown> = {}): Row {
   };
 }
 
-/** Equality, `null`, `{ not }` and `{ in }`: all the filters the service writes. */
+/** Equality, `null`, `{ not }`, `{ in }` and `{ notIn }`: all the filters the service writes. */
 function matches(row: Row, where: Record<string, unknown>): boolean {
   return Object.entries(where).every(([key, expected]) => {
     if (
@@ -78,6 +78,14 @@ function matches(row: Row, where: Record<string, unknown>): boolean {
       Array.isArray(expected.in)
     ) {
       return expected.in.includes(row[key]);
+    }
+    if (
+      expected !== null &&
+      typeof expected === 'object' &&
+      'notIn' in expected &&
+      Array.isArray(expected.notIn)
+    ) {
+      return !expected.notIn.includes(row[key]);
     }
 
     return (row[key] ?? null) === expected;
@@ -183,6 +191,21 @@ const ATTACHED_BEFORE = {
   trunkSid: null,
 };
 
+/** What a number pointed here carries, as Twilio describes it. */
+const POINTED_HERE = {
+  voiceUrl: 'https://calls.example.com/api/voice/incoming',
+  voiceMethod: 'POST',
+  voiceFallbackUrl: 'https://api.example.com/api/voice/fallback',
+  voiceFallbackMethod: 'POST',
+  statusCallback: 'https://calls.example.com/api/voice/status',
+  statusCallbackMethod: 'POST',
+  smsUrl: 'https://api.example.com/webhooks/sms',
+  smsMethod: 'POST',
+  voiceApplicationSid: null,
+  smsApplicationSid: null,
+  trunkSid: null,
+};
+
 /** A number the account holds, as Twilio describes it. */
 const HELD_METADATA = {
   phoneNumber: NEW_LINE,
@@ -236,6 +259,10 @@ function fakeProvider(overrides: Partial<NumberProvider> = {}) {
     ),
     getOwnedNumberMetadata: vi.fn(async () => null),
     cancelNumber: vi.fn(async () => 'released' as const),
+    disconnectNumber: vi.fn<NumberProvider['disconnectNumber']>(async () => ({
+      state: 'disconnected',
+      previously: POINTED_HERE,
+    })),
     readNumberForImport: vi.fn(async () => ({
       metadata: HELD_METADATA,
       settings: ATTACHED_BEFORE,
@@ -2413,6 +2440,372 @@ describe('PhoneNumberService.release', () => {
     const { service } = buildService([phoneRow({ deletedAt: new Date() })]);
 
     expect(await service.release('phone-1', 'admin-1')).toBeNull();
+  });
+});
+
+describe('PhoneNumberService.remove', () => {
+  test('should clear the number’s webhooks without giving it back to Twilio, then take it off the list and refresh its routing', async () => {
+    let duringDisconnect: Row | undefined;
+    const provider = fakeProvider({
+      disconnectNumber: vi.fn<NumberProvider['disconnectNumber']>(async () => {
+        duringDisconnect = { ...(built.rows[0] ?? { id: 'missing' }) };
+        return { state: 'disconnected', previously: POINTED_HERE };
+      }),
+    });
+    const built = buildService([phoneRow()], provider);
+
+    expect(
+      await built.service.remove('phone-1', 'admin-1', '192.0.2.10'),
+    ).toEqual({
+      clearedAtTwilio: true,
+    });
+    expect(duringDisconnect).toMatchObject({
+      status: 'REMOVED',
+      deletedAt: null,
+    });
+    expect(provider.disconnectNumber).toHaveBeenCalledWith(NEW_LINE);
+    expect(provider.cancelNumber).not.toHaveBeenCalled();
+    expect(built.rows[0]).toMatchObject({ status: 'REMOVED' });
+    expect(built.rows[0]?.deletedAt).toBeInstanceOf(Date);
+    expect(built.auditCreate).toHaveBeenCalledTimes(1);
+    expect(built.auditCreate).toHaveBeenCalledWith(
+      {
+        action: 'phone_number.removed',
+        entityType: 'PhoneNumber',
+        entityId: 'phone-1',
+        userId: 'admin-1',
+        changes: { phoneNumber: NEW_LINE, previously: POINTED_HERE },
+        ipAddress: '192.0.2.10',
+      },
+      expect.anything(),
+    );
+    expect(built.routingCache.refreshPhoneNumbers).toHaveBeenCalledWith([
+      NEW_LINE,
+    ]);
+  });
+
+  test('should refuse to remove a number somebody holds, before asking Twilio', async () => {
+    const provider = fakeProvider();
+    const { service, rows } = buildService(
+      [
+        phoneRow({ userId: 'user-alex', status: 'ACTIVE' }),
+        phoneRow({
+          id: 'phone-2',
+          phoneNumber: OTHER_LINE,
+          departmentId: 'dept-sales',
+          status: 'ACTIVE',
+        }),
+      ],
+      provider,
+    );
+
+    for (const id of ['phone-1', 'phone-2']) {
+      await expect(service.remove(id, 'admin-1')).rejects.toMatchObject({
+        statusCode: 409,
+        message: expect.stringContaining('Move this number to the reserve'),
+      });
+    }
+    expect(provider.disconnectNumber).not.toHaveBeenCalled();
+    expect(rows.every((row) => row.status === 'ACTIVE')).toBe(true);
+  });
+
+  test('should not remove a number being released, nor release one being removed', async () => {
+    const provider = fakeProvider();
+    const { service, rows, auditCreate } = buildService(
+      [
+        phoneRow({ status: 'RELEASED' }),
+        phoneRow({ id: 'phone-2', phoneNumber: OTHER_LINE, status: 'REMOVED' }),
+      ],
+      provider,
+    );
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('being released'),
+    });
+    await expect(service.release('phone-2', 'admin-1')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('being removed'),
+    });
+    expect(provider.disconnectNumber).not.toHaveBeenCalled();
+    expect(provider.cancelNumber).not.toHaveBeenCalled();
+    expect(rows.map((row) => row.status)).toEqual(['RELEASED', 'REMOVED']);
+    expect(auditCreate).not.toHaveBeenCalled();
+  });
+
+  test('should put the number back in the reserve when Twilio refuses, and record the refusal', async () => {
+    const { service, rows, auditCreate } = buildService(
+      [phoneRow()],
+      fakeProvider({
+        disconnectNumber: vi.fn(async () => {
+          throw new TwilioProviderError('Account suspended');
+        }),
+      }),
+    );
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      statusCode: 502,
+      message: 'Account suspended',
+    });
+    expect(rows[0]).toMatchObject({ status: 'RESERVED', deletedAt: null });
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'phone_number.removal_failed',
+        userId: 'admin-1',
+        changes: {
+          phoneNumber: NEW_LINE,
+          reason: 'Account suspended',
+          returnedToReserve: true,
+        },
+      }),
+    );
+  });
+
+  test('should finish a removal that stopped after its mark', async () => {
+    const { service, rows, auditCreate, provider } = buildService([
+      phoneRow({ status: 'REMOVED' }),
+    ]);
+
+    expect(await service.remove('phone-1', 'admin-1')).toEqual({
+      clearedAtTwilio: true,
+    });
+    expect(provider.disconnectNumber).toHaveBeenCalledWith(NEW_LINE);
+    expect(rows[0]).toMatchObject({ status: 'REMOVED' });
+    expect(rows[0]?.deletedAt).toBeInstanceOf(Date);
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'phone_number.removed',
+        changes: {
+          phoneNumber: NEW_LINE,
+          previously: POINTED_HERE,
+          finishedEarlierRemoval: true,
+        },
+      }),
+      expect.anything(),
+    );
+  });
+
+  test('should leave an unfinished removal marked when Twilio cannot be asked again', async () => {
+    const { service, rows, auditCreate } = buildService(
+      [phoneRow({ status: 'REMOVED' })],
+      fakeProvider({
+        disconnectNumber: vi.fn(async () => {
+          throw new TwilioProviderError('Twilio is unreachable');
+        }),
+      }),
+    );
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      statusCode: 502,
+    });
+    expect(rows[0]).toMatchObject({ status: 'REMOVED', deletedAt: null });
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'phone_number.removal_failed',
+        changes: expect.objectContaining({ returnedToReserve: false }),
+      }),
+    );
+  });
+
+  test('should remove a number Twilio’s account no longer has, and say so', async () => {
+    const { service, rows, auditCreate } = buildService(
+      [phoneRow()],
+      fakeProvider({
+        disconnectNumber: vi.fn<NumberProvider['disconnectNumber']>(
+          async () => ({ state: 'not-in-account' }),
+        ),
+      }),
+    );
+
+    expect(await service.remove('phone-1', 'admin-1')).toEqual({
+      clearedAtTwilio: false,
+    });
+    expect(rows[0]).toMatchObject({ status: 'REMOVED' });
+    expect(rows[0]?.deletedAt).toBeInstanceOf(Date);
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'phone_number.removed',
+        changes: { phoneNumber: NEW_LINE, alreadyGoneFromTwilio: true },
+      }),
+      expect.anything(),
+    );
+  });
+
+  test('should keep a number being removed out of reach of other changes', async () => {
+    const { service, rows, provider } = buildService([
+      phoneRow({ status: 'REMOVED', smsEnabled: true }),
+    ]);
+
+    const attempts = [
+      service.update(
+        'phone-1',
+        { owner: { type: 'user', id: 'user-alex' } },
+        'admin-2',
+      ),
+      service.update('phone-1', { label: 'Front desk' }, 'admin-2'),
+      service.reconnect('phone-1', 'admin-2'),
+      service.setMessagingService(
+        'phone-1',
+        {
+          messagingServiceSid: CUSTOMER_CARE.sid,
+          expectedMessagingServiceSid: null,
+        },
+        'admin-2',
+      ),
+      service.importOwned(importOf(), 'admin-2'),
+      service.purchase(purchaseOf(), 'admin-2'),
+    ];
+
+    for (const attempt of attempts) {
+      await expect(attempt).rejects.toMatchObject({ statusCode: 409 });
+    }
+    await expect(
+      service.update('phone-1', { label: 'Front desk' }, 'admin-2'),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('being removed'),
+    });
+    await expect(
+      service.importOwned(importOf(), 'admin-2'),
+    ).rejects.toMatchObject({
+      message: expect.stringContaining('Finish removal'),
+    });
+    expect(provider.configureNumber).not.toHaveBeenCalled();
+    expect(provider.moveToMessagingService).not.toHaveBeenCalled();
+    expect(provider.buyNumber).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({
+      status: 'REMOVED',
+      userId: null,
+      label: null,
+    });
+    expect(
+      (await service.list({ page: 1, limit: 20, assignedTo: 'nobody' })).total,
+    ).toBe(0);
+  });
+
+  test('should tell a second removal of the same number that one is under way', async () => {
+    const provider = fakeProvider();
+    const { service, rows, table } = buildService([phoneRow()], provider);
+    const read = table.findUnique.getMockImplementation();
+    table.findUnique.mockImplementationOnce(async (args) => {
+      const seen = await read?.(args);
+      // Another admin's removal marks it between our read and our mark.
+      Object.assign(rows[0] ?? {}, { status: 'REMOVED' });
+      return seen;
+    });
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('removing this number already'),
+    });
+    expect(provider.disconnectNumber).not.toHaveBeenCalled();
+  });
+
+  test('should not remove a number somebody was given while the removal began', async () => {
+    const provider = fakeProvider();
+    const { service, rows, table } = buildService([phoneRow()], provider);
+    const read = table.findUnique.getMockImplementation();
+    table.findUnique.mockImplementationOnce(async (args) => {
+      const seen = await read?.(args);
+      Object.assign(rows[0] ?? {}, {
+        departmentId: 'dept-sales',
+        status: 'ACTIVE',
+      });
+      return seen;
+    });
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('changed hands'),
+    });
+    expect(provider.disconnectNumber).not.toHaveBeenCalled();
+  });
+
+  test('should tell the admin when the number was changed here while its webhooks were cleared', async () => {
+    const provider = fakeProvider({
+      disconnectNumber: vi.fn<NumberProvider['disconnectNumber']>(async () => {
+        Object.assign(built.rows[0] ?? {}, { status: 'RESERVED' });
+        return { state: 'disconnected', previously: POINTED_HERE };
+      }),
+    });
+    const built = buildService([phoneRow()], provider);
+
+    await expect(
+      built.service.remove('phone-1', 'admin-1'),
+    ).rejects.toMatchObject({
+      statusCode: 409,
+      message: expect.stringContaining('Reconnect'),
+    });
+    expect(built.rows[0]).toMatchObject({ deletedAt: null });
+    expect(built.auditCreate).not.toHaveBeenCalled();
+  });
+
+  test('should tell the admin to remove again when the webhooks are cleared but the list could not be updated', async () => {
+    const { service, auditCreate } = buildService([phoneRow()]);
+    auditCreate.mockRejectedValueOnce(new Error('database is down'));
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      statusCode: 500,
+      message: expect.stringContaining('Remove it again to finish'),
+    });
+  });
+
+  test('should not promise the texts stop when the list could not be updated, as a messaging service may still send them here', async () => {
+    const { service, auditCreate } = buildService([phoneRow()]);
+    auditCreate.mockRejectedValueOnce(new Error('database is down'));
+
+    await expect(service.remove('phone-1', 'admin-1')).rejects.toMatchObject({
+      message: expect.stringContaining(
+        'nor its texts unless its messaging service sends them here itself',
+      ),
+    });
+  });
+
+  test('should answer null for a number that is not listed', async () => {
+    const { service } = buildService([phoneRow({ deletedAt: new Date() })]);
+
+    expect(await service.remove('phone-1', 'admin-1')).toBeNull();
+  });
+
+  test('should add a removed number back as a live line with its row and history', async () => {
+    const built = buildService(
+      [phoneRow({ label: 'Old front desk' })],
+      fakeProvider({
+        listAccountNumbers: vi.fn(async () => ({
+          numbers: [accountNumber(NEW_LINE)],
+          truncated: false,
+        })),
+      }),
+    );
+
+    await built.service.remove('phone-1', 'admin-1');
+    const owned = await built.service.listOwned();
+    const added = await built.service.importOwned(
+      importOf({ owner: { type: 'user', id: 'user-alex' } }),
+      'admin-2',
+    );
+
+    expect(owned.numbers).toEqual([
+      expect.objectContaining({
+        phoneNumber: NEW_LINE,
+        releasedHere: false,
+        removedHere: true,
+      }),
+    ]);
+    expect(added).toMatchObject({ id: 'phone-1', status: 'ACTIVE' });
+    expect(built.rows).toHaveLength(1);
+    expect(built.rows[0]).toMatchObject({
+      status: 'ACTIVE',
+      userId: 'user-alex',
+      deletedAt: null,
+    });
+    expect(built.provider.configureNumber).toHaveBeenCalledWith(NEW_LINE);
+    expect(built.auditCreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'phone_number.imported',
+        changes: expect.objectContaining({ removedHereBefore: true }),
+      }),
+      expect.anything(),
+    );
   });
 });
 

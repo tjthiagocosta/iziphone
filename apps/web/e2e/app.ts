@@ -2,7 +2,8 @@
  * The stage every browser test starts on: an agent signed in at their desk,
  * with nothing in the inbox and a softphone that registers. A test changes
  * what it is about (`api.answer(...)`, `controller.send(...)`,
- * `softphone.…`) and then opens a page.
+ * `softphone.…`, or `signInAsAdmin(api)` for the admin console) and then
+ * opens a page.
  *
  * Import `test` and `expect` from here, not from `@playwright/test`.
  */
@@ -33,6 +34,26 @@ export const agent = {
   email: 'avery@example.com',
   name: 'Avery Stone',
 };
+
+/** The administrator, for a test of the admin console: see `signInAsAdmin`. */
+export const admin = {
+  id: 'user-morgan',
+  email: 'morgan@example.com',
+  name: 'Morgan Reed',
+};
+
+/**
+ * Makes the person signed in the administrator instead of the agent, for a
+ * test of the admin console. Call it before opening a page.
+ */
+export function signInAsAdmin(api: FakeApi): void {
+  api.answer(
+    'GET /api/auth/me',
+    ok(AuthMeResponseSchema, {
+      user: { ...admin, role: 'ADMIN', emailVerified: true },
+    }),
+  );
+}
 
 /** The department the agent answers for, and its line. */
 export const department = {
@@ -284,19 +305,6 @@ function answerAsSignedInAgent(api: FakeApi): void {
   api.answer(
     'GET /api/voice/offers',
     ok(RingingOffersResponseSchema, { offers: [] }),
-  );
-}
-
-/**
- * The agent at the desk is an administrator too, so the admin console lets
- * them in. Call it before opening a page under `/admin`.
- */
-export function signInAsAdmin(api: FakeApi): void {
-  api.answer(
-    'GET /api/auth/me',
-    ok(AuthMeResponseSchema, {
-      user: { ...agent, role: 'ADMIN', emailVerified: true },
-    }),
   );
 }
 

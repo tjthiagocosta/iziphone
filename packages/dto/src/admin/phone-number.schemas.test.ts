@@ -189,6 +189,7 @@ describe('OwnedPhoneNumberSchema', () => {
       type: 'LOCAL',
       capabilities: { voice: true, sms: true, mms: true, fax: false },
       releasedHere: false,
+      removedHere: false,
       attached: {
         voiceUrlHost: 'voice.example.com',
         smsUrlHost: null,

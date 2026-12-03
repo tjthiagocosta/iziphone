@@ -2,12 +2,14 @@
 
 For the administrator of a deployment. Covers buying numbers from Twilio,
 adding numbers your Twilio account already holds, giving them to users and
-departments, the reserve, and releasing a number.
+departments, the reserve, and taking a number out of iziphone: removing it,
+or releasing it.
 Only admins see **Admin → Phone Numbers**.
 
 A number is always in one of three places: with a **user**, with a
 **department**, or in the **reserve**, where nobody holds it. It moves between
-them as often as you like, and leaves only when you release it.
+them as often as you like, and leaves only when you remove it from iziphone
+or release it.
 
 ## The list
 
@@ -15,11 +17,13 @@ them as often as you like, and leaves only when you release it.
 box matches the number (typed with or without punctuation), its label, and the
 name or email of the user or the name of the department that holds it. The
 filters narrow it to numbers held by users, by departments, or in the reserve,
-and to local or toll-free numbers. A number whose release did not finish is
-not in the reserve any more; it shows only when no holder filter is chosen.
+and to local or toll-free numbers. A number whose release or removal did not
+finish is not in the reserve any more; it shows only when no holder filter is
+chosen. A number removed or released is not in the list.
 
 Each row's menu opens the number's page, assigns or moves it, moves it to the
-reserve, or, for a number already in the reserve, releases it. A user's page
+reserve, or, for a number already in the reserve, removes it from iziphone or
+releases it. A user's page
 and a department's **Phone Numbers** tab list the numbers they hold, each
 linking to its page here.
 
@@ -116,7 +120,8 @@ adds it to the chosen messaging service.
 **Add a number you own** lists the numbers your Twilio account holds that are
 not in this list: bought or restored in the Twilio Console, or serving another
 system until now. A number released here earlier is listed too, marked
-**Released here before**. Only US numbers are offered. Listing them is free.
+**Released here before**, and so is one removed from iziphone earlier, marked
+**Removed here before**. Only US numbers are offered. Listing them is free.
 
 Each number shows what Twilio reads for it, so you can tell it apart before
 choosing it:
@@ -150,14 +155,14 @@ primary choices as a purchase. It states what adding the number does:
   picker as a purchase, starting on the default, and joins the service
   chosen. When the account's messaging services cannot be read, there is no
   picker and the default applies.
-- **A number released here before comes back as the same number**, with its
-  old history still with the owners it was written under.
+- **A number released or removed here before comes back as the same
+  number**, with its old history still with the owners it was written under.
 
 **Move its calls and texts here** adds it to the list and sets it up:
 
 - A number already in the list is refused with "This number is already in the
-  list."; a number whose release did not finish is refused until you choose
-  **Finish release** on it.
+  list."; a number whose release or removal did not finish is refused until
+  you choose **Finish release** or **Finish removal** on it.
 - A number your Twilio account does not hold (released or ported away while
   the dialog was open) is refused, and nothing is recorded.
 - If Twilio does not take the number's call and text settings, the dialog
@@ -167,10 +172,11 @@ primary choices as a purchase. It states what adding the number does:
 - Without the call controller's public address, adding a number is refused
   before anything changes, since the number could not be pointed at it.
 
-Removing an added number later (moving it to the reserve, or releasing it)
-leaves its webhooks pointing here; nothing puts back what it had before. The
-reasons are in
-[0017. Adding a number the account holds takes it over](../decisions/0017-adding-a-number-the-account-holds-takes-it-over.md).
+Moving an added number to the reserve later leaves its webhooks pointing
+here; **Remove from iziphone** clears them. Nothing puts back what it had
+before it was added. The reasons are in
+[0017. Adding a number the account holds takes it over](../decisions/0017-adding-a-number-the-account-holds-takes-it-over.md)
+and [0037](../decisions/0037-a-number-can-leave-iziphone-and-stay-on-the-account.md).
 
 ## Texting registration
 
@@ -261,10 +267,59 @@ primary; nothing picks one for you.
 A number in the reserve belongs to nobody. It stays on your Twilio account and
 **keeps costing its monthly fee**. Callers hear that the number is not
 configured, and texts to it are not shown to anybody. Nothing moves a number
-out of the reserve or releases it on its own; that is always an admin's
-decision.
+out of the reserve, removes it or releases it on its own; that is always an
+admin's decision.
 
 Deleting a user or a department puts their numbers in the reserve.
+
+## Removing a number or releasing it
+
+Two actions take a number in the reserve out of iziphone, and they do
+opposite things to the bill:
+
+- **Remove from iziphone** when the business keeps the number: it moves to
+  another system, the deployment is being shut down, or it was added to the
+  wrong deployment. The number stays on your Twilio account, billed there.
+- **Release** when nobody needs the number any more: it leaves your Twilio
+  account and Twilio stops charging for it.
+
+## Removing a number from iziphone
+
+Only a number in the reserve can be removed, as only one can be released. The
+reasons are in
+[0037. A number can leave iziphone and stay on the Twilio account](../decisions/0037-a-number-can-leave-iziphone-and-stay-on-the-account.md).
+
+**Remove from iziphone**, in the row menu or on the number's page, opens its
+own confirmation, which states:
+
+- Calls to the number stop reaching iziphone, and so do its texts: its
+  voice, voice fallback, status and messaging webhooks are cleared at Twilio,
+  so nothing answers it until it is pointed somewhere else in the Twilio
+  Console.
+- It stays on your Twilio account, which keeps billing its monthly fee.
+  Release it instead to stop paying for it.
+- What answered it before iziphone is not put back. If it is a sender of a
+  messaging service, it stays one, with its texting registration. If that
+  service sends its senders' texts to iziphone itself, rather than deferring
+  to the number's own messaging webhook, its texts keep arriving and are
+  dropped until the number is taken out of the service in the Twilio
+  Console.
+- Its call and message history stays, with the owners it was written under.
+  **Add a number you own** brings it back, with that history.
+
+The audit log records the webhooks the number had, so they can be put back by
+hand. A removal finished with **Finish removal** after Twilio had already
+cleared them records them as empty. A number this Twilio account no longer has is removed from the list all
+the same, and a notice says nothing was changed at Twilio.
+
+While the removal runs, the number is marked as being removed: nobody can give
+it to someone, change it, release it or add it again until it is done. If
+Twilio refuses, the number goes back to the reserve, the error says why, and
+the audit log records the refusal. A removal that stopped half-way leaves the
+number listed as **Removal unfinished**; choose **Finish removal** on it, which
+clears the webhooks again and takes it off the list. If somebody changed the
+number here while its webhooks were being cleared, the removal says so: choose
+**Reconnect** on it to keep it, or move it to the reserve and remove it again.
 
 ## Releasing a number
 
@@ -292,8 +347,8 @@ Twilio has it; if Twilio does not, the notice says so, and you cancel it with
 the previous provider to stop paying for it.
 
 While the release runs, the number is marked as being released: it stays on
-the list, and nobody can give it to someone, change it or buy it again until
-the release is done. A second admin who releases it while the release runs,
+the list, and nobody can give it to someone, change it, remove it or buy it
+again until the release is done. A second admin who releases it while the release runs,
 from a list loaded before or by choosing **Finish release** on a list that
 shows it as **Release unfinished**, asks Twilio a second time; the two settle
 on one outcome, and only one of them takes the number off the list. Two
@@ -344,13 +399,13 @@ elsewhere, Reconnect says so instead of reporting success.
 
 Every purchase, addition of a number you own, assignment, move, move to the
 reserve, label or primary change, reconnect, messaging service join or change,
-and release is recorded in the audit log with who did it, from where, and
-what changed. A change of the default messaging service is recorded too.
+removal from iziphone and release is recorded in the audit log with who did
+it, from where, and what changed. A change of the default messaging service is recorded too.
 A messaging service change names both services and is written before Twilio
 is asked, so it stays even when the move then fails. An addition and a
-reconnect also record the number's settings before the change. So is a release
-Twilio refused, with Twilio's reason and whether the number went back to the
-reserve.
+reconnect also record the number's settings before the change, and a removal
+the webhooks it cleared. So is a release or a removal Twilio refused, with
+Twilio's reason and whether the number went back to the reserve.
 
 ## Not covered
 
@@ -359,5 +414,6 @@ reserve.
   messaging service's own settings, which live in the Twilio Console.
 - Adding or moving many numbers at once, and taking a number out of its
   messaging service without putting it in another.
-- Putting back what an added number had before it was added. The audit log
-  keeps it; the Twilio Console sets it.
+- Putting back what an added number had before it was added, when it is
+  removed or at any other time. The audit log keeps it; the Twilio Console
+  sets it.

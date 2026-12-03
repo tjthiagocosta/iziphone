@@ -46,6 +46,8 @@ import {
   type PurchasePhoneNumber,
   type ReleasedPhoneNumber,
   ReleasedPhoneNumberSchema,
+  type RemovedPhoneNumber,
+  RemovedPhoneNumberSchema,
   type SearchAvailableNumbers,
   type SetMessagingService,
   type SystemSettingsResponse,
@@ -490,6 +492,16 @@ export function setPhoneNumberMessagingService(
     `/api/admin/phone-numbers/${id(phoneNumberId)}/messaging-service`,
     { method: 'PUT', body: data, schema: MessagingServiceChangeSchema },
   );
+}
+
+/** Takes the number off this deployment; the Twilio account keeps it. */
+export function removePhoneNumber(
+  phoneNumberId: string,
+): Promise<RemovedPhoneNumber> {
+  return requestApi(`/api/admin/phone-numbers/${id(phoneNumberId)}/remove`, {
+    method: 'POST',
+    schema: RemovedPhoneNumberSchema,
+  });
 }
 
 export function releasePhoneNumber(

@@ -34,6 +34,12 @@ export type AuditAction =
   | 'phone_number.imported'
   | 'phone_number.updated'
   | 'phone_number.released'
+  /**
+   * Taken off this deployment while the Twilio account keeps it: its webhooks
+   * were cleared, with what they were (`previously`), or the account no
+   * longer had it (`alreadyGoneFromTwilio`).
+   */
+  | 'phone_number.removed'
   | 'phone_number.assigned'
   | 'phone_number.unassigned'
   /**
@@ -44,6 +50,8 @@ export type AuditAction =
   | 'phone_number.reconnected'
   /** Twilio refused a release; says whether the number went back to the reserve. */
   | 'phone_number.release_failed'
+  /** Twilio refused to clear a number's webhooks; says whether it went back to the reserve. */
+  | 'phone_number.removal_failed'
   /** A number just bought or added joined a messaging service (`from` null, `to`). */
   | 'phone_number.messaging_service_joined'
   /**

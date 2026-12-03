@@ -126,6 +126,33 @@ export function connectingUpdate(
   };
 }
 
+/** The webhooks pointing a number here writes, as an error names each. */
+const WEBHOOKS = {
+  voiceUrl: 'voice URL',
+  voiceFallbackUrl: 'voice fallback URL',
+  statusCallback: 'status callback',
+  smsUrl: 'messaging URL',
+} as const satisfies Partial<Record<keyof NumberSettings, string>>;
+
+/**
+ * The update that takes a number's webhooks off, so Twilio stops sending its
+ * calls and texts here: every webhook pointing it here writes, whatever each
+ * points at by now. Nothing else is touched: an application or a SIP trunk
+ * somebody attached since is theirs, and the number stays a sender of its
+ * messaging service, which carries its texting registration.
+ */
+export function disconnectingUpdate(): Record<string, string> {
+  // Twilio clears a URL given as an empty string.
+  return { smsUrl: '', statusCallback: '', voiceUrl: '', voiceFallbackUrl: '' };
+}
+
+/** The webhooks a number still carries, by name; none once they are off. */
+export function webhooksStillSet(settings: NumberSettings): string[] {
+  return Object.entries(WEBHOOKS)
+    .filter(([field]) => normalizeUrl(settings[field as keyof typeof WEBHOOKS]))
+    .map(([, name]) => name);
+}
+
 /**
  * A messaging service's campaign as far as a check knows it: null for none,
  * `unknown` when it could not be read.

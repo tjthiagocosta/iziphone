@@ -12,6 +12,7 @@ import type {
   UpdateDepartmentSettings,
   UpdateHoliday,
 } from '@repo/dto';
+import { DEPARTING_NUMBER_STATUSES } from '@repo/dto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { AuditLogService } from '../admin/index.js';
 import {
@@ -729,11 +730,11 @@ export class DepartmentService {
     }
 
     const phoneNumber = await this.db.phoneNumber.findUnique({
-      // A number being released is on its way back to Twilio.
+      // A number being released or removed is on its way out.
       where: {
         id: phoneNumberId,
         deletedAt: null,
-        status: { not: 'RELEASED' },
+        status: { notIn: [...DEPARTING_NUMBER_STATUSES] },
       },
       select: { id: true, phoneNumber: true, userId: true, departmentId: true },
     });
@@ -746,13 +747,16 @@ export class DepartmentService {
       // Only while nobody holds it: another administrator can assign it after
       // the check above. Unconditionally, this would take it from another
       // department, or leave it held by a user as well, and a number held by
-      // both files this department's messages under that user alone.
+      // both files this department's messages under that user alone. Nor
+      // once a release or removal has marked it since: it would be a line
+      // Twilio no longer sends here.
       const claimed = await tx.phoneNumber.updateMany({
         where: {
           id: phoneNumberId,
           deletedAt: null,
           userId: null,
           departmentId: null,
+          status: { notIn: [...DEPARTING_NUMBER_STATUSES] },
         },
         data: { departmentId, isPrimary, status: 'ACTIVE', updatedBy: actorId },
       });

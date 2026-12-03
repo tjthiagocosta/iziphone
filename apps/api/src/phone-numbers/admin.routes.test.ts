@@ -579,6 +579,61 @@ describe('adminPhoneNumberRoutes', () => {
       message: 'Provider release failed',
     });
   });
+
+  test('should remove a number in the reserve for the signed-in admin, who the audit entry names', async () => {
+    const remove = vi
+      .spyOn(PhoneNumberService.prototype, 'remove')
+      .mockResolvedValue({ clearedAtTwilio: true });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/phone-1/remove',
+      remoteAddress: '192.0.2.10',
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ clearedAtTwilio: true });
+    expect(remove).toHaveBeenCalledWith('phone-1', 'user-1', '192.0.2.10');
+    expect(releaseSpy).not.toHaveBeenCalled();
+    remove.mockRestore();
+  });
+
+  test('should pass the refusals of a removal through, and 404 on an unknown number', async () => {
+    const remove = vi
+      .spyOn(PhoneNumberService.prototype, 'remove')
+      .mockRejectedValueOnce(
+        new AdminServiceError(
+          'Move this number to the reserve before removing it from iziphone.',
+          409,
+        ),
+      )
+      .mockRejectedValueOnce(new TwilioProviderError('Account suspended'))
+      .mockResolvedValueOnce(null);
+
+    const held = await app.inject({ method: 'POST', url: '/phone-1/remove' });
+    const refused = await app.inject({
+      method: 'POST',
+      url: '/phone-1/remove',
+    });
+    const missing = await app.inject({
+      method: 'POST',
+      url: '/missing-phone/remove',
+    });
+
+    expect(held.statusCode).toBe(409);
+    expect(held.json()).toEqual({
+      error: 'Conflict',
+      message:
+        'Move this number to the reserve before removing it from iziphone.',
+    });
+    expect(refused.statusCode).toBe(502);
+    expect(refused.json()).toEqual({
+      error: 'Bad Gateway',
+      message: 'Account suspended',
+    });
+    expect(missing.statusCode).toBe(404);
+    remove.mockRestore();
+  });
 });
 
 function purchased(

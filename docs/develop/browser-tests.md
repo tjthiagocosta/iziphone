@@ -65,6 +65,10 @@ to steer:
 | `callController` | The call controller's socket | Say what the controller would: `await callController.send('incoming_call', {…})`, which waits for the page's socket first. `callController.received` is what the softphone sent back, such as `call_reject`. `await callController.dropConnections()` cuts the page's socket as a network drop would and waits for it to reconnect by itself. |
 | `softphone` | Twilio | Have Twilio deliver an invite, connect a call the softphone placed (`placedCallConnects`), refuse the token, never finish a registration, or hang up the other side; and read the softphone's status and what it placed its latest call with (`placedCall`). These fail when there is no device or call to act on, so wait for the softphone to be online first. |
 
+A test of the admin console calls `signInAsAdmin(api)` before it opens a
+page, which makes the person signed in the administrator instead of the
+agent; `remove-a-number.e2e.ts` shows it in use.
+
 ```ts
 import { AnswerOfferResponseSchema } from '@repo/dto';
 import { department, expect, ok, test } from './app';

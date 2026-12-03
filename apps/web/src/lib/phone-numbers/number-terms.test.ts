@@ -12,6 +12,8 @@ import {
   reconnectReasonText,
   releaseNotice,
   releaseTerms,
+  removeNotice,
+  removeTerms,
   textingNoteText,
 } from './number-terms';
 
@@ -34,6 +36,7 @@ function owned(overrides: Partial<OwnedPhoneNumber> = {}): OwnedPhoneNumber {
     type: 'LOCAL',
     capabilities: { voice: true, sms: true, mms: false, fax: false },
     releasedHere: false,
+    removedHere: false,
     attached: NOTHING_ATTACHED,
     texting: null,
     ...overrides,
@@ -101,7 +104,18 @@ describe('importTerms', () => {
     expect(moves).toContain('moves its calls and texts to iziphone');
     expect(detached).toContain('detached');
     expect(detached).toContain('“Old IVR”');
+    expect(removal).toContain('clears its webhooks');
+    expect(removal).toContain(
+      'its texts too unless its messaging service sends them here itself',
+    );
     expect(removal).toContain('nothing puts the old settings back');
+  });
+
+  test('says the history of a number removed here before comes back', () => {
+    const terms = importTerms(owned({ removedHere: true }));
+
+    expect(terms.at(-1)).toContain('removed from iziphone before');
+    expect(terms.at(-1)).toContain('history comes back');
   });
 
   test('adds the texting note, the service it stays in, and a returning history', () => {
@@ -340,6 +354,44 @@ describe('releaseTerms', () => {
     expect(terms).not.toContain('stops charging');
     expect(terms).toContain('cancel it there');
     expect(terms).toContain('history stays');
+  });
+});
+
+describe('removeTerms', () => {
+  test('says the number stays on the account and billed there, and stops reaching iziphone', () => {
+    const terms = removeTerms().join(' ');
+
+    expect(terms).toContain(
+      'Its calls stop reaching iziphone, and so do its texts',
+    );
+    expect(terms).toContain('stays on your Twilio account');
+    expect(terms).toContain('keeps billing');
+    expect(terms).toContain('history stays');
+  });
+
+  test('says texts a messaging service sends here itself keep arriving and are dropped', () => {
+    expect(removeTerms().join(' ')).toContain(
+      'if that service sends its texts here itself, they keep arriving and are dropped until the number is taken out of the service in Twilio',
+    );
+  });
+
+  test('is told apart from a release, which takes the number off the account', () => {
+    expect(releaseTerms('TWILIO').join(' ')).toContain(
+      'leaves your Twilio account',
+    );
+    expect(removeTerms().join(' ')).toContain('Release it instead');
+  });
+});
+
+describe('removeNotice', () => {
+  test('says nothing when the webhooks were cleared', () => {
+    expect(removeNotice({ clearedAtTwilio: true })).toBeNull();
+  });
+
+  test('says when Twilio had nothing to clear', () => {
+    expect(removeNotice({ clearedAtTwilio: false })).toContain(
+      'did not have it',
+    );
   });
 });
 
