@@ -38,6 +38,32 @@ describe('route groups', () => {
     expect(response.statusCode).toBe(401);
   });
 
+  test('a user’s own call settings are for signed-in users only', async () => {
+    app = await createApiRouteApp(userApiRoutes, { user: null, db: emptyDb });
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/call-settings',
+      payload: { callWaiting: true },
+    });
+
+    expect(response.statusCode).toBe(401);
+  });
+
+  test.each([
+    ['/departments/dept-1/settings', { callWaiting: true }],
+    ['/departments/dept-1/agents/user-2', { active: false }],
+  ])('only an admin changes %s', async (url, payload) => {
+    app = await createApiRouteApp(adminApiRoutes, {
+      user: { ...defaultAuthUser, role: 'SUPERVISOR' },
+      db: emptyDb,
+    });
+
+    const response = await app.inject({ method: 'PATCH', url, payload });
+
+    expect(response.statusCode).toBe(403);
+  });
+
   test.each([
     ['GET', '/stats'],
     ['POST', '/phone-numbers/phone-1/remove'],

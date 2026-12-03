@@ -52,6 +52,7 @@ would otherwise ask "why not the obvious way?".
 | [0037](0037-a-number-can-leave-iziphone-and-stay-on-the-account.md) | A number can leave iziphone and stay on the Twilio account | 2026-12-03 |
 | [0038](0038-a-call-names-an-outside-number-that-was-added-to-it.md) | A call names an outside number that was added to it | 2026-12-03 |
 | [0042](0042-do-not-disturb-for-a-while.md) | Do not disturb for a while | 2026-12-03 |
+| [0043](0043-a-member-can-be-left-out-of-a-departments-ring.md) | A member can be left out of a department's ring | 2026-12-03 |
 
 ## Writing one
 

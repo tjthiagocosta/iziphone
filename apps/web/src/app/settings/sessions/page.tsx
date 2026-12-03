@@ -98,104 +98,94 @@ export default function SessionsPage() {
   };
 
   if (authLoading) {
-    return (
-      <div className="container mx-auto py-8">
-        <p className="text-muted-foreground">Loading...</p>
-      </div>
-    );
+    return <p className="text-muted-foreground">Loading...</p>;
   }
 
   if (!user) {
     return (
-      <div className="container mx-auto py-8">
-        <p className="text-muted-foreground">
-          Please sign in to view sessions.
-        </p>
-      </div>
+      <p className="text-muted-foreground">Please sign in to view sessions.</p>
     );
   }
 
   return (
-    <div className="container mx-auto py-8 max-w-2xl">
-      <Card>
-        <CardHeader>
-          <CardTitle>Active Sessions</CardTitle>
-          <CardDescription>
-            Manage your active sessions across devices. You can sign out from
-            other devices if you notice any suspicious activity.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {error && (
-            <div className="p-3 text-sm text-red-600 bg-red-50 rounded-md dark:bg-red-900/20 dark:text-red-400">
-              {error}
-            </div>
-          )}
+    <Card>
+      <CardHeader>
+        <CardTitle>Active Sessions</CardTitle>
+        <CardDescription>
+          Manage your active sessions across devices. You can sign out from
+          other devices if you notice any suspicious activity.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {error && (
+          <div className="p-3 text-sm text-red-600 bg-red-50 rounded-md dark:bg-red-900/20 dark:text-red-400">
+            {error}
+          </div>
+        )}
 
-          {sessions.length > 1 && (
-            <Button
-              variant="outline"
-              className="w-full"
-              onClick={() => void handleRevokeOthers()}
-            >
-              <LogOut className="w-4 h-4 mr-2" />
-              Sign out from all other devices
-            </Button>
-          )}
+        {sessions.length > 1 && (
+          <Button
+            variant="outline"
+            className="w-full"
+            onClick={() => void handleRevokeOthers()}
+          >
+            <LogOut className="w-4 h-4 mr-2" />
+            Sign out from all other devices
+          </Button>
+        )}
 
-          {isLoading ? (
-            <p className="text-muted-foreground text-center py-4">
-              Loading sessions...
-            </p>
-          ) : sessions.length === 0 ? (
-            <p className="text-muted-foreground text-center py-4">
-              No active sessions found.
-            </p>
-          ) : (
-            <div className="space-y-3">
-              {sessions.map((session) => {
-                const { browser, device } = describeClient(session.userAgent);
-                const DeviceIcon = device === 'Mobile' ? Smartphone : Monitor;
+        {isLoading ? (
+          <p className="text-muted-foreground text-center py-4">
+            Loading sessions...
+          </p>
+        ) : sessions.length === 0 ? (
+          <p className="text-muted-foreground text-center py-4">
+            No active sessions found.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            {sessions.map((session) => {
+              const { browser, device } = describeClient(session.userAgent);
+              const DeviceIcon = device === 'Mobile' ? Smartphone : Monitor;
 
-                return (
-                  <div
-                    key={session.id}
-                    className="flex items-center justify-between p-4 border rounded-lg"
-                  >
-                    <div className="flex items-center gap-4">
-                      <DeviceIcon className="w-8 h-8 text-muted-foreground" />
-                      <div>
-                        <p className="font-medium">
-                          {browser} on {device}
-                          {session.isCurrent && (
-                            <span className="ml-2 text-xs text-green-600 dark:text-green-400">
-                              (Current)
-                            </span>
-                          )}
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          {session.ipAddress || 'Unknown IP'} &bull; Signed in{' '}
-                          {formatDate(session.createdAt)}
-                        </p>
-                      </div>
+              return (
+                <div
+                  key={session.id}
+                  className="flex items-center justify-between p-4 border rounded-lg"
+                >
+                  <div className="flex items-center gap-4">
+                    <DeviceIcon className="w-8 h-8 text-muted-foreground" />
+                    <div>
+                      <p className="font-medium">
+                        {browser} on {device}
+                        {session.isCurrent && (
+                          <span className="ml-2 text-xs text-green-600 dark:text-green-400">
+                            (Current)
+                          </span>
+                        )}
+                      </p>
+                      <p className="text-sm text-muted-foreground">
+                        {session.ipAddress || 'Unknown IP'} &bull; Signed in{' '}
+                        {formatDate(session.createdAt)}
+                      </p>
                     </div>
-                    {!session.isCurrent && (
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => void handleRevoke(session.id)}
-                        title="Revoke session"
-                      >
-                        <Trash2 className="w-4 h-4 text-red-500" />
-                      </Button>
-                    )}
                   </div>
-                );
-              })}
-            </div>
-          )}
-        </CardContent>
-      </Card>
-    </div>
+                  {!session.isCurrent && (
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      onClick={() => void handleRevoke(session.id)}
+                      title="Revoke session"
+                    >
+                      <Trash2 className="w-4 h-4 text-red-500" />
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </CardContent>
+    </Card>
   );
 }

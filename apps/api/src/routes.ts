@@ -28,6 +28,7 @@ import { internalRoutingRoutes } from './routing/index.js';
 import {
   adminUserRoutes,
   internalUserRoutes,
+  userCallSettingsRoutes,
   userTeammateRoutes,
 } from './users/index.js';
 
@@ -41,6 +42,7 @@ export const userApiRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(messageRoutes, { prefix: '/messages' });
   await fastify.register(messageSenderRoutes, { prefix: '/message-senders' });
   await fastify.register(callLineRoutes, { prefix: '/call-lines' });
+  await fastify.register(userCallSettingsRoutes, { prefix: '/call-settings' });
   await fastify.register(messageConversationRoutes, {
     prefix: '/message-conversations',
   });

@@ -12,11 +12,13 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
+import { Label } from '@/components/ui/label';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover';
+import { Switch } from '@/components/ui/switch';
 import { getUsers } from '@/lib/api/admin';
 
 interface UserOption {
@@ -29,6 +31,8 @@ interface AgentManagerProps {
   agents: DepartmentAgentResponse[];
   onAddAgent: (userId: string) => Promise<void>;
   onRemoveAgent: (userId: string) => Promise<void>;
+  /** Whether the member is rung for the department's calls. */
+  onSetAgentActive: (userId: string, active: boolean) => Promise<void>;
   isLoading?: boolean;
 }
 
@@ -36,6 +40,7 @@ export function AgentManager({
   agents,
   onAddAgent,
   onRemoveAgent,
+  onSetAgentActive,
   isLoading = false,
 }: AgentManagerProps) {
   const [open, setOpen] = useState(false);
@@ -44,6 +49,7 @@ export function AgentManager({
   const [isSearching, setIsSearching] = useState(false);
   const [removingUserId, setRemovingUserId] = useState<string | null>(null);
   const [addingUserId, setAddingUserId] = useState<string | null>(null);
+  const [activeError, setActiveError] = useState<string | null>(null);
 
   // Get IDs of users already in the department
   const existingUserIds = new Set(agents.map((a) => a.userId));
@@ -91,6 +97,19 @@ export function AgentManager({
       await onRemoveAgent(userId);
     } finally {
       setRemovingUserId(null);
+    }
+  };
+
+  const handleSetActive = async (userId: string, active: boolean) => {
+    setActiveError(null);
+    try {
+      await onSetAgentActive(userId, active);
+    } catch (error) {
+      setActiveError(
+        `The change was not saved: ${
+          error instanceof Error ? error.message : 'something went wrong'
+        }`,
+      );
     }
   };
 
@@ -164,34 +183,69 @@ export function AgentManager({
         </p>
       ) : (
         <div className="space-y-2">
-          {agents.map((agent) => (
-            <div
-              key={agent.userId}
-              className="flex items-center justify-between p-3 rounded-md border bg-background"
+          <p
+            id="agent-active-description"
+            className="text-sm text-muted-foreground"
+          >
+            Inactive members are not rung for this department&apos;s calls.
+          </p>
+          {activeError && (
+            <p
+              role="alert"
+              className="p-3 text-sm text-red-600 bg-red-50 rounded-md dark:bg-red-900/20 dark:text-red-400"
             >
-              <div>
-                <p className="font-medium">
-                  {agent.userName || agent.userEmail}
-                </p>
-                <p className="text-sm text-muted-foreground">
-                  {agent.userEmail}
-                </p>
-              </div>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="h-8 w-8 text-destructive hover:text-destructive"
-                onClick={() => handleRemoveAgent(agent.userId)}
-                disabled={removingUserId === agent.userId || isLoading}
+              {activeError}
+            </p>
+          )}
+          <ul className="space-y-2">
+            {agents.map((agent) => (
+              <li
+                key={agent.userId}
+                className="flex items-center justify-between p-3 rounded-md border bg-background"
               >
-                {removingUserId === agent.userId ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Trash2 className="h-4 w-4" />
-                )}
-              </Button>
-            </div>
-          ))}
+                <div>
+                  <p className="font-medium">
+                    {agent.userName || agent.userEmail}
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {agent.userEmail}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      id={`agent-active-${agent.userId}`}
+                      aria-describedby="agent-active-description"
+                      checked={agent.active}
+                      onCheckedChange={(active) =>
+                        void handleSetActive(agent.userId, active)
+                      }
+                      disabled={isLoading}
+                    />
+                    <Label
+                      htmlFor={`agent-active-${agent.userId}`}
+                      className="font-normal"
+                    >
+                      Active
+                    </Label>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-destructive hover:text-destructive"
+                    onClick={() => handleRemoveAgent(agent.userId)}
+                    disabled={removingUserId === agent.userId || isLoading}
+                  >
+                    {removingUserId === agent.userId ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Trash2 className="h-4 w-4" />
+                    )}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
     </div>

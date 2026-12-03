@@ -16,6 +16,24 @@ members is part of the department's routing.
 Membership also decides who may call out from the department's numbers: the
 people a number rings are the people who may use it as caller ID.
 
+### Active and inactive members
+
+Each member in the list has an **Active** switch, on when they join.
+Inactive members are not rung for this department's calls: they are left out
+of a ring of everyone and skipped in the one-at-a-time orders, whatever the
+ring order. Everything else about their membership stays as it was: they still
+see the department's conversations and calls, may still place calls and send
+texts from its numbers, and keep their place in the list and in the member
+order, so switching them back on puts them where they were. Only an
+administrator changes it, and each change is in the audit log.
+
+It is per department: somebody in two departments can be active in one and
+inactive in the other. It does not stand in for do not disturb, which an agent
+switches for themselves and which holds back every call whatever their
+activity; turning a member active never rings somebody who is in do not
+disturb. The reasons are in
+[0043. A member can be left out of a department's ring](../decisions/0043-a-member-can-be-left-out-of-a-departments-ring.md).
+
 ## Numbers
 
 **Admin → Phone Numbers** buys numbers from Twilio and assigns them to a user or
@@ -84,6 +102,7 @@ The **Routing** tab decides what happens to a call:
 - **Ring duration**: how long to ring, from 10 to 45 seconds, before falling
   through to voicemail or the next option. In the three orders that ring one
   member at a time, it is how long each member rings before the next.
+- **Call waiting**: only with **Ring all agents simultaneously**; see below.
 - **Closed hours**: send to voicemail, or forward to an external number.
 - **Voicemail greeting**: what a caller hears before the beep. See [Voicemail greeting](voicemail-greeting.md).
 
@@ -106,6 +125,20 @@ or offline is skipped (see below). When the last of them has not answered, the
 call follows the department's fallback: the caller goes to voicemail, as they
 do when nobody answers a ring of all members at once.
 
+### Call waiting
+
+With **Ring all agents simultaneously** chosen, a **Call waiting** switch
+appears under the ring orders, off by default: "When every member is on a
+call, ring them anyway as a second call." With it on, a call that finds no
+member free rings the members who are on a call, as a second call they can
+take while they hold the first. Members in do not disturb, offline or
+inactive are still left out. It does nothing with the one-at-a-time orders;
+choosing one hides the switch but keeps its value, so choosing ring everyone
+again brings it back as it was. Changing it is in the audit log like the
+other routing settings.
+
+Call waiting rings as a second call once the call controller supports it; until then the setting is stored and shown, and a call that finds every member busy goes to voicemail as described below.
+
 ### Who is rung
 
 A call rings only the members who can take it. A member is left out when:
@@ -114,6 +147,8 @@ A call rings only the members who can take it. A member is left out when:
 - **in do not disturb**: they switched it on from the softphone;
 - **busy**: they are already on a call, placing one, or being rung for another.
   A call on hold still counts.
+- **inactive**: an administrator switched off their **Active** switch in this
+  department (see [Members](#active-and-inactive-members)).
 
 With **all members at once**, everybody else rings. With **fixed order**,
 **round robin** or **longest idle**, the call skips to the next member without

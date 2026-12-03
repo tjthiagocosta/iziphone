@@ -119,6 +119,11 @@ export const UpdateDepartmentSettingsSchema = z.object({
     .min(RING_DURATION_MIN_SECONDS)
     .max(RING_DURATION_MAX_SECONDS)
     .optional(),
+  /**
+   * With every member on a call, ring them anyway as a second call. Kept
+   * whatever the ring order, but it only applies to `SIMULTANEOUS`.
+   */
+  callWaiting: z.boolean().optional(),
 });
 
 // ---------------------------------------------------------------------------
@@ -200,6 +205,12 @@ export const UpdateAgentOrderSchema = z.object({
     ),
 });
 
+/** What an admin changes about one member of a department. */
+export const UpdateDepartmentAgentSchema = z.object({
+  /** An inactive member is not rung for the department's calls. */
+  active: z.boolean(),
+});
+
 export const AssignPhoneNumberToDepartmentSchema = z.object({
   phoneNumberId: EntityIdSchema,
   isPrimary: z.boolean().default(false),
@@ -217,6 +228,7 @@ export const DepartmentSettingsResponseSchema = z.object({
   closedHoursRoutingType: ClosedHoursRoutingTypeSchema,
   closedHoursExternalNumber: z.string().nullable(),
   ringDuration: z.number().int(),
+  callWaiting: z.boolean(),
   voicemailGreetingUrl: z.string().nullable(),
 });
 
@@ -248,6 +260,8 @@ export const DepartmentAgentResponseSchema = z.object({
   userName: z.string().nullable(),
   userEmail: z.string(),
   order: z.number().int(),
+  /** Rung for the department's calls; an inactive member is a member otherwise. */
+  active: z.boolean(),
 });
 
 /** Capabilities and location of a number, shared by every response that embeds one. */
@@ -314,6 +328,7 @@ export type UpdateDepartment = z.infer<typeof UpdateDepartmentSchema>;
 export type DepartmentListQuery = z.infer<typeof DepartmentListQuerySchema>;
 export type AddAgent = z.infer<typeof AddAgentSchema>;
 export type UpdateAgentOrder = z.infer<typeof UpdateAgentOrderSchema>;
+export type UpdateDepartmentAgent = z.infer<typeof UpdateDepartmentAgentSchema>;
 export type AssignPhoneNumberToDepartment = z.infer<
   typeof AssignPhoneNumberToDepartmentSchema
 >;

@@ -113,6 +113,9 @@ model User {
   image           String?
   role            Role    @default(AGENT)
   telephonyUserId String? @unique @map("telephony_user_id")
+  // The user's own choice: a call to their own number rings them while they
+  // are on a call. Only they change it.
+  callWaiting     Boolean @default(false) @map("call_waiting")
 
   // Relations
   departments          UserDepartment[]
@@ -280,6 +283,9 @@ model UserDepartment {
   departmentId String     @map("department_id")
   department   Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
   order        Int        @default(0) // For fixed routing order
+  // An inactive member is not rung for the department's calls and is a
+  // member in every other way.
+  active       Boolean    @default(true)
   createdAt    DateTime   @default(now()) @map("created_at")
 
   @@unique([userId, departmentId])
@@ -298,7 +304,10 @@ model DepartmentSettings {
   closedHoursRoutingType    ClosedHoursRouting @default(VOICEMAIL) @map("closed_hours_routing_type")
   closedHoursExternalNumber String?            @map("closed_hours_external_number")
 
-  ringDuration Int @default(30) @map("ring_duration") // seconds (10-45)
+  ringDuration Int     @default(30) @map("ring_duration") // seconds (10-45)
+  // With every member on a call, ring them anyway as a second call. Only
+  // when the department rings everyone at once.
+  callWaiting  Boolean @default(false) @map("call_waiting")
 
   // The greeting an admin uploaded. The id names it in its public URL, so it
   // is unguessable and changes with every upload; the key is where the media

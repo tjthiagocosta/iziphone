@@ -51,6 +51,7 @@ export default function DepartmentDetailPage() {
     setBusinessHours,
     reorderAgents,
     addAgent,
+    updateAgent,
     removeAgent,
     isLoading: isMutating,
   } = useDepartmentMutations();
@@ -251,6 +252,10 @@ export default function DepartmentDetailPage() {
                 }}
                 onRemoveAgent={async (userId: string) => {
                   await removeAgent(departmentId, userId);
+                  refetch();
+                }}
+                onSetAgentActive={async (userId, active) => {
+                  await updateAgent(departmentId, userId, { active });
                   refetch();
                 }}
                 isLoading={isMutating}

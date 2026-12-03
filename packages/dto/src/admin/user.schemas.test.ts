@@ -56,6 +56,10 @@ describe('UpdateUserSchema', () => {
     ).toEqual({});
   });
 
+  test('takes no call waiting: only the user sets their own', () => {
+    expect(UpdateUserSchema.parse({ callWaiting: true })).toEqual({});
+  });
+
   test('lower-cases a changed email', () => {
     expect(UpdateUserSchema.parse({ email: 'Grace@Example.com' }).email).toBe(
       'grace@example.com',

@@ -27,7 +27,7 @@ const routableNumber = {
 export const routingDepartmentInclude = {
   users: {
     where: { user: { deletedAt: null } },
-    select: { userId: true, order: true },
+    select: { userId: true, order: true, active: true },
     orderBy: { order: 'asc' },
   },
   settings: true,
@@ -42,6 +42,7 @@ export type RoutingDepartmentRow = Prisma.DepartmentGetPayload<{
 export interface RoutingUserRow {
   id: string;
   name: string | null;
+  callWaiting: boolean;
 }
 
 export interface RoutingCacheWarmResult {
@@ -68,12 +69,16 @@ export function projectDepartmentRouting(
     type: 'DEPARTMENT',
     userIds: orderedUsers.map((user) => user.userId),
     orderedUsers,
+    ringUserIds: department.users
+      .filter((membership) => membership.active)
+      .map((membership) => membership.userId),
     settings: settings
       ? {
           timezone: settings.timezone,
           is24Hours: settings.is24Hours,
           openHoursRoutingType: settings.openHoursRoutingType,
           ringDuration: settings.ringDuration,
+          callWaiting: settings.callWaiting,
           closedHoursRoutingType: settings.closedHoursRoutingType,
           closedHoursExternalNumber: settings.closedHoursExternalNumber,
           voicemailGreetingUrl: settings.voicemailGreetingId
@@ -109,6 +114,7 @@ export function projectUserRouting(
     userIds: [user.id],
     userId: user.id,
     userName: user.name ?? undefined,
+    userCallWaiting: user.callWaiting,
     cachedAt,
   };
 }
@@ -207,6 +213,19 @@ export class RoutingCacheService {
   }
 
   /**
+   * Rewrites the entries of the numbers that route to a user directly, after
+   * something they carry about the user changed.
+   */
+  async refreshUser(userId: string): Promise<void> {
+    const numbers = await this.db.phoneNumber.findMany({
+      where: { ...routableNumber, userId, departmentId: null },
+      select: { phoneNumber: true },
+    });
+
+    await this.refreshPhoneNumbers(numbers.map((number) => number.phoneNumber));
+  }
+
+  /**
    * Rewrites every entry a department contributes after its agents, hours,
    * holidays, settings, or name changed. A deleted department loses its entry;
    * its numbers are refreshed by the mutation that reassigned them.
@@ -267,7 +286,7 @@ export class RoutingCacheService {
         },
         select: {
           ...routedNumberSelect,
-          user: { select: { id: true, name: true } },
+          user: { select: { id: true, name: true, callWaiting: true } },
         },
       }),
     ]);
@@ -327,7 +346,9 @@ export class RoutingCacheService {
       where: { phoneNumber, ...routableNumber },
       include: {
         department: { include: routingDepartmentInclude },
-        user: { select: { id: true, name: true, deletedAt: true } },
+        user: {
+          select: { id: true, name: true, callWaiting: true, deletedAt: true },
+        },
       },
     });
 

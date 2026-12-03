@@ -117,6 +117,70 @@ describe('CachedRoutingSchema', () => {
     });
   });
 
+  describe('call waiting and who a call rings', () => {
+    const department = {
+      type: 'DEPARTMENT',
+      userIds: ['user-1', 'user-2'],
+      departmentId: 'dept-1',
+      settings: {
+        timezone: 'America/Chicago',
+        is24Hours: true,
+        openHoursRoutingType: 'SIMULTANEOUS',
+        ringDuration: 20,
+        closedHoursRoutingType: 'VOICEMAIL',
+        closedHoursExternalNumber: null,
+        voicemailGreetingUrl: null,
+        businessHours: [],
+        holidays: [],
+      },
+      cachedAt: '2026-04-21T12:00:00.000Z',
+    };
+    const directLine = {
+      type: 'USER',
+      userIds: ['user-1'],
+      userId: 'user-1',
+      cachedAt: '2026-04-21T12:00:00.000Z',
+    };
+
+    test('reads a department entry with the members it rings and its call waiting', () => {
+      const parsed = CachedRoutingSchema.parse({
+        ...department,
+        ringUserIds: ['user-2'],
+        settings: { ...department.settings, callWaiting: true },
+      });
+      expect(parsed.ringUserIds).toEqual(['user-2']);
+      expect(parsed.userIds).toEqual(['user-1', 'user-2']);
+      expect(parsed.settings?.callWaiting).toBe(true);
+    });
+
+    test('reads a direct line entry with the user’s own call waiting', () => {
+      expect(
+        CachedRoutingSchema.parse({ ...directLine, userCallWaiting: true })
+          .userCallWaiting,
+      ).toBe(true);
+    });
+
+    test('accepts entries written before the fields existed', () => {
+      const parsedDepartment = CachedRoutingSchema.parse(department);
+      expect(parsedDepartment.ringUserIds).toBeUndefined();
+      expect(parsedDepartment.settings?.callWaiting).toBeUndefined();
+      expect(
+        CachedRoutingSchema.parse(directLine).userCallWaiting,
+      ).toBeUndefined();
+    });
+
+    test('refuses fields of the wrong shape', () => {
+      expect(
+        CachedRoutingSchema.safeParse({ ...department, ringUserIds: 'user-2' })
+          .success,
+      ).toBe(false);
+      expect(
+        CachedRoutingSchema.safeParse({ ...directLine, userCallWaiting: 'on' })
+          .success,
+      ).toBe(false);
+    });
+  });
+
   test('carries whether the number does voice, and tolerates entries that do not say', () => {
     const entry = {
       type: 'USER',

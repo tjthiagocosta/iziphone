@@ -55,6 +55,7 @@ import {
   type UpdateAgentOrder,
   type UpdateDefaultMessagingService,
   type UpdateDepartment,
+  type UpdateDepartmentAgent,
   type UpdateDepartmentSettings,
   type UpdateHoliday,
   type UpdatePhoneNumber,
@@ -349,6 +350,18 @@ export function updateAgentOrder(
     method: 'PATCH',
     body: data,
   });
+}
+
+/** Whether the member is rung for the department's calls. */
+export function updateDepartmentAgent(
+  departmentId: string,
+  userId: string,
+  data: UpdateDepartmentAgent,
+): Promise<void> {
+  return requestApi(
+    `/api/admin/departments/${id(departmentId)}/agents/${id(userId)}`,
+    { method: 'PATCH', body: data },
+  );
 }
 
 export function removeDepartmentAgent(

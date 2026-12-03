@@ -7,6 +7,7 @@ import {
   DepartmentListQuerySchema,
   UpdateAgentOrderSchema,
   UpdateBusinessHoursSchema,
+  UpdateDepartmentAgentSchema,
   UpdateDepartmentSchema,
   UpdateDepartmentSettingsSchema,
   UpdateHolidaySchema,
@@ -372,6 +373,31 @@ export const adminDepartmentRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.status(404).send({
           error: 'Not Found',
           message: 'Department not found',
+        });
+      }
+
+      return reply.status(204).send();
+    },
+  );
+
+  fastify.patch<{ Params: { id: string; userId: string } }>(
+    '/:id/agents/:userId',
+    async (request, reply) => {
+      const data = UpdateDepartmentAgentSchema.parse(request.body);
+      const actorId = authenticatedUser(request).id;
+
+      const success = await departmentService.updateAgent(
+        request.params.id,
+        request.params.userId,
+        data,
+        actorId,
+        request.ip,
+      );
+
+      if (!success) {
+        return reply.status(404).send({
+          error: 'Not Found',
+          message: 'Agent assignment not found',
         });
       }
 

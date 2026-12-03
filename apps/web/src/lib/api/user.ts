@@ -1,4 +1,6 @@
 import {
+  type CallSettings,
+  CallSettingsSchema,
   type ContactListQuery,
   type ContactListResponse,
   ContactListResponseSchema,
@@ -21,6 +23,7 @@ import {
   SendSmsResponseSchema,
   type TeammatesResponse,
   TeammatesResponseSchema,
+  type UpdateCallSettings,
   type UserDepartmentsResponse,
   UserDepartmentsResponseSchema,
 } from '@repo/dto';
@@ -38,6 +41,22 @@ export function getUserDepartments(): Promise<UserDepartmentsResponse> {
 export function getTeammates(): Promise<TeammatesResponse> {
   return requestApi('/api/user/teammates', {
     schema: TeammatesResponseSchema,
+  });
+}
+
+/** The signed-in user's own call settings. */
+export function getCallSettings(): Promise<CallSettings> {
+  return requestApi('/api/user/call-settings', { schema: CallSettingsSchema });
+}
+
+/** Changes the signed-in user's own call settings; nobody else's can be. */
+export function updateCallSettings(
+  data: UpdateCallSettings,
+): Promise<CallSettings> {
+  return requestApi('/api/user/call-settings', {
+    method: 'PATCH',
+    body: data,
+    schema: CallSettingsSchema,
   });
 }
 

@@ -149,6 +149,82 @@ describe('planInboundCall', () => {
     });
   });
 
+  describe('a member an admin made inactive', () => {
+    const withInactiveA: CachedRouting = {
+      ...department,
+      ringUserIds: ['user-b', 'user-c'],
+    };
+
+    test('is left out when everyone rings at once', () => {
+      expect(planInboundCall(withInactiveA, now)).toMatchObject({
+        action: 'ring',
+        strategy: 'SIMULTANEOUS',
+        userIds: ['user-b', 'user-c'],
+      });
+    });
+
+    test('is skipped in a fixed order, which keeps its order for the rest', () => {
+      expect(
+        planInboundCall(
+          {
+            ...withInactiveA,
+            settings: { ...settings, openHoursRoutingType: 'FIXED_ORDER' },
+          },
+          now,
+        ),
+      ).toMatchObject({
+        action: 'ring',
+        strategy: 'FIXED_ORDER',
+        userIds: ['user-b', 'user-c'],
+      });
+    });
+
+    test('with every member inactive, nobody is rung and the call takes the fallback of a department nobody can answer', () => {
+      expect(planInboundCall({ ...department, ringUserIds: [] }, now)).toEqual({
+        action: 'ring',
+        strategy: 'SIMULTANEOUS',
+        userIds: [],
+        ringDuration: 25,
+        whenNobodyIsAvailable: 'no-agents',
+      });
+      expect(
+        planInboundCall(
+          {
+            ...department,
+            ringUserIds: [],
+            settings: { ...settings, openHoursRoutingType: 'FIXED_ORDER' },
+          },
+          now,
+        ),
+      ).toMatchObject({
+        userIds: [],
+        whenNobodyIsAvailable: 'fixed-order-unavailable',
+      });
+    });
+
+    test('changes nothing about a closed department', () => {
+      expect(
+        planInboundCall(
+          { ...department, ringUserIds: [], settings: closedSettings },
+          now,
+        ),
+      ).toEqual({ action: 'voicemail', reason: 'closed-hours' });
+    });
+  });
+
+  test('an entry written before activity existed rings every member', () => {
+    expect(department.ringUserIds).toBeUndefined();
+    expect(
+      planInboundCall(
+        {
+          ...department,
+          settings: { ...settings, openHoursRoutingType: 'FIXED_ORDER' },
+        },
+        now,
+      ),
+    ).toMatchObject({ userIds: ['user-a', 'user-b', 'user-c'] });
+  });
+
   test('a department without settings rings everyone', () => {
     expect(
       planInboundCall({ ...department, settings: undefined }, now),

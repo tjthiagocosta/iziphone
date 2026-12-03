@@ -9,6 +9,7 @@ import type {
   DepartmentResponse,
   UpdateAgentOrder,
   UpdateDepartment,
+  UpdateDepartmentAgent,
   UpdateDepartmentSettings,
   UpdateHoliday,
 } from '@repo/dto';
@@ -386,6 +387,7 @@ export class DepartmentService {
           closedHoursRoutingType: data.closedHoursRoutingType,
           closedHoursExternalNumber: data.closedHoursExternalNumber,
           ringDuration: data.ringDuration,
+          callWaiting: data.callWaiting,
         },
       });
       await this.auditLog.create(
@@ -681,6 +683,53 @@ export class DepartmentService {
     return true;
   }
 
+  /**
+   * Turns whether a member is rung for the department's calls on or off.
+   * Nothing else about the membership changes. False when they are not a
+   * member of an active department.
+   */
+  async updateAgent(
+    departmentId: string,
+    userId: string,
+    data: UpdateDepartmentAgent,
+    actorId: string,
+    ipAddress?: string,
+  ): Promise<boolean> {
+    const [department, membership] = await Promise.all([
+      this.findActiveDepartment(departmentId),
+      this.db.userDepartment.findUnique({
+        where: { userId_departmentId: { userId, departmentId } },
+        select: { id: true },
+      }),
+    ]);
+
+    if (!department || !membership) {
+      return false;
+    }
+
+    await this.db.$transaction(async (tx) => {
+      await tx.userDepartment.update({
+        where: { userId_departmentId: { userId, departmentId } },
+        data: { active: data.active },
+      });
+      await this.auditLog.create(
+        {
+          action: 'department.agent_updated',
+          entityType: 'Department',
+          entityId: departmentId,
+          userId: actorId,
+          changes: { userId, active: data.active },
+          ipAddress,
+        },
+        tx,
+      );
+    });
+
+    await this.routingCache.refreshDepartment(departmentId);
+
+    return true;
+  }
+
   async removeAgent(
     departmentId: string,
     userId: string,
@@ -923,6 +972,7 @@ function toDepartmentResponse(
           closedHoursExternalNumber:
             department.settings.closedHoursExternalNumber,
           ringDuration: department.settings.ringDuration,
+          callWaiting: department.settings.callWaiting,
           voicemailGreetingUrl: department.settings.voicemailGreetingId
             ? departmentGreetingUrl(
                 publicUrl,
@@ -952,6 +1002,7 @@ function toDepartmentResponse(
       userName: membership.user.name,
       userEmail: membership.user.email,
       order: membership.order,
+      active: membership.active,
     })),
     phoneNumbers: department.phoneNumbers.map((pn) => ({
       id: pn.id,

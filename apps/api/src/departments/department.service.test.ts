@@ -695,6 +695,93 @@ describe('DepartmentService', () => {
     expect(routingCache.refreshDepartment).toHaveBeenCalledWith('dept-1');
   });
 
+  test('should store the department call waiting, audit it and refresh the routing cache', async () => {
+    const update = vi.fn(async () => ({}));
+    const { service, auditCreate, routingCache } = buildService({
+      department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
+      departmentSettings: { update },
+    });
+
+    expect(
+      await service.updateSettings('dept-1', { callWaiting: true }, 'admin-1'),
+    ).toBe(true);
+    expect(update).toHaveBeenCalledWith({
+      where: { departmentId: 'dept-1' },
+      data: expect.objectContaining({ callWaiting: true }),
+    });
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'department.settings_updated',
+        changes: { callWaiting: true },
+      }),
+      expect.anything(),
+    );
+    expect(routingCache.refreshDepartment).toHaveBeenCalledWith('dept-1');
+  });
+
+  test.each([false, true])(
+    'should set a member active %s, audit it and refresh the routing cache',
+    async (active) => {
+      const update = vi.fn(async () => ({}));
+      const { service, auditCreate, routingCache } = buildService({
+        department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
+        userDepartment: {
+          findUnique: vi.fn(async () => ({ id: 'membership-2' })),
+          update,
+        },
+      });
+
+      expect(
+        await service.updateAgent(
+          'dept-1',
+          'user-2',
+          { active },
+          'admin-1',
+          '203.0.113.7',
+        ),
+      ).toBe(true);
+      // Only the activity changes: the member keeps their place and stays a member.
+      expect(update).toHaveBeenCalledWith({
+        where: {
+          userId_departmentId: { userId: 'user-2', departmentId: 'dept-1' },
+        },
+        data: { active },
+      });
+      expect(auditCreate).toHaveBeenCalledWith(
+        {
+          action: 'department.agent_updated',
+          entityType: 'Department',
+          entityId: 'dept-1',
+          userId: 'admin-1',
+          changes: { userId: 'user-2', active },
+          ipAddress: '203.0.113.7',
+        },
+        expect.anything(),
+      );
+      expect(routingCache.refreshDepartment).toHaveBeenCalledWith('dept-1');
+    },
+  );
+
+  test('should change nothing for somebody who is not a member', async () => {
+    const update = vi.fn(async () => ({}));
+    const { service, auditCreate, routingCache } = buildService({
+      department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
+      userDepartment: { findUnique: vi.fn(async () => null), update },
+    });
+
+    expect(
+      await service.updateAgent(
+        'dept-1',
+        'user-99',
+        { active: false },
+        'admin-1',
+      ),
+    ).toBe(false);
+    expect(update).not.toHaveBeenCalled();
+    expect(auditCreate).not.toHaveBeenCalled();
+    expect(routingCache.refreshDepartment).not.toHaveBeenCalled();
+  });
+
   test('should report a duplicate name as a conflict', async () => {
     const { service } = buildService({
       department: {

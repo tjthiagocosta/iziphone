@@ -35,14 +35,15 @@ function supportDepartment(
     name: 'Support',
     deletedAt: null,
     users: [
-      { userId: 'user-2', order: 1 },
-      { userId: 'user-1', order: 0 },
+      { userId: 'user-2', order: 1, active: true },
+      { userId: 'user-1', order: 0, active: true },
     ],
     settings: {
       timezone: 'America/Sao_Paulo',
       is24Hours: false,
       openHoursRoutingType: 'FIXED_ORDER',
       ringDuration: 20,
+      callWaiting: false,
       closedHoursRoutingType: 'VOICEMAIL',
       closedHoursExternalNumber: null,
       voicemailGreetingId: null,
@@ -103,11 +104,13 @@ describe('routing projection', () => {
         { userId: 'user-2', order: 1 },
         { userId: 'user-1', order: 0 },
       ],
+      ringUserIds: ['user-2', 'user-1'],
       settings: {
         timezone: 'America/Sao_Paulo',
         is24Hours: false,
         openHoursRoutingType: 'FIXED_ORDER',
         ringDuration: 20,
+        callWaiting: false,
         closedHoursRoutingType: 'VOICEMAIL',
         closedHoursExternalNumber: null,
         voicemailGreetingUrl: null,
@@ -160,6 +163,47 @@ describe('routing projection', () => {
     },
   );
 
+  test('should ring only the active members while every member stays in userIds and the order', () => {
+    const routing = CachedRoutingSchema.parse(
+      projectDepartmentRouting(
+        supportDepartment({
+          users: [
+            { userId: 'user-1', order: 0, active: true },
+            { userId: 'user-2', order: 1, active: false },
+            { userId: 'user-3', order: 2, active: true },
+          ],
+        } as Partial<RoutingDepartmentRow>),
+        CACHED_AT,
+        PUBLIC_URL,
+      ),
+    );
+
+    expect(routing.ringUserIds).toEqual(['user-1', 'user-3']);
+    // Who may call out from the number is everyone in userIds.
+    expect(routing.userIds).toEqual(['user-1', 'user-2', 'user-3']);
+    expect(routing.orderedUsers).toEqual([
+      { userId: 'user-1', order: 0 },
+      { userId: 'user-2', order: 1 },
+      { userId: 'user-3', order: 2 },
+    ]);
+  });
+
+  test('should carry the department call waiting', () => {
+    const department = supportDepartment();
+    const routing = CachedRoutingSchema.parse(
+      projectDepartmentRouting(
+        {
+          ...department,
+          settings: { ...department.settings, callWaiting: true },
+        } as RoutingDepartmentRow,
+        CACHED_AT,
+        PUBLIC_URL,
+      ),
+    );
+
+    expect(routing.settings?.callWaiting).toBe(true);
+  });
+
   test('should leave settings out when a department has none yet', () => {
     const routing = CachedRoutingSchema.parse(
       projectDepartmentRouting(
@@ -199,14 +243,27 @@ describe('routing projection', () => {
   test('should project a direct line into user routing', () => {
     expect(
       CachedRoutingSchema.parse(
-        projectUserRouting({ id: 'user-9', name: null }, CACHED_AT),
+        projectUserRouting(
+          { id: 'user-9', name: null, callWaiting: false },
+          CACHED_AT,
+        ),
       ),
     ).toEqual({
       type: 'USER',
       userIds: ['user-9'],
       userId: 'user-9',
+      userCallWaiting: false,
       cachedAt: CACHED_AT,
     });
+  });
+
+  test('should carry the user’s own call waiting on their line', () => {
+    expect(
+      projectUserRouting(
+        { id: 'user-9', name: 'Agent Nine', callWaiting: true },
+        CACHED_AT,
+      ).userCallWaiting,
+    ).toBe(true);
   });
 });
 
@@ -258,12 +315,22 @@ describe('RoutingCacheService', () => {
       .mockResolvedValueOnce({
         voiceEnabled: false,
         department: null,
-        user: { id: 'user-9', name: 'Agent Nine', deletedAt: null },
+        user: {
+          id: 'user-9',
+          name: 'Agent Nine',
+          callWaiting: false,
+          deletedAt: null,
+        },
       })
       .mockResolvedValueOnce({
         voiceEnabled: true,
         department: null,
-        user: { id: 'user-11', name: 'Gone', deletedAt: new Date() },
+        user: {
+          id: 'user-11',
+          name: 'Gone',
+          callWaiting: false,
+          deletedAt: new Date(),
+        },
       });
     const db = { phoneNumber: { findFirst } } as unknown as PrismaClient;
     const service = new RoutingCacheService(redis, db, TTL, PUBLIC_URL, log);
@@ -312,7 +379,12 @@ describe('RoutingCacheService', () => {
       .mockResolvedValueOnce({
         voiceEnabled: true,
         department: null,
-        user: { id: 'user-9', name: 'Agent Nine', deletedAt: null },
+        user: {
+          id: 'user-9',
+          name: 'Agent Nine',
+          callWaiting: false,
+          deletedAt: null,
+        },
       });
     const db = { phoneNumber: { findFirst } } as unknown as PrismaClient;
     const service = new RoutingCacheService(redis, db, TTL, PUBLIC_URL, log);
@@ -383,6 +455,42 @@ describe('RoutingCacheService', () => {
     ).toMatchObject({ departmentId: 'dept-1', voiceEnabled: false });
   });
 
+  test('should rewrite the entries of the numbers that route to a user', async () => {
+    const { redis, set } = fakeRedis();
+    const findMany = vi.fn(async () => [{ phoneNumber: DIRECT_LINE }]);
+    const findFirst = vi.fn(async () => ({
+      voiceEnabled: true,
+      department: null,
+      user: {
+        id: 'user-9',
+        name: 'Agent Nine',
+        callWaiting: true,
+        deletedAt: null,
+      },
+    }));
+    const db = {
+      phoneNumber: { findMany, findFirst },
+    } as unknown as PrismaClient;
+    const service = new RoutingCacheService(redis, db, TTL, PUBLIC_URL, log);
+
+    await service.refreshUser('user-9');
+
+    expect(findMany).toHaveBeenCalledWith({
+      where: {
+        deletedAt: null,
+        status: 'ACTIVE',
+        userId: 'user-9',
+        departmentId: null,
+      },
+      select: { phoneNumber: true },
+    });
+    expect(
+      CachedRoutingSchema.parse(
+        writtenValue(set, `${ROUTING_CACHE.PHONE_KEY_PREFIX}${DIRECT_LINE}`),
+      ),
+    ).toMatchObject({ type: 'USER', userId: 'user-9', userCallWaiting: true });
+  });
+
   test('should remove the department entry when the department is gone', async () => {
     const { redis, set, del } = fakeRedis();
     const db = {
@@ -419,7 +527,7 @@ describe('RoutingCacheService', () => {
           {
             phoneNumber: DIRECT_LINE,
             voiceEnabled: true,
-            user: { id: 'user-9', name: 'Agent Nine' },
+            user: { id: 'user-9', name: 'Agent Nine', callWaiting: true },
           },
         ]),
       },

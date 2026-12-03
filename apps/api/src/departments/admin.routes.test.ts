@@ -150,6 +150,94 @@ describe('adminDepartmentRoutes', () => {
     expect(updateSettingsSpy).not.toHaveBeenCalled();
   });
 
+  test('should pass a department call waiting change to the service', async () => {
+    updateSettingsSpy.mockResolvedValue(true);
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/dept-1/settings',
+      payload: { callWaiting: true },
+    });
+
+    expect(response.statusCode).toBe(204);
+    expect(updateSettingsSpy).toHaveBeenCalledWith(
+      'dept-1',
+      { callWaiting: true },
+      expect.any(String),
+      expect.any(String),
+    );
+  });
+
+  describe("a member's activity", () => {
+    let updateAgentSpy: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      updateAgentSpy = vi
+        .spyOn(DepartmentService.prototype, 'updateAgent')
+        .mockResolvedValue(true);
+    });
+
+    afterEach(() => {
+      updateAgentSpy.mockRestore();
+    });
+
+    test('should pass the change to the service', async () => {
+      const response = await app.inject({
+        method: 'PATCH',
+        url: '/dept-1/agents/user-2',
+        payload: { active: false },
+      });
+
+      expect(response.statusCode).toBe(204);
+      expect(updateAgentSpy).toHaveBeenCalledWith(
+        'dept-1',
+        'user-2',
+        { active: false },
+        expect.any(String),
+        expect.any(String),
+      );
+    });
+
+    test('should answer 404 for somebody who is not a member', async () => {
+      updateAgentSpy.mockResolvedValue(false);
+
+      const response = await app.inject({
+        method: 'PATCH',
+        url: '/dept-1/agents/user-99',
+        payload: { active: true },
+      });
+
+      expect(response.statusCode).toBe(404);
+      expect(response.json()).toEqual({
+        error: 'Not Found',
+        message: 'Agent assignment not found',
+      });
+    });
+
+    test('should refuse a body without a yes or no', async () => {
+      const response = await app.inject({
+        method: 'PATCH',
+        url: '/dept-1/agents/user-2',
+        payload: { active: 'no' },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(updateAgentSpy).not.toHaveBeenCalled();
+    });
+
+    test('should still route an order change to the order', async () => {
+      const response = await app.inject({
+        method: 'PATCH',
+        url: '/dept-1/agents/order',
+        payload: { agentOrder: [{ userId: 'user-99', order: 0 }] },
+      });
+
+      expect(response.statusCode).toBe(400);
+      expect(updateAgentSpy).not.toHaveBeenCalled();
+      expect(updateAgentOrderSpy).toHaveBeenCalled();
+    });
+  });
+
   test('should create a holiday and return the new holiday id', async () => {
     const response = await app.inject({
       method: 'POST',

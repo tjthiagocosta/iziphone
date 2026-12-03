@@ -55,7 +55,20 @@ call. A call to your own number goes to your voicemail without ringing, and a
 department call rings the teammates who are free. This starts as soon as you
 dial out or start ringing for a call, and lasts until that call is over. It
 includes the time the call is on hold, and the time you are handing it to a
-teammate. There is no call waiting.
+teammate.
+
+### Call waiting
+
+**Settings → Calls** (the menu under your initials) has a **Call waiting**
+switch, off by default: "Let calls to your own number ring while you are on a
+call." With it on, a call to your own number rings you as a second call while
+you are on one, instead of going to your voicemail. It is yours alone: nobody
+else, an administrator included, can change it. It covers your own number only;
+whether a department's calls ring you while you are busy is the department's
+own call waiting setting, which an administrator sets. Do not disturb still
+holds back every call.
+
+Call waiting rings you as a second call once the call controller supports it; until then the setting is stored and shown, and a call to your own number while you are busy goes to your voicemail as described above.
 
 ## Placing a call
 

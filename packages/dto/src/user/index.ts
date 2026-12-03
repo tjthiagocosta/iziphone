@@ -1,3 +1,4 @@
+export * from './call-settings.schemas.js';
 export * from './contact.schemas.js';
 export * from './department.schemas.js';
 export * from './message-owner.js';

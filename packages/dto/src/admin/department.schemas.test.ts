@@ -6,6 +6,7 @@ import {
   DepartmentListQuerySchema,
   UpdateAgentOrderSchema,
   UpdateBusinessHoursSchema,
+  UpdateDepartmentAgentSchema,
   UpdateDepartmentSettingsSchema,
 } from './department.schemas.js';
 
@@ -127,6 +128,15 @@ describe('UpdateDepartmentSettingsSchema', () => {
     ).toBe(false);
   });
 
+  test('takes call waiting on or off', () => {
+    expect(UpdateDepartmentSettingsSchema.parse({ callWaiting: true })).toEqual(
+      { callWaiting: true },
+    );
+    expect(
+      UpdateDepartmentSettingsSchema.safeParse({ callWaiting: 'yes' }).success,
+    ).toBe(false);
+  });
+
   test('no longer takes a greeting URL; the greeting is uploaded instead', () => {
     const parsed = UpdateDepartmentSettingsSchema.parse({
       ringDuration: 30,
@@ -176,5 +186,18 @@ describe('UpdateAgentOrderSchema', () => {
       ],
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe('UpdateDepartmentAgentSchema', () => {
+  test.each([true, false])('takes active %s', (active) => {
+    expect(UpdateDepartmentAgentSchema.parse({ active })).toEqual({ active });
+  });
+
+  test('needs a yes or no', () => {
+    expect(UpdateDepartmentAgentSchema.safeParse({}).success).toBe(false);
+    expect(
+      UpdateDepartmentAgentSchema.safeParse({ active: 'no' }).success,
+    ).toBe(false);
   });
 });

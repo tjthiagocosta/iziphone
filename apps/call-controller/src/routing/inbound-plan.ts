@@ -155,6 +155,12 @@ export function planInboundCall(
     return { action: 'voicemail', reason: 'closed-hours' };
   }
 
+  // An inactive member is still a member, and may still call out from the
+  // number, but the department's calls do not ring them.
+  const rung = routing.ringUserIds ? new Set(routing.ringUserIds) : null;
+  const ringable = (userIds: readonly string[]): string[] =>
+    rung ? userIds.filter((userId) => rung.has(userId)) : [...userIds];
+
   if (settings?.openHoursRoutingType === 'FIXED_ORDER') {
     const ordered = routing.orderedUsers
       ? [...routing.orderedUsers]
@@ -165,7 +171,7 @@ export function planInboundCall(
     return {
       action: 'ring',
       strategy: 'FIXED_ORDER',
-      userIds: ordered,
+      userIds: ringable(ordered),
       ringDuration: settings.ringDuration,
       whenNobodyIsAvailable: 'fixed-order-unavailable',
     };
@@ -174,7 +180,7 @@ export function planInboundCall(
   return {
     action: 'ring',
     strategy: 'SIMULTANEOUS',
-    userIds: routing.userIds,
+    userIds: ringable(routing.userIds),
     ringDuration: settings?.ringDuration,
     whenNobodyIsAvailable: 'no-agents',
   };

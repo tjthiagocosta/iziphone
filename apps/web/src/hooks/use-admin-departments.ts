@@ -10,6 +10,7 @@ import type {
   DepartmentResponse,
   UpdateAgentOrder,
   UpdateDepartment,
+  UpdateDepartmentAgent,
   UpdateDepartmentSettings,
   UpdateHoliday,
 } from '@repo/dto';
@@ -30,6 +31,7 @@ import {
   updateAgentOrder,
   updateBusinessHours,
   updateDepartment,
+  updateDepartmentAgent,
   updateDepartmentSettings,
   updateHoliday,
   uploadDepartmentGreeting,
@@ -339,6 +341,28 @@ export function useDepartmentMutations() {
     [],
   );
 
+  const updateAgent = useCallback(
+    async (
+      departmentId: string,
+      userId: string,
+      data: UpdateDepartmentAgent,
+    ) => {
+      try {
+        setIsLoading(true);
+        setError(null);
+        await updateDepartmentAgent(departmentId, userId, data);
+      } catch (err) {
+        const error =
+          err instanceof Error ? err : new Error('Failed to update agent');
+        setError(error);
+        throw error;
+      } finally {
+        setIsLoading(false);
+      }
+    },
+    [],
+  );
+
   const removeAgent = useCallback(
     async (departmentId: string, userId: string) => {
       try {
@@ -417,6 +441,7 @@ export function useDepartmentMutations() {
     removeHoliday,
     addAgent,
     reorderAgents,
+    updateAgent,
     removeAgent,
     assignPhoneNumber,
     removePhoneNumber,

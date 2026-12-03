@@ -27,6 +27,8 @@ export type AuditAction =
   | 'department.agent_added'
   | 'department.agent_removed'
   | 'department.agent_order_updated'
+  /** Whether a member is rung for the department's calls (`userId`, `active`). */
+  | 'department.agent_updated'
   | 'department.phone_number_assigned'
   | 'department.phone_number_removed'
   | 'phone_number.purchased'

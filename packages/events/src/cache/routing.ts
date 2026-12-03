@@ -74,6 +74,11 @@ export const CachedRoutingSettingsSchema = z.object({
   openHoursRoutingType: OpenHoursRoutingTypeSchema,
   /** Seconds a ring lasts: each member's, when they are rung one at a time. */
   ringDuration: z.number().int().positive(),
+  /**
+   * With every member on a call, ring them anyway as a second call; only for
+   * `SIMULTANEOUS`. Entries written before it existed do not say: off.
+   */
+  callWaiting: z.boolean().optional(),
   closedHoursRoutingType: ClosedHoursRoutingTypeSchema,
   closedHoursExternalNumber: z.string().nullable(),
   voicemailGreetingUrl: z.string().nullable(),
@@ -105,11 +110,23 @@ export const CachedRoutingSchema = z.object({
    * ring by it, the other two only need to know who the members are.
    */
   orderedUsers: z.array(OrderedUserSchema).optional(),
+  /**
+   * The members a call to a department rings, whatever its order: those an
+   * admin left active. `userIds` keeps every member, because it also says who
+   * may call out from the number. Entries written before it existed do not
+   * say, and then every member in `userIds` is rung.
+   */
+  ringUserIds: z.array(z.string()).optional(),
   settings: CachedRoutingSettingsSchema.optional(),
   departmentId: z.string().optional(),
   departmentName: z.string().optional(),
   userId: z.string().optional(),
   userName: z.string().optional(),
+  /**
+   * `USER` entries: the user's own call waiting, so a call to their number
+   * rings them while they are on a call. Absent reads as off.
+   */
+  userCallWaiting: z.boolean().optional(),
   cachedAt: IsoDateTimeSchema,
 });
 export type CachedRouting = z.infer<typeof CachedRoutingSchema>;

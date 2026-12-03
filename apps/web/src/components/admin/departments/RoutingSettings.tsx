@@ -86,6 +86,7 @@ function editableSettings({
   closedHoursRoutingType,
   closedHoursExternalNumber,
   ringDuration,
+  callWaiting,
 }: DepartmentSettingsResponse): UpdateDepartmentSettings {
   return {
     timezone,
@@ -94,6 +95,7 @@ function editableSettings({
     closedHoursRoutingType,
     closedHoursExternalNumber,
     ringDuration,
+    callWaiting,
   };
 }
 
@@ -209,6 +211,27 @@ export function RoutingSettings({
           ))}
         </RadioGroup>
       </div>
+
+      {/* Kept while another order is chosen, so it comes back with ring everyone. */}
+      {localSettings.openHoursRoutingType === 'SIMULTANEOUS' && (
+        <div className="flex items-center justify-between p-3 rounded-md border">
+          <div>
+            <Label htmlFor="call-waiting">Call waiting</Label>
+            <p
+              id="call-waiting-description"
+              className="text-sm text-muted-foreground"
+            >
+              When every member is on a call, ring them anyway as a second call.
+            </p>
+          </div>
+          <Switch
+            id="call-waiting"
+            aria-describedby="call-waiting-description"
+            checked={localSettings.callWaiting ?? false}
+            onCheckedChange={(checked) => updateSetting('callWaiting', checked)}
+          />
+        </div>
+      )}
 
       {/* Ring Duration */}
       <div className="space-y-3">
