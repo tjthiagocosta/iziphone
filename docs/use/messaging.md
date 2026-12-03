@@ -126,7 +126,8 @@ Each text you send says under it where it is:
   do."
 - **Delivered** — the carrier reported it reached the phone. Nobody reports
   whether it was read, so the app never says so.
-- **Message failed**, in red — the text was never sent. Twilio refused it, or
+- **Message failed**, in red — the text was never sent. Twilio refused it, for
+  good or only for the moment (it was too busy, or had trouble of its own), or
   took it and could not send it, or it never reached Twilio, for example
   because the contact had opted out.
 - **Undelivered**, in red — the text was sent, and the carrier reported it did

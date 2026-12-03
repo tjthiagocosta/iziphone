@@ -49,6 +49,14 @@ describe('messageFailure', () => {
     },
   );
 
+  test('reads a text Twilio could not take for the moment as failed', () => {
+    expect(
+      messageFailure(
+        outbound('FAILED', { failureCode: 'provider_temporary_error' }),
+      ),
+    ).toBe('failed');
+  });
+
   test.each([
     ['FAILED', '30003'],
     ['FAILED', null],
@@ -164,6 +172,26 @@ describe('messageStatusReading', () => {
         type: 'Invalid recipient',
         sentence:
           'The contact opted out of texts from this line. They have to text START to it before they can receive texts again.',
+      },
+    });
+  });
+
+  test('shows a text Twilio could not take for the moment as failed, with a server failure and what to do', () => {
+    expect(
+      messageStatusReading(
+        outbound('FAILED', {
+          failureCode: 'provider_temporary_error',
+          failureReason: 'Too Many Requests',
+        }),
+        soon,
+      ),
+    ).toEqual({
+      kind: 'failed',
+      label: 'Message failed',
+      reason: {
+        type: 'Server failure',
+        sentence:
+          'Twilio was busy or had a problem of its own when the text was sent. Wait a moment and try again.',
       },
     });
   });

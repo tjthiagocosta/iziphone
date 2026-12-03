@@ -209,9 +209,14 @@ The browser reads a status off the stored row with pure functions in
 Message failed, Undelivered, Status unknown) and turns a stored error code into
 a type and a sentence in `apps/web/src/lib/messaging/failure-reason.ts`. A text
 is "Message failed" when it was never sent: `REJECTED`, or `FAILED` with one of
-the codes the API stores when it refuses a text before Twilio has it
-(`recipient_suppressed`, `provider_transport_error`); any other `FAILED` is
-"Undelivered". The inbox reads the same rule off the conversation's
+the codes the API stores for a text that failed before Twilio took it:
+`recipient_suppressed` and `provider_transport_error` when the API refused it
+before Twilio had it, and `provider_temporary_error` when Twilio answered the
+send itself with a temporary error (HTTP 429 or a 5xx). That last one is
+stored under the API's code because Twilio's own would not tell it apart from
+a carrier's; Twilio's HTTP status, its code and its answer stay in the
+message's `providerPayload`. Any other `FAILED` is "Undelivered": the carrier
+reported it. The inbox reads the same rule off the conversation's
 `lastMessageStatus` and `lastMessageFailureCode`. "Status unknown" is a
 reading, not a stored status: the web app shows it once a text still sending
 is ten minutes old, and the API sweeps from the same age. Each side keeps its

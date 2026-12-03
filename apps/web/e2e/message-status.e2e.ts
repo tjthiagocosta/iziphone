@@ -153,6 +153,31 @@ test('a text refused here because the contact opted out reads as message failed'
   await expect(page.getByText('Undelivered', { exact: true })).toHaveCount(0);
 });
 
+test('a text Twilio could not take for the moment reads as message failed, with a server failure and what to do', async ({
+  page,
+  api,
+}) => {
+  // Twilio answered the send itself with too many requests: it never left.
+  await openThreadWith(
+    { page, api },
+    ourText({
+      status: 'FAILED',
+      failureCode: 'provider_temporary_error',
+      failureReason: 'Too Many Requests',
+      failedAt: WRITTEN_AT,
+    }),
+  );
+
+  await expect(page.getByText('Message failed', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText(
+      'Server failure. Twilio was busy or had a problem of its own when the text was sent. Wait a moment and try again.',
+    ),
+  ).toBeVisible();
+  await expect(page.getByText('Undelivered', { exact: true })).toHaveCount(0);
+  await expect(page.getByText(PROGRESS)).toHaveCount(0);
+});
+
 test('a text the carrier did not deliver reads as undelivered, with its type and what to do', async ({
   page,
   api,
@@ -270,8 +295,20 @@ test('the inbox row of a conversation whose last text failed says how', async ({
           lastMessagePreview: 'Thanks again',
           lastMessageStatus: 'DELIVERED',
         },
+        {
+          ...conversation,
+          id: 'conversation-4',
+          contact: {
+            id: 'contact-4',
+            name: 'Morgan Hale',
+            phoneNumber: '+15550100126',
+          },
+          lastMessagePreview: 'Running ten minutes late',
+          lastMessageStatus: 'FAILED',
+          lastMessageFailureCode: 'provider_temporary_error',
+        },
       ],
-      total: 3,
+      total: 4,
       page: 1,
       limit: 20,
       totalPages: 1,
@@ -293,5 +330,11 @@ test('the inbox row of a conversation whose last text failed says how', async ({
     page
       .getByRole('link', { name: /Casey Lund/ })
       .getByText('You: Thanks again'),
+  ).toBeVisible();
+  // Twilio turned the send away for the moment, so it failed.
+  await expect(
+    page
+      .getByRole('link', { name: /Morgan Hale/ })
+      .getByText('Message failed: Running ten minutes late'),
   ).toBeVisible();
 });

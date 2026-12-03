@@ -48,6 +48,7 @@ would otherwise ask "why not the obvious way?".
 | [0033](0033-a-transfer-can-ask-the-teammate-first.md) | A transfer can ask the teammate first | 2026-12-02 |
 | [0034](0034-the-softphone-shows-an-ask-and-reads-a-missed-roster-back.md) | The softphone shows an ask, and reads a missed roster back | 2026-12-02 |
 | [0035](0035-an-inbound-call-rings-by-its-offer.md) | An inbound call rings by its offer | 2026-12-03 |
+| [0036](0036-a-send-twilio-turned-away-for-the-moment-reads-message-failed.md) | A send Twilio turned away for the moment reads "Message failed" | 2026-12-03 |
 
 ## Writing one
 

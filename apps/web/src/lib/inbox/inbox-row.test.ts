@@ -242,7 +242,11 @@ describe('inboxRow for a conversation', () => {
     });
   });
 
-  test.each(['recipient_suppressed', 'provider_transport_error'])(
+  test.each([
+    'recipient_suppressed',
+    'provider_transport_error',
+    'provider_temporary_error',
+  ])(
     'says a last message of ours refused here with %s failed',
     (failureCode) => {
       expect(

@@ -38,9 +38,9 @@ const LINE_NOT_REGISTERED: FailureReason = {
  *
  * The numbered codes are Twilio's. A failure reported after the send arrives
  * in a status callback that carries the code and no text, so without this the
- * thread could say only that the text failed. Two codes are the API's own:
- * a text refused because the contact opted out, and one Twilio did not answer
- * for.
+ * thread could say only that the text failed. Three codes are the API's own:
+ * a text refused because the contact opted out, one Twilio did not answer
+ * for, and one Twilio answered it could not take for the moment.
  */
 const KNOWN_FAILURES: ReadonlyMap<string, FailureReason> = new Map([
   [
@@ -105,6 +105,18 @@ const KNOWN_FAILURES: ReadonlyMap<string, FailureReason> = new Map([
       type: 'Server failure',
       sentence:
         'Twilio had too many texts queued for this line. Wait a moment and try again.',
+    },
+  ],
+  [
+    // Twilio answered the send with too many requests (429) or an error of
+    // its own (5xx). After a 429 the text did not leave, but after a 5xx
+    // Twilio may have created it before answering, so the sentence does not
+    // promise that sending it again sends it only once.
+    'provider_temporary_error',
+    {
+      type: 'Server failure',
+      sentence:
+        'Twilio was busy or had a problem of its own when the text was sent. Wait a moment and try again.',
     },
   ],
   [

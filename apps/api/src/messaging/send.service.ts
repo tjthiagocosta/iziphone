@@ -57,6 +57,15 @@ const LINE_UNASSIGNED =
 const DRAFT_ALREADY_SENT =
   'This message was already sent from this number, in a conversation you can no longer see; it was not sent again';
 
+/**
+ * The code of a send Twilio answered with a temporary error: too many
+ * requests, or an error of its own. No carrier reported on it. It is stored
+ * `FAILED`, as a text the carrier did not deliver is, and Twilio's own code
+ * could be mistaken for a carrier's, so the API files it under one of its
+ * own. What Twilio answered stays in the stored provider payload.
+ */
+const PROVIDER_TEMPORARY_ERROR = 'provider_temporary_error';
+
 export interface MessageSendServiceOptions {
   db: PrismaClient;
   transport: Pick<
@@ -298,7 +307,9 @@ export class MessageSendService {
       if (error instanceof TwilioMessagesApiError) {
         const failed = await this.recordProviderFailure(message.id, {
           status: error.retriable ? 'FAILED' : 'REJECTED',
-          failureCode: error.errorCode,
+          failureCode: error.retriable
+            ? PROVIDER_TEMPORARY_ERROR
+            : error.errorCode,
           failureReason: error.errorDetail,
           attemptedAt,
           error,
@@ -308,6 +319,8 @@ export class MessageSendService {
             ...logContext,
             finalStatus: failed.status,
             failureCode: failed.failureCode,
+            providerErrorCode: error.errorCode,
+            responseStatus: error.responseStatus,
             requestId: error.requestId,
           },
           'Message rejected or failed by provider response',
@@ -886,6 +899,11 @@ export class MessageSendService {
           error: {
             name: failure.error.name,
             message: failure.error.message,
+            // Twilio's own code, when it answered with one: the stored
+            // failure code is not always it.
+            ...(failure.error instanceof TwilioMessagesApiError
+              ? { code: failure.error.errorCode }
+              : {}),
             responseBody: failure.error.responseBody,
           },
           responseStatus: failure.error.responseStatus,

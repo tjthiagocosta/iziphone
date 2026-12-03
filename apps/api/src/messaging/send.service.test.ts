@@ -718,33 +718,78 @@ describe('MessageSendService', () => {
       failureCode: '21614',
       failureReason: 'The destination number is not reachable via Twilio',
     });
-  });
-
-  test('should persist retriable provider errors as failed', async () => {
-    harness.transport.sendSms.mockRejectedValueOnce(
-      new TwilioMessagesApiError('Too Many Requests', {
-        request: {},
-        responseStatus: 429,
-        responseBody: null,
-        responseHeaders: {},
-        requestId: 'request-429',
-        error: { code: 20429, message: 'Too Many Requests', status: 429 },
+    expect(harness.messageUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          providerPayload: expect.objectContaining({
+            responseStatus: 400,
+            error: expect.objectContaining({ code: '21614' }),
+          }),
+        }),
       }),
     );
-
-    const result = await harness.service.sendSms('user-1', {
-      fromPhoneNumberId: 'phone-1',
-      to: CONTACT_NUMBER,
-      body: 'Hello there',
-      idempotencyKey: 'sms-429',
-    });
-
-    expect(result).toMatchObject({
-      outcome: 'provider_failed',
-      reason: 'Too Many Requests',
-      message: { status: 'FAILED', failureCode: '20429' },
-    });
   });
+
+  test.each([
+    { responseStatus: 429, code: 20429, message: 'Too Many Requests' },
+    { responseStatus: 503, code: 20503, message: 'Service Unavailable' },
+  ])(
+    'should persist a send Twilio answered $responseStatus as failed under a code of its own, keeping what Twilio answered',
+    async ({ responseStatus, code, message }) => {
+      const responseBody = JSON.stringify({
+        code,
+        message,
+        status: responseStatus,
+      });
+      harness.transport.sendSms.mockRejectedValueOnce(
+        new TwilioMessagesApiError(message, {
+          request: {},
+          responseStatus,
+          responseBody,
+          responseHeaders: {},
+          requestId: `request-${responseStatus}`,
+          error: { code, message, status: responseStatus },
+        }),
+      );
+
+      const result = await harness.service.sendSms('user-1', {
+        fromPhoneNumberId: 'phone-1',
+        to: CONTACT_NUMBER,
+        body: 'Hello there',
+        idempotencyKey: `sms-${responseStatus}`,
+      });
+
+      expect(result).toMatchObject({
+        outcome: 'provider_failed',
+        reason: message,
+        message: {
+          status: 'FAILED',
+          failureCode: 'provider_temporary_error',
+          failureReason: message,
+          sentAt: null,
+        },
+      });
+      expect(harness.storedMessage()).toMatchObject({
+        status: 'FAILED',
+        failureCode: 'provider_temporary_error',
+        failureReason: message,
+      });
+      expect(harness.messageUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            providerPayload: expect.objectContaining({
+              responseStatus,
+              requestId: `request-${responseStatus}`,
+              error: expect.objectContaining({
+                code: String(code),
+                responseBody,
+              }),
+            }),
+          }),
+        }),
+      );
+    },
+  );
 
   test('should persist failed transport errors', async () => {
     harness.transport.sendSms.mockRejectedValueOnce(

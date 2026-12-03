@@ -14,20 +14,23 @@ export const STATUS_UNKNOWN_AFTER_MS = 10 * 60 * 1000;
 
 /**
  * Which way a text failed, or null when it did not. A text that was never
- * sent failed: Twilio refused it, took it and could not send it, or it never
- * reached Twilio. A text that was sent and that the carrier did not deliver
- * is undelivered. Only an outgoing text fails.
+ * sent failed: Twilio refused it, for good or for the moment, took it and
+ * could not send it, or it never reached Twilio. A text that was sent and
+ * that the carrier did not deliver is undelivered. Only an outgoing text
+ * fails.
  */
 export type MessageFailure = 'failed' | 'undelivered';
 
 /**
  * The codes the API stores on a text it failed at the moment of sending,
- * before Twilio took it: the contact had opted out, or Twilio did not answer.
- * Any other `FAILED` text is one the carrier did not deliver.
+ * before Twilio took it: the contact had opted out, Twilio did not answer, or
+ * Twilio answered that it could not take the text for the moment. Any other
+ * `FAILED` text is one the carrier did not deliver.
  */
 const FAILED_BEFORE_TWILIO_TOOK_IT: ReadonlySet<string> = new Set([
   'recipient_suppressed',
   'provider_transport_error',
+  'provider_temporary_error',
 ]);
 
 export function messageFailure(message: {

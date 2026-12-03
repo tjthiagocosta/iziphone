@@ -79,6 +79,11 @@ describe('failureReasonFor', () => {
       'Twilio had too many texts queued for this line. Wait a moment and try again.',
     ],
     [
+      'provider_temporary_error',
+      'Server failure',
+      'Twilio was busy or had a problem of its own when the text was sent. Wait a moment and try again.',
+    ],
+    [
       'provider_transport_error',
       'Server failure',
       'Twilio did not answer, so the text may or may not have gone out. Check with the contact before sending it again.',
@@ -105,6 +110,19 @@ describe('failureReasonFor', () => {
         failureReason: 'Inbound STOP keyword',
       })?.type,
     ).toBe('Invalid recipient');
+  });
+
+  test('prefers its own sentence to what Twilio said when it could not take a text for the moment', () => {
+    expect(
+      failureReasonFor({
+        failureCode: 'provider_temporary_error',
+        failureReason: 'Too Many Requests',
+      }),
+    ).toEqual({
+      type: 'Server failure',
+      sentence:
+        'Twilio was busy or had a problem of its own when the text was sent. Wait a moment and try again.',
+    });
   });
 
   test('reads a code it does not know as rejected, with the stored reason', () => {
