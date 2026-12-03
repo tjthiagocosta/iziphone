@@ -118,6 +118,38 @@ describe('adminDepartmentRoutes', () => {
     });
   });
 
+  test.each(['ROUND_ROBIN', 'LONGEST_IDLE'])(
+    'should hand a %s ring order to the service',
+    async (openHoursRoutingType) => {
+      updateSettingsSpy.mockResolvedValue(true);
+
+      const response = await app.inject({
+        method: 'PATCH',
+        url: '/dept-1/settings',
+        payload: { openHoursRoutingType, ringDuration: 15 },
+      });
+
+      expect(response.statusCode).toBe(204);
+      expect(updateSettingsSpy).toHaveBeenCalledWith(
+        'dept-1',
+        { openHoursRoutingType, ringDuration: 15 },
+        expect.any(String),
+        expect.any(String),
+      );
+    },
+  );
+
+  test('should refuse a ring order it does not know', async () => {
+    const response = await app.inject({
+      method: 'PATCH',
+      url: '/dept-1/settings',
+      payload: { openHoursRoutingType: 'RANDOM' },
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(updateSettingsSpy).not.toHaveBeenCalled();
+  });
+
   test('should create a holiday and return the new holiday id', async () => {
     const response = await app.inject({
       method: 'POST',

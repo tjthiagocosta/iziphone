@@ -80,10 +80,31 @@ interpreted in, and a **24/7** switch that ignores them entirely.
 
 The **Routing** tab decides what happens to a call:
 
-- **Open hours**: ring all members at once, or ring them in a fixed order you set.
-- **Ring duration**: how long to ring, from 10 to 45 seconds, before falling through to voicemail or the next option.
+- **Open hours**: the ring order, one of the four below.
+- **Ring duration**: how long to ring, from 10 to 45 seconds, before falling
+  through to voicemail or the next option. In the three orders that ring one
+  member at a time, it is how long each member rings before the next.
 - **Closed hours**: send to voicemail, or forward to an external number.
 - **Voicemail greeting**: what a caller hears before the beep. See [Voicemail greeting](voicemail-greeting.md).
+
+### Ring orders
+
+| In the console | What it does |
+| --- | --- |
+| **Ring all agents simultaneously** | Every available member rings at once; the first to answer takes the call. |
+| **Ring agents in order** (fixed order) | One member at a time, in the order you set, starting with the first member on every call. |
+| **Round robin** | One member at a time, in the order you set, but each call starts with the member after the one the previous call started with, so the first ring takes turns. |
+| **Longest idle** | One member at a time, starting with whoever has been free the longest since their last call. The order you set is not used. |
+
+Fixed order and round robin share one member order: **View and edit order**,
+under the chosen option, sets it, and changing it applies to both. Longest
+idle does not offer it.
+
+In the three one-at-a-time orders, each available member is rung once per
+call, for the ring duration, and a member who is on a call, in do not disturb
+or offline is skipped (see below). When the last of them has not answered, the
+call follows the department's fallback: the caller goes to voicemail, as they
+do when nobody answers a ring of all members at once.
 
 ### Who is rung
 
@@ -94,8 +115,9 @@ A call rings only the members who can take it. A member is left out when:
 - **busy**: they are already on a call, placing one, or being rung for another.
   A call on hold still counts.
 
-With **all members at once**, everybody else rings. With **fixed order**, the
-call skips to the next member without ringing the one left out. If nobody can
+With **all members at once**, everybody else rings. With **fixed order**,
+**round robin** or **longest idle**, the call skips to the next member without
+ringing the one left out. If nobody can
 take it, the caller goes to voicemail at once, as if nobody had answered.
 Nothing holds the caller in a queue, and a busy member is never sent a second
 call.
@@ -116,8 +138,8 @@ Declining means "stop ringing me". It never hangs up on the caller:
 - **All members at once**: the person who declined stops ringing; everybody else
   keeps ringing. The caller goes to voicemail only once every member who was
   rung has declined or let it ring out.
-- **Fixed order**: the decline moves the call on to the next member straight
-  away, without waiting out the ring duration. After the last member the caller
+- **Fixed order, round robin and longest idle**: the decline moves the call
+  on to the next member straight away, without waiting out the ring duration. After the last member the caller
   goes to voicemail, exactly as an unanswered ring does.
 
 Declining changes nothing about the member's availability: they are still rung by

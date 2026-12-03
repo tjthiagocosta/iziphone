@@ -72,7 +72,7 @@ export const CachedRoutingSettingsSchema = z.object({
   /** When true business hours and holidays are not consulted. */
   is24Hours: z.boolean(),
   openHoursRoutingType: OpenHoursRoutingTypeSchema,
-  /** Seconds to ring each agent in FIXED_ORDER mode. */
+  /** Seconds a ring lasts: each member's, when they are rung one at a time. */
   ringDuration: z.number().int().positive(),
   closedHoursRoutingType: ClosedHoursRoutingTypeSchema,
   closedHoursExternalNumber: z.string().nullable(),
@@ -99,6 +99,11 @@ export const CachedRoutingSchema = z.object({
    * explicit `false` keeps an outbound call from leaving from the number.
    */
   voiceEnabled: z.boolean().optional(),
+  /**
+   * A department's members with the place an admin gave each. Written for
+   * every department whatever its ring order: `FIXED_ORDER` and `ROUND_ROBIN`
+   * ring by it, the other two only need to know who the members are.
+   */
   orderedUsers: z.array(OrderedUserSchema).optional(),
   settings: CachedRoutingSettingsSchema.optional(),
   departmentId: z.string().optional(),

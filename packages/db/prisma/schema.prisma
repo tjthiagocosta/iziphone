@@ -36,6 +36,8 @@ enum PhoneNumberStatus {
 enum RoutingType {
   SIMULTANEOUS
   FIXED_ORDER
+  ROUND_ROBIN
+  LONGEST_IDLE
 }
 
 enum ClosedHoursRouting {

@@ -287,6 +287,19 @@ function answerAsSignedInAgent(api: FakeApi): void {
   );
 }
 
+/**
+ * The agent at the desk is an administrator too, so the admin console lets
+ * them in. Call it before opening a page under `/admin`.
+ */
+export function signInAsAdmin(api: FakeApi): void {
+  api.answer(
+    'GET /api/auth/me',
+    ok(AuthMeResponseSchema, {
+      user: { ...agent, role: 'ADMIN', emailVerified: true },
+    }),
+  );
+}
+
 interface TestFixtures {
   api: FakeApi;
   softphone: Softphone;

@@ -44,10 +44,19 @@ export type OwnerType = z.infer<typeof OwnerTypeSchema>;
 export const RoutingTargetTypeSchema = z.enum(['DEPARTMENT', 'USER']);
 export type RoutingTargetType = z.infer<typeof RoutingTargetTypeSchema>;
 
-/** How a department rings its members during open hours. */
+/**
+ * How a department rings its members during open hours: everybody at once
+ * (`SIMULTANEOUS`), or one at a time. `FIXED_ORDER` follows the order an admin
+ * set and starts every call with its first member; `ROUND_ROBIN` follows the
+ * same order and starts each call with the member after the one the previous
+ * call started with; `LONGEST_IDLE` starts with whoever has been free the
+ * longest and takes no notice of the order.
+ */
 export const OpenHoursRoutingTypeSchema = z.enum([
   'SIMULTANEOUS',
   'FIXED_ORDER',
+  'ROUND_ROBIN',
+  'LONGEST_IDLE',
 ]);
 export type OpenHoursRoutingType = z.infer<typeof OpenHoursRoutingTypeSchema>;
 

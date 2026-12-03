@@ -128,6 +128,38 @@ describe('routing projection', () => {
     });
   });
 
+  test.each([
+    'SIMULTANEOUS',
+    'FIXED_ORDER',
+    'ROUND_ROBIN',
+    'LONGEST_IDLE',
+  ] as const)(
+    'should give a %s department its members, their order and the ring duration',
+    (openHoursRoutingType) => {
+      const department = supportDepartment();
+      const routing = CachedRoutingSchema.parse(
+        projectDepartmentRouting(
+          {
+            ...department,
+            settings: { ...department.settings, openHoursRoutingType },
+          } as RoutingDepartmentRow,
+          CACHED_AT,
+          PUBLIC_URL,
+        ),
+      );
+
+      expect(routing.settings).toMatchObject({
+        openHoursRoutingType,
+        ringDuration: 20,
+      });
+      expect(routing.userIds).toEqual(['user-2', 'user-1']);
+      expect(routing.orderedUsers).toEqual([
+        { userId: 'user-2', order: 1 },
+        { userId: 'user-1', order: 0 },
+      ]);
+    },
+  );
+
   test('should leave settings out when a department has none yet', () => {
     const routing = CachedRoutingSchema.parse(
       projectDepartmentRouting(

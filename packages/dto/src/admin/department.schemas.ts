@@ -112,7 +112,7 @@ export const UpdateDepartmentSettingsSchema = z.object({
   openHoursRoutingType: OpenHoursRoutingTypeSchema.optional(),
   closedHoursRoutingType: ClosedHoursRoutingTypeSchema.optional(),
   closedHoursExternalNumber: PhoneNumberInputSchema.nullable().optional(),
-  /** Seconds to ring each member before moving on (FIXED_ORDER). */
+  /** Seconds a ring lasts: each member's, when they are rung one at a time. */
   ringDuration: z
     .number()
     .int()

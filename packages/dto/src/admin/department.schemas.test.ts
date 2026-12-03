@@ -110,6 +110,23 @@ describe('UpdateDepartmentSettingsSchema', () => {
     ).toBe(true);
   });
 
+  test.each(['SIMULTANEOUS', 'FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'])(
+    'accepts the %s ring order',
+    (openHoursRoutingType) => {
+      expect(
+        UpdateDepartmentSettingsSchema.parse({ openHoursRoutingType }),
+      ).toEqual({ openHoursRoutingType });
+    },
+  );
+
+  test('refuses a ring order it does not know', () => {
+    expect(
+      UpdateDepartmentSettingsSchema.safeParse({
+        openHoursRoutingType: 'RANDOM',
+      }).success,
+    ).toBe(false);
+  });
+
   test('no longer takes a greeting URL; the greeting is uploaded instead', () => {
     const parsed = UpdateDepartmentSettingsSchema.parse({
       ringDuration: 30,

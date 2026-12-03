@@ -3,6 +3,7 @@
 import type {
   DepartmentAgentResponse,
   DepartmentSettingsResponse,
+  OpenHoursRoutingType,
   UpdateDepartmentSettings,
 } from '@repo/dto';
 import { getTimeZones } from '@vvo/tzdb';
@@ -34,6 +35,47 @@ interface RoutingSettingsProps {
   onUploadGreeting: (file: File) => Promise<void>;
   onRemoveGreeting: () => Promise<void>;
   isLoading?: boolean;
+}
+
+/** The open-hours ring orders an admin can choose from, in the order shown. */
+const OPEN_HOURS_ORDERS: ReadonlyArray<{
+  value: OpenHoursRoutingType;
+  id: string;
+  label: string;
+  description: string;
+}> = [
+  {
+    value: 'SIMULTANEOUS',
+    id: 'simultaneous',
+    label: 'Ring all agents simultaneously',
+    description: 'Every available agent rings at the same time.',
+  },
+  {
+    value: 'FIXED_ORDER',
+    id: 'fixed',
+    label: 'Ring agents in order',
+    description:
+      'Agents are rung one at a time in the same fixed order, starting with the first on every call.',
+  },
+  {
+    value: 'ROUND_ROBIN',
+    id: 'round-robin',
+    label: 'Round robin',
+    description:
+      'Agents are rung one at a time in the same order, each call starting with the agent after the one the last call started with.',
+  },
+  {
+    value: 'LONGEST_IDLE',
+    id: 'longest-idle',
+    label: 'Longest idle',
+    description:
+      'Agents are rung one at a time, whoever has been free the longest first; the agent order is not used.',
+  },
+];
+
+/** Fixed order and round robin follow the order the admin sets; the others ignore it. */
+function ringsByMemberOrder(order: OpenHoursRoutingType): boolean {
+  return order === 'FIXED_ORDER' || order === 'ROUND_ROBIN';
 }
 
 /** What Save may send: the response also carries the id and the greeting URL, which are not settings. */
@@ -126,41 +168,45 @@ export function RoutingSettings({
         <Label>Open Hours Routing</Label>
         <RadioGroup
           value={localSettings.openHoursRoutingType}
-          onValueChange={(value) =>
-            updateSetting(
-              'openHoursRoutingType',
-              value as 'SIMULTANEOUS' | 'FIXED_ORDER',
-            )
-          }
+          onValueChange={(value) => {
+            const order = OPEN_HOURS_ORDERS.find(
+              (candidate) => candidate.value === value,
+            );
+            if (order) updateSetting('openHoursRoutingType', order.value);
+          }}
         >
-          <div className="flex items-center space-x-2">
-            <RadioGroupItem value="SIMULTANEOUS" id="simultaneous" />
-            <Label htmlFor="simultaneous" className="font-normal">
-              Ring all agents simultaneously
-            </Label>
-          </div>
-          <div className="space-y-2">
-            <div className="flex items-center space-x-2">
-              <RadioGroupItem value="FIXED_ORDER" id="fixed" />
-              <Label htmlFor="fixed" className="font-normal">
-                Ring agents in order
-              </Label>
-            </div>
-            {localSettings.openHoursRoutingType === 'FIXED_ORDER' && (
-              <div className="ml-6">
-                <p className="text-sm text-muted-foreground mb-2">
-                  Agents are rung based on the same fixed order.
-                </p>
-                <Button
-                  variant="link"
-                  className="h-auto p-0 text-primary"
-                  onClick={() => setOrderDialogOpen(true)}
-                >
-                  View and edit order
-                </Button>
+          {OPEN_HOURS_ORDERS.map((order) => (
+            <div key={order.value} className="space-y-1">
+              <div className="flex items-center space-x-2">
+                <RadioGroupItem
+                  value={order.value}
+                  id={order.id}
+                  aria-describedby={`${order.id}-description`}
+                />
+                <Label htmlFor={order.id} className="font-normal">
+                  {order.label}
+                </Label>
               </div>
-            )}
-          </div>
+              <p
+                id={`${order.id}-description`}
+                className="ml-6 text-sm text-muted-foreground"
+              >
+                {order.description}
+              </p>
+              {localSettings.openHoursRoutingType === order.value &&
+                ringsByMemberOrder(order.value) && (
+                  <div className="ml-6">
+                    <Button
+                      variant="link"
+                      className="h-auto p-0 text-primary"
+                      onClick={() => setOrderDialogOpen(true)}
+                    >
+                      View and edit order
+                    </Button>
+                  </div>
+                )}
+            </div>
+          ))}
         </RadioGroup>
       </div>
 
@@ -180,7 +226,9 @@ export function RoutingSettings({
           step={5}
         />
         <p className="text-xs text-muted-foreground">
-          How long to ring before going to voicemail or next routing option
+          How long to ring before going to voicemail or next routing option.
+          When agents are rung one at a time (in order, round robin or longest
+          idle), each agent rings this long before the next.
         </p>
       </div>
 

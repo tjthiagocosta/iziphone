@@ -138,7 +138,7 @@ export function AgentOrderDialog({
           <DialogTitle>Edit Agent Order</DialogTitle>
           <DialogDescription>
             Drag and drop agents to set the order they will be called when using
-            fixed order routing.
+            fixed order or round robin routing.
           </DialogDescription>
         </DialogHeader>
 

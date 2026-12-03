@@ -559,6 +559,98 @@ describe('DepartmentService', () => {
     expect(routingCache.refreshDepartment).toHaveBeenCalledWith('dept-1');
   });
 
+  test.each([
+    'SIMULTANEOUS',
+    'FIXED_ORDER',
+    'ROUND_ROBIN',
+    'LONGEST_IDLE',
+  ] as const)(
+    'should store the %s ring order, audit it and refresh the routing cache',
+    async (openHoursRoutingType) => {
+      const update = vi.fn(async () => ({}));
+      const { service, auditCreate, routingCache } = buildService({
+        department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
+        departmentSettings: { update },
+      });
+
+      expect(
+        await service.updateSettings(
+          'dept-1',
+          { openHoursRoutingType, ringDuration: 25 },
+          'admin-1',
+          '203.0.113.7',
+        ),
+      ).toBe(true);
+      expect(update).toHaveBeenCalledWith({
+        where: { departmentId: 'dept-1' },
+        data: expect.objectContaining({
+          openHoursRoutingType,
+          ringDuration: 25,
+        }),
+      });
+      expect(auditCreate).toHaveBeenCalledWith(
+        {
+          action: 'department.settings_updated',
+          entityType: 'Department',
+          entityId: 'dept-1',
+          userId: 'admin-1',
+          changes: { openHoursRoutingType, ringDuration: 25 },
+          ipAddress: '203.0.113.7',
+        },
+        expect.anything(),
+      );
+      expect(routingCache.refreshDepartment).toHaveBeenCalledWith('dept-1');
+    },
+  );
+
+  test('should store a new member order, audit it and refresh the routing cache', async () => {
+    const update = vi.fn(async () => ({}));
+    const { service, auditCreate, routingCache } = buildService({
+      department: { findUnique: vi.fn(async () => ({ id: 'dept-1' })) },
+      userDepartment: {
+        findMany: vi.fn(async () => [
+          { userId: 'user-1' },
+          { userId: 'user-2' },
+        ]),
+        update,
+      },
+    });
+    const agentOrder = [
+      { userId: 'user-2', order: 0 },
+      { userId: 'user-1', order: 1 },
+    ];
+
+    expect(
+      await service.updateAgentOrder('dept-1', { agentOrder }, 'admin-1'),
+    ).toBe(true);
+    expect(update.mock.calls).toEqual([
+      [
+        {
+          where: {
+            userId_departmentId: { userId: 'user-2', departmentId: 'dept-1' },
+          },
+          data: { order: 0 },
+        },
+      ],
+      [
+        {
+          where: {
+            userId_departmentId: { userId: 'user-1', departmentId: 'dept-1' },
+          },
+          data: { order: 1 },
+        },
+      ],
+    ]);
+    expect(auditCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'department.agent_order_updated',
+        changes: { agentOrder },
+      }),
+      expect.anything(),
+    );
+    expect(routingCache.refreshDepartment).toHaveBeenCalledWith('dept-1');
+  });
+
   test('should report a duplicate name as a conflict', async () => {
     const { service } = buildService({
       department: {

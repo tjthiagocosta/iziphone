@@ -74,6 +74,49 @@ describe('CachedRoutingSchema', () => {
     expect(result.success).toBe(true);
   });
 
+  describe('a department ring order', () => {
+    const department = (openHoursRoutingType: string) => ({
+      type: 'DEPARTMENT',
+      userIds: ['user-1', 'user-2'],
+      orderedUsers: [
+        { userId: 'user-1', order: 0 },
+        { userId: 'user-2', order: 1 },
+      ],
+      departmentId: 'dept-1',
+      settings: {
+        timezone: 'America/Chicago',
+        is24Hours: true,
+        openHoursRoutingType,
+        ringDuration: 20,
+        closedHoursRoutingType: 'VOICEMAIL',
+        closedHoursExternalNumber: null,
+        voicemailGreetingUrl: null,
+        businessHours: [],
+        holidays: [],
+      },
+      cachedAt: '2026-04-21T12:00:00.000Z',
+    });
+
+    test.each(['SIMULTANEOUS', 'FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'])(
+      'accepts %s with the members and the ring duration',
+      (order) => {
+        const parsed = CachedRoutingSchema.parse(department(order));
+        expect(parsed.settings?.openHoursRoutingType).toBe(order);
+        expect(parsed.settings?.ringDuration).toBe(20);
+        expect(parsed.orderedUsers).toEqual([
+          { userId: 'user-1', order: 0 },
+          { userId: 'user-2', order: 1 },
+        ]);
+      },
+    );
+
+    test('refuses one outside the contract', () => {
+      expect(CachedRoutingSchema.safeParse(department('RANDOM')).success).toBe(
+        false,
+      );
+    });
+  });
+
   test('carries whether the number does voice, and tolerates entries that do not say', () => {
     const entry = {
       type: 'USER',
