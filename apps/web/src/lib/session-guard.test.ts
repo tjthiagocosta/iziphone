@@ -21,6 +21,8 @@ describe('requiresSession', () => {
     '/app/conversations/cm4x1.abc',
     // Sign-up is closed: nothing here is public just because it once was.
     '/register',
+    // Only the site's own well-known folder is public, not one under a page.
+    '/app/.well-known/iziphone',
   ])('guards %s', (pathname) => {
     expect(requiresSession(pathname)).toBe(true);
   });
@@ -36,6 +38,8 @@ describe('requiresSession', () => {
     '/favicon.ico',
     '/logo.svg',
     '/fonts/inter.woff2',
+    // A phone app finds the stack's API here before anybody has signed in.
+    '/.well-known/iziphone',
   ])('lets %s through', (pathname) => {
     expect(requiresSession(pathname)).toBe(false);
   });

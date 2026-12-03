@@ -82,10 +82,13 @@ export function requiresSession(pathname: string): boolean {
     return false;
   }
 
-  // The API routes carry their own auth, and static assets have none.
+  // The API routes carry their own auth, and static assets have none. A
+  // well-known document is read by a client that has no session yet, to
+  // find the stack: sent to the sign-in page it would get HTML, not an answer.
   return !(
     pathname.startsWith('/api') ||
     pathname.startsWith('/_next') ||
+    pathname.startsWith('/.well-known/') ||
     isStaticFile(pathname)
   );
 }

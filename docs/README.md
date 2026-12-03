@@ -52,6 +52,7 @@ For developers.
 - [Testing](develop/testing.md) — what the suite covers and the one hard rule
 - [Browser tests](develop/browser-tests.md) — the web app in a real browser against fakes: running them and writing one
 - [Devices](develop/devices.md) — the phones a user is signed in on: the record, its two routes, its lifetime, its tokens
+- [How a client finds a stack](develop/server-info.md) — `/.well-known/iziphone`, `/api/server-info`, the version and feature rules
 - [Contributing](develop/contributing.md) — issue first, and where the full policy lives
 - [Security](develop/security.md) — how a request is authenticated, the cross-site rule, form bodies, and reporting a vulnerability privately
 - [A client that is not the web app](develop/clients.md) — signing in, carrying the session in a header, signing out

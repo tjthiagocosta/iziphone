@@ -41,6 +41,23 @@ every variable with local defaults.
 In production, session cookies are set with the `__Secure-` prefix and require
 HTTPS.
 
+## What a stack tells a client
+
+A client that is not built for one stack, such as a phone app, learns the
+stack from two public answers ([How a client finds a stack](../develop/server-info.md)).
+No variable of their own feeds them:
+
+- The web app's `/.well-known/iziphone` answers `apiUrl` with
+  `NEXT_PUBLIC_API_URL`, the address the web app was built to call.
+- The API's `/api/server-info` answers `callControllerUrl` with
+  `WEBHOOK_BASE_URL`, or `null` when it is unset.
+
+A stack that serves phones must have `WEBHOOK_BASE_URL` set on the API, to the
+call controller's public address. Unset, the answer is `null` and a phone app
+has nowhere to open the socket or ask for a voice token. A phone app uses it
+for what the web app uses `NEXT_PUBLIC_CALL_CONTROLLER_URL` for, so it has to
+be an address a phone can reach, not only Twilio.
+
 ## Related
 
 - [Object storage](object-storage.md) — which `STORAGE_*` values each provider wants

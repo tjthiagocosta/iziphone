@@ -26,6 +26,7 @@ import {
 } from './messaging/index.js';
 import { adminPhoneNumberRoutes } from './phone-numbers/index.js';
 import { internalRoutingRoutes } from './routing/index.js';
+import { serverInfoRoutes } from './server-info/index.js';
 import {
   adminUserRoutes,
   internalUserRoutes,
@@ -78,6 +79,7 @@ export async function registerRoutes(
   config: ApiConfig,
 ): Promise<void> {
   await fastify.register(healthRoutes);
+  await fastify.register(serverInfoRoutes);
   await fastify.register(messageMediaRoutes);
   await fastify.register(departmentGreetingRoutes);
   // Before the Better Auth proxy only for readability: Fastify prefers these

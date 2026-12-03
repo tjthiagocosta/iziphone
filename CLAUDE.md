@@ -37,7 +37,9 @@ packages/events       Redis channels, event schemas, cache types, JWT verify
 phone each session is signed in on and its push tokens, under
 `/api/user/devices`), `routing/` (the
 cache the call controller reads and the `/internal` routing lookups), `admin/`
-(audit log, service errors, dashboard stats), `health/`, `mail/` (the `Mailer`
+(audit log, service errors, dashboard stats), `health/`, `server-info/` (the
+public `/api/server-info`: the API version, its rule, and the feature names a
+client looks for), `mail/` (the `Mailer`
 behind `fastify.mailer`; SMTP when it is configured, a null mailer that reports
 "not configured" when it is not), `media-store/` (the
 S3-compatible bucket behind the `MediaStore` interface; features own their
@@ -63,7 +65,9 @@ health routes. `calls` never imports `realtime`; `app.ts` passes it in behind
 the `CallRealtime` interface.
 
 `apps/web/src` follows the app router: `app/` holds the routes, grouped into
-`(auth)`, `(app)` and `(admin)`, `components/` the views and the shadcn/ui
+`(auth)`, `(app)` and `(admin)`, plus `.well-known/iziphone`, the public
+answer that names the API's address (listed by hand in `tsconfig.json`'s
+`include`, which skips dot folders), `components/` the views and the shadcn/ui
 primitives in `components/ui`, and `hooks/` the data hooks over the API plus
 the telephony and socket hooks. The plumbing under them lives in `lib/`:
 `lib/api` is the typed fetch layer (`client.ts` does the request, error
