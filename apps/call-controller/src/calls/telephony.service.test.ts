@@ -1,4 +1,5 @@
 import {
+  ANSWER_GRANT,
   CALL_EVENT_STREAM,
   CHANNELS,
   OUTBOUND_GRANT,
@@ -18,6 +19,7 @@ import {
 import type { CallEvent } from './call-events.js';
 import { type CallState, conversationNameFor } from './call-state.js';
 import type { OutboundCallGrant } from './outbound-grant.js';
+import type { AnswerGrant } from './ring.js';
 import {
   CALL_STATE_WRITE_ATTEMPTS,
   CallStateConflictError,
@@ -742,59 +744,6 @@ describe('TelephonyService', () => {
     });
   });
 
-  test('reports no leg of a ring the call ended during, so that nobody counts on it', async () => {
-    const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(inboundState());
-    twilio.whileCreating(async () => {
-      await telephony.updateCallState('CAcall1', () => ({
-        result: undefined,
-        remove: true,
-      }));
-    });
-
-    await expect(
-      telephony.ringAgents('CAcall1', ['user-1', 'user-2'], {
-        fromNumber: line,
-      }),
-    ).resolves.toEqual([]);
-
-    expect(twilio.hangups().sort()).toEqual(['CAleg1', 'CAleg2']);
-  });
-
-  test('rings several agents at once and records every leg', async () => {
-    const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(inboundState());
-    twilio.failWith(
-      'client:user-3?conversationUuid=CAcall1&participantType=agent&participantId=user-3',
-      new Error('busy'),
-    );
-
-    const legs = await telephony.ringAgents(
-      'CAcall1',
-      ['user-1', 'user-2', 'user-3'],
-      { fromNumber: line },
-    );
-
-    expect(legs).toEqual([
-      { userId: 'user-1', legUuid: 'CAleg1' },
-      { userId: 'user-2', legUuid: 'CAleg2' },
-    ]);
-    await expect(telephony.getCallState('CAcall1')).resolves.toMatchObject({
-      agentLegs: { CAleg1: 'user-1', CAleg2: 'user-2' },
-      pendingAgentLegUuids: ['CAleg1', 'CAleg2'],
-    });
-  });
-
-  test('does not ring anyone once the call is ending', async () => {
-    const { telephony, twilio } = createFakeTelephony();
-    await telephony.createCallState(inboundState({ ending: true }));
-
-    await expect(
-      telephony.ringAgents('CAcall1', ['user-1'], { fromNumber: line }),
-    ).resolves.toEqual([]);
-    expect(twilio.created).toHaveLength(0);
-  });
-
   test('refuses to ring while the call is ending', async () => {
     const { telephony } = createFakeTelephony();
     await telephony.createCallState(inboundState({ ending: true }));
@@ -1069,6 +1018,77 @@ describe('TelephonyService', () => {
       store.set(key, JSON.stringify({ userId: 'user-1' }));
 
       await expect(telephony.takeOutboundGrant('broken')).resolves.toBeNull();
+      expect(store.has(key)).toBe(false);
+    });
+  });
+
+  test('refusal TwiML tells an agent why the call they answered did not reach them and hangs up', () => {
+    const { telephony } = createFakeTelephony();
+
+    const twiml = telephony.buildAnswerRefusalTwiml('no-longer-ringing');
+
+    expect(twiml).toContain('That call is no longer ringing.');
+    expect(twiml).toContain('<Hangup/>');
+    expect(twiml).not.toContain('<Conference');
+    expect(twiml).not.toContain('<Dial');
+  });
+
+  describe('answer grants', () => {
+    const grant: AnswerGrant = {
+      conversationUuid: 'CAcall1',
+      userId: 'user-1',
+      createdAt: '2026-09-17T12:00:00.000Z',
+    };
+
+    test('a grant is kept for a few seconds under a token that names nothing', async () => {
+      const { telephony, store, ttls } = createFakeTelephony();
+
+      const token = await telephony.issueAnswerGrant(grant);
+
+      expect(token).toMatch(/^[A-Za-z0-9_-]{22}$/);
+      expect(token).not.toContain('user-1');
+      expect(token).not.toContain('CAcall1');
+      const key = `${ANSWER_GRANT.KEY_PREFIX}${token}`;
+      expect(JSON.parse(store.get(key) ?? 'null')).toEqual(grant);
+      expect(ttls.get(key)).toBe(ANSWER_GRANT.TTL_SECONDS);
+    });
+
+    test('a grant can be taken once; the second taker gets nothing', async () => {
+      const { telephony } = createFakeTelephony();
+      const token = await telephony.issueAnswerGrant(grant);
+
+      await expect(telephony.takeAnswerGrant(token)).resolves.toEqual(grant);
+      await expect(telephony.takeAnswerGrant(token)).resolves.toBeNull();
+    });
+
+    test('a token that was never issued yields nothing', async () => {
+      const { telephony } = createFakeTelephony();
+
+      await expect(
+        telephony.takeAnswerGrant('not-a-token'),
+      ).resolves.toBeNull();
+    });
+
+    test('an outbound call’s grant does not answer a call', async () => {
+      const { telephony } = createFakeTelephony();
+      const token = await telephony.issueOutboundGrant({
+        userId: 'user-1',
+        to: e164('+15555550199'),
+        fromNumber: e164(line),
+        departmentId: 'dept-1',
+        departmentName: 'Support',
+        createdAt: '2026-09-17T12:00:00.000Z',
+      });
+
+      await expect(telephony.takeAnswerGrant(token)).resolves.toBeNull();
+    });
+
+    test('a stored value that is not a grant is taken and refused as none', async () => {
+      const { telephony, store } = createFakeTelephony();
+      const key = `${ANSWER_GRANT.KEY_PREFIX}broken`;
+      store.set(key, JSON.stringify({ userId: 'user-1' }));
+
+      await expect(telephony.takeAnswerGrant('broken')).resolves.toBeNull();
       expect(store.has(key)).toBe(false);
     });
   });

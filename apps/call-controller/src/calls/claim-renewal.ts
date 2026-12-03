@@ -9,7 +9,9 @@ import type { TelephonyService } from './telephony.service.js';
  * runs out unless renewed, which is what frees a user whose release was lost;
  * this is the other half, which keeps a user who is still on a call from
  * being freed, and claims them again if Redis or this service was away for
- * longer than a claim lasts. Every so often it also asks Twilio whether each
+ * longer than a claim lasts. Each round also ends the rings whose time is up,
+ * for a deadline the ring's own timer missed (a restart, a ring recorded by
+ * another instance). Every so often it also asks Twilio whether each
  * call's legs are still up, so that a call whose final status callback was
  * lost (the controller restarting, a webhook that failed) ends, and lets its
  * users go, instead of holding them for as long as its state lasts.
@@ -47,7 +49,7 @@ export interface ClaimRenewal {
 }
 
 export function startClaimRenewal(deps: {
-  flow: Pick<CallFlow, 'renewClaims' | 'reconcileWithTwilio'>;
+  flow: Pick<CallFlow, 'renewClaims' | 'reconcileWithTwilio' | 'endRingsDue'>;
   telephony: Pick<
     TelephonyService,
     'restoreLiveCalls' | 'takeReconcileLock' | 'releaseReconcileLock'
@@ -130,6 +132,12 @@ export function startClaimRenewal(deps: {
     } catch (error) {
       // The next round tries again; a claim survives two missed rounds.
       log.warn({ err: error }, 'Failed to renew call claims');
+    }
+    try {
+      await flow.endRingsDue();
+    } catch (error) {
+      // The next round tries again; the ring is late, not lost.
+      log.warn({ err: error }, 'Failed to end the rings that ran out');
     } finally {
       renewing = false;
     }

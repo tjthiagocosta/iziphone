@@ -1,11 +1,17 @@
 import { EventEmitter } from 'node:events';
-import type { CallParties, CallParty, TransferFailureReason } from '@repo/dto';
+import type {
+  AnswerOfferResponse,
+  CallParties,
+  CallParty,
+  TransferFailureReason,
+} from '@repo/dto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { retryDelay } from '../api/retry';
 import {
   callControlsOf,
   ENDED_DISPLAY_MS,
   getCallSid,
+  OFFER_ANSWER_NOTICE_MS,
   PENDING_ANSWER_TTL_MS,
   REGISTRATION_BOUND_MS,
   readsRosterBack,
@@ -103,6 +109,13 @@ function setup(overrides: Partial<TelephonySessionDeps> = {}) {
       return device;
     }),
     requestOutboundGrant: vi.fn(async () => 'a-grant-token'),
+    requestAnswerGrant: vi.fn(
+      async (): Promise<AnswerOfferResponse> => ({
+        outcome: 'granted',
+        grant: 'an-answer-grant',
+        expiresInSeconds: 10,
+      }),
+    ),
     requestHangup: vi.fn(async () => {}),
     requestHold: vi.fn(async (_legSid: string, hold: boolean) => hold),
     requestTransfer: vi.fn(async () => ({ conversationUuid: 'CAcall1' })),
@@ -3750,6 +3763,398 @@ describe('TelephonySession', () => {
       const reported = states.length;
 
       session.applyCallParties(roster(3, [customer, host]), null);
+
+      expect(states).toHaveLength(reported);
+    });
+  });
+
+  describe('answering a call that rings by its offer', () => {
+    const offered = 'CAconv1';
+    const granted: AnswerOfferResponse = {
+      outcome: 'granted',
+      grant: 'an-answer-grant',
+      expiresInSeconds: 10,
+    };
+
+    test('asks the controller for the call, joins it on the grant, and connects when Twilio accepts', async () => {
+      const { device, session, deps } = await startedSession();
+      const call = device.nextCall;
+
+      await session.answerOffer(offered);
+
+      expect(deps.requestAnswerGrant).toHaveBeenCalledWith(offered);
+      // The grant is all Twilio is told: which call it answers is the grant's.
+      expect(device.connect).toHaveBeenCalledWith({
+        params: { type: 'answer-offer', grant: 'an-answer-grant' },
+      });
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connecting',
+        dialedNumber: null,
+        offerAnswer: { conversationUuid: offered, status: 'joining' },
+      });
+
+      call.accept();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connected',
+        offerAnswer: null,
+      });
+    });
+
+    test('keeps the phone free while the controller is asked, so the offer stays up', async () => {
+      const { device, session, deps } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+
+      const answering = session.answerOffer(offered);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        offerAnswer: { conversationUuid: offered, status: 'asking' },
+      });
+      expect(device.connect).not.toHaveBeenCalled();
+
+      answer.resolve(granted);
+      await answering;
+      expect(device.connect).toHaveBeenCalledOnce();
+    });
+
+    test('a call placed to join rings nobody, so it never reads as ringing out', async () => {
+      const { device, session } = await startedSession();
+      const call = device.nextCall;
+      await session.answerOffer(offered);
+
+      call.emit('ringing');
+
+      expect(session.getState().callStatus).toBe('connecting');
+    });
+
+    test('a call dialed after one that joined still reads as ringing out', async () => {
+      const { device, session } = await startedSession();
+      const joined = device.nextCall;
+      await session.answerOffer(offered);
+      joined.accept();
+      joined.drop();
+      const dialed = new FakeCall();
+      device.nextCall = dialed;
+
+      await session.makeCall('+15550100199', line);
+      dialed.emit('ringing');
+
+      expect(session.getState().callStatus).toBe('ringing-out');
+    });
+
+    test('says who is answering when somebody pressed first, and places no call', async () => {
+      const { device, session, deps } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockResolvedValueOnce({
+        outcome: 'being-answered',
+        answeringUserId: 'user-2',
+      });
+
+      await session.answerOffer(offered);
+
+      expect(device.connect).not.toHaveBeenCalled();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        offerAnswer: {
+          conversationUuid: offered,
+          status: 'being-answered',
+          answeringUserId: 'user-2',
+        },
+      });
+    });
+
+    test('what an answer came to is said for a while, then forgotten', async () => {
+      const { session, deps } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockResolvedValueOnce({
+        outcome: 'being-answered',
+        answeringUserId: 'user-2',
+      });
+      await session.answerOffer(offered);
+
+      vi.advanceTimersByTime(OFFER_ANSWER_NOTICE_MS - 1);
+      expect(session.getState().offerAnswer).not.toBeNull();
+
+      vi.advanceTimersByTime(1);
+      expect(session.getState().offerAnswer).toBeNull();
+    });
+
+    test('pressing again after being told somebody is answering asks again', async () => {
+      const { device, session, deps } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockResolvedValueOnce({
+        outcome: 'being-answered',
+        answeringUserId: 'user-2',
+      });
+      await session.answerOffer(offered);
+
+      await session.answerOffer(offered);
+
+      expect(deps.requestAnswerGrant).toHaveBeenCalledTimes(2);
+      expect(device.connect).toHaveBeenCalledOnce();
+      // The first answer's notice running out does not take the second away.
+      vi.advanceTimersByTime(OFFER_ANSWER_NOTICE_MS);
+      expect(session.getState().offerAnswer).toEqual({
+        conversationUuid: offered,
+        status: 'joining',
+      });
+    });
+
+    test('a call that no longer rings the user is reported gone', async () => {
+      const { device, session, deps } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockResolvedValueOnce({
+        outcome: 'gone',
+      });
+
+      await session.answerOffer(offered);
+
+      expect(device.connect).not.toHaveBeenCalled();
+      expect(session.getState().offerAnswer).toEqual({
+        conversationUuid: offered,
+        status: 'gone',
+      });
+    });
+
+    test('a phone that is not ready says so and asks the controller for nothing', async () => {
+      const { session, deps } = setup();
+
+      await session.answerOffer(offered);
+
+      expect(deps.requestAnswerGrant).not.toHaveBeenCalled();
+      expect(session.getState().offerAnswer).toEqual({
+        conversationUuid: offered,
+        status: 'phone-not-ready',
+      });
+    });
+
+    test('a second press while the first is asked about asks once', async () => {
+      const { session, deps } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+
+      const first = session.answerOffer(offered);
+      await session.answerOffer(offered);
+
+      expect(deps.requestAnswerGrant).toHaveBeenCalledOnce();
+      answer.resolve({ outcome: 'gone' });
+      await first;
+    });
+
+    test('a controller that could not be asked leaves the phone free and says why', async () => {
+      const { device, session, deps } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockRejectedValueOnce(
+        httpError(503, 'The call service is unavailable'),
+      );
+
+      await session.answerOffer(offered);
+
+      expect(device.connect).not.toHaveBeenCalled();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        callError: null,
+        offerAnswer: {
+          conversationUuid: offered,
+          status: 'failed',
+          message: 'The call service is unavailable',
+        },
+      });
+    });
+
+    test('a device that could not place the call frees the phone and says why', async () => {
+      const { device, session } = await startedSession();
+      device.connect.mockRejectedValueOnce(new Error('No microphone'));
+
+      await session.answerOffer(offered);
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        offerAnswer: {
+          conversationUuid: offered,
+          status: 'failed',
+          message: 'No microphone',
+        },
+      });
+    });
+
+    test('a call that rang the device meanwhile keeps the phone, and the grant is not used', async () => {
+      const { device, session, deps } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+      const answering = session.answerOffer(offered);
+
+      device.emit('incoming', new FakeCall({ CallSid: 'CA_in' }));
+      answer.resolve(granted);
+      await answering;
+
+      expect(device.connect).not.toHaveBeenCalled();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'ringing',
+        offerAnswer: null,
+      });
+    });
+
+    test('is ignored while a call is on the phone', async () => {
+      const { device, session, deps } = await startedSession();
+      await session.makeCall('+15550100199', line);
+      device.nextCall.accept();
+
+      await session.answerOffer(offered);
+
+      expect(deps.requestAnswerGrant).not.toHaveBeenCalled();
+      expect(session.getState().offerAnswer).toBeNull();
+    });
+
+    test('a join that ends before it connects ends like any call', async () => {
+      const { device, session } = await startedSession();
+      const call = device.nextCall;
+      await session.answerOffer(offered);
+
+      call.drop();
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        offerAnswer: null,
+      });
+    });
+
+    test('hanging up while joining drops the call the device placed, and asks the controller nothing', async () => {
+      const { device, session, deps } = await startedSession();
+      // Twilio names the leg as soon as its signalling answers, before the
+      // call has joined anything.
+      const call = new FakeCall({ CallSid: 'CA_joining' });
+      device.nextCall = call;
+      await session.answerOffer(offered);
+
+      await session.hangUp();
+
+      // To the controller the call still rings the user: the caller of
+      // this declines the offer, and a hangup of a leg it has not recorded
+      // as joined would be refused.
+      expect(deps.requestHangup).not.toHaveBeenCalled();
+      expect(call.disconnect).toHaveBeenCalledOnce();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'disconnected',
+        callError: null,
+      });
+    });
+
+    test('hanging up a call that joined asks the controller, as for any call', async () => {
+      const { device, session, deps } = await startedSession();
+      const call = new FakeCall({ CallSid: 'CA_joined' });
+      device.nextCall = call;
+      await session.answerOffer(offered);
+      call.accept();
+
+      await session.hangUp();
+
+      expect(deps.requestHangup).toHaveBeenCalledWith('CA_joined');
+    });
+
+    test('a controller that fails late leaves alone a call dialed meanwhile', async () => {
+      const { device, session, deps } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+      const answering = session.answerOffer(offered);
+      const grant = deferred<string>();
+      vi.mocked(deps.requestOutboundGrant).mockReturnValueOnce(grant.promise);
+      const dialing = session.makeCall('+15550100199', line);
+
+      answer.reject(httpError(503, 'The call service is unavailable'));
+      await answering;
+
+      expect(session.getState()).toMatchObject({
+        callStatus: 'connecting',
+        dialedNumber: '+15550100199',
+        offerAnswer: null,
+      });
+      grant.resolve('a-grant-token');
+      await dialing;
+      expect(device.connect).toHaveBeenCalledWith({
+        params: { type: 'outbound-pstn', grant: 'a-grant-token' },
+      });
+    });
+
+    test('an answer forgotten while the controller is asked places no call, whatever comes back', async () => {
+      const { device, session, deps } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+      const answering = session.answerOffer(offered);
+
+      session.forgetOfferAnswer(offered);
+      expect(session.getState().offerAnswer).toBeNull();
+      answer.resolve(granted);
+      await answering;
+
+      expect(device.connect).not.toHaveBeenCalled();
+      expect(session.getState()).toMatchObject({
+        callStatus: 'idle',
+        offerAnswer: null,
+      });
+    });
+
+    test('an answer forgotten while the controller is asked says nothing when asking fails', async () => {
+      const { session, deps } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+      const answering = session.answerOffer(offered);
+
+      session.forgetOfferAnswer(offered);
+      answer.reject(httpError(503, 'The call service is unavailable'));
+      await answering;
+
+      expect(session.getState().offerAnswer).toBeNull();
+    });
+
+    test('forgetting takes away what an answer came to before its time is up', async () => {
+      const { session, deps } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockResolvedValueOnce({
+        outcome: 'gone',
+      });
+      await session.answerOffer(offered);
+
+      session.forgetOfferAnswer(offered);
+
+      expect(session.getState().offerAnswer).toBeNull();
+    });
+
+    test('forgetting leaves alone the answer to another call, and a call being placed', async () => {
+      const { device, session } = await startedSession();
+      await session.answerOffer(offered);
+
+      session.forgetOfferAnswer('CAconv2');
+      session.forgetOfferAnswer(offered);
+
+      expect(session.getState().offerAnswer).toEqual({
+        conversationUuid: offered,
+        status: 'joining',
+      });
+      device.nextCall.accept();
+      expect(session.getState().callStatus).toBe('connected');
+    });
+
+    test('places no call when disposed while the controller is asked', async () => {
+      const { device, session, deps, states } = await startedSession();
+      const answer = deferred<AnswerOfferResponse>();
+      vi.mocked(deps.requestAnswerGrant).mockReturnValueOnce(answer.promise);
+      const answering = session.answerOffer(offered);
+      const reported = states.length;
+
+      session.dispose();
+      answer.resolve(granted);
+      await answering;
+
+      expect(device.connect).not.toHaveBeenCalled();
+      expect(states).toHaveLength(reported);
+    });
+
+    test('a notice still showing is not reported after dispose', async () => {
+      const { session, deps, states } = await startedSession();
+      vi.mocked(deps.requestAnswerGrant).mockResolvedValueOnce({
+        outcome: 'gone',
+      });
+      await session.answerOffer(offered);
+      const reported = states.length;
+
+      session.dispose();
+      vi.advanceTimersByTime(OFFER_ANSWER_NOTICE_MS);
 
       expect(states).toHaveLength(reported);
     });

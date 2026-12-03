@@ -90,6 +90,27 @@ fallback as needing Reconnect, so after a change it names each number still
 to be reconnected. See
 [0028](../decisions/0028-the-voice-fallback-is-served-by-the-api.md).
 
+## The account's call rate
+
+Twilio places the calls an account asks for through its API at a limited
+rate: one a second on a new account. A request over the rate is not refused;
+Twilio queues the call and places it later. The setting is "Calls per second"
+under Voice, Settings, General in the Console. Twilio lets an account with an
+approved Business Profile raise it there, and charges for the higher rate;
+there is no API that reads or sets it.
+
+Ringing a department does not use that budget. A call from outside rings the
+softphones over iziphone's own connection, everybody at the same moment, and
+the member who answers joins with a call their own browser places, which is
+not a call asked for through the API. See
+[0035](../decisions/0035-an-inbound-call-rings-by-its-offer.md).
+
+What the rate still governs are the calls the call controller places: the
+leg to the number an agent dials, a call forwarded to an outside number, and
+the ring of a teammate a call is transferred to or who is added to it. At
+one a second, two of those asked for in the same second are placed a second
+apart. A busy stack that sees transfers ring late should raise the setting.
+
 ## Texts the webhook missed
 
 Twilio posts each incoming text to the API once. If the API cannot answer at

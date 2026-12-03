@@ -83,4 +83,40 @@ describe('createCallNotices', () => {
       },
     ]);
   });
+
+  test('tells every softphone of the users a call stopped ringing, naming only the call', async () => {
+    const fakes = buildFakes(
+      new Map([
+        ['user-1', ['socket-tab-a', 'socket-tab-b']],
+        ['user-2', ['socket-2']],
+      ]),
+    );
+
+    await fakes.notices.withdrawOffer(['user-1', 'user-2'], 'CAcall1');
+
+    expect(fakes.presence.socketIdsOf).toHaveBeenCalledWith([
+      'user-1',
+      'user-2',
+    ]);
+    expect(fakes.emits).toEqual([
+      {
+        socketIds: ['socket-tab-a', 'socket-tab-b'],
+        event: 'call_offer_withdrawn',
+        data: { conversationUuid: 'CAcall1' },
+      },
+      {
+        socketIds: ['socket-2'],
+        event: 'call_offer_withdrawn',
+        data: { conversationUuid: 'CAcall1' },
+      },
+    ]);
+  });
+
+  test('withdraws nothing from anybody when none of them has a softphone connected', async () => {
+    const fakes = buildFakes(new Map());
+
+    await fakes.notices.withdrawOffer(['user-1'], 'CAcall1');
+
+    expect(fakes.io.to).not.toHaveBeenCalled();
+  });
 });

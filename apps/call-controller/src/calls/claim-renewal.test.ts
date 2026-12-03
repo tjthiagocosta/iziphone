@@ -13,6 +13,7 @@ function buildFlow() {
   return {
     renewClaims: vi.fn(async () => undefined),
     reconcileWithTwilio: vi.fn(async (_signal?: AbortSignal) => undefined),
+    endRingsDue: vi.fn(async () => undefined),
   };
 }
 
@@ -186,6 +187,66 @@ describe('startClaimRenewal', () => {
     expect(flow.renewClaims).toHaveBeenCalledTimes(2);
     expect(log.warn).toHaveBeenCalledOnce();
     await renewal.stop();
+  });
+
+  test('ends the rings that ran out every round, after the claims are renewed', async () => {
+    const flow = buildFlow();
+    const order: string[] = [];
+    flow.renewClaims.mockImplementation(async () => {
+      order.push('renew');
+    });
+    flow.endRingsDue.mockImplementation(async () => {
+      order.push('rings');
+    });
+    const renewal = startClaimRenewal({
+      flow,
+      telephony: buildTelephony(),
+      log: createFakeLogger(),
+      intervalMs: 1000,
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await renewal.stop();
+
+    expect(order).toEqual(['renew', 'rings', 'renew', 'rings']);
+  });
+
+  test('a round whose renewal failed still ends the rings that ran out', async () => {
+    const flow = buildFlow();
+    flow.renewClaims.mockRejectedValueOnce(new Error('Redis is away'));
+    const renewal = startClaimRenewal({
+      flow,
+      telephony: buildTelephony(),
+      log: createFakeLogger(),
+      intervalMs: 1000,
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    await renewal.stop();
+
+    expect(flow.endRingsDue).toHaveBeenCalledOnce();
+  });
+
+  test('a round that could not end the rings says so and the next one goes on', async () => {
+    const log = createFakeLogger();
+    const flow = buildFlow();
+    flow.endRingsDue.mockRejectedValueOnce(new Error('Redis is away'));
+    const renewal = startClaimRenewal({
+      flow,
+      telephony: buildTelephony(),
+      log,
+      intervalMs: 1000,
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await renewal.stop();
+
+    expect(log.warn).toHaveBeenCalledExactlyOnceWith(
+      { err: expect.any(Error) },
+      'Failed to end the rings that ran out',
+    );
+    expect(flow.renewClaims).toHaveBeenCalledTimes(2);
+    expect(flow.endRingsDue).toHaveBeenCalledTimes(2);
   });
 
   test('asks Twilio again at the next due round after a reconciliation that failed', async () => {

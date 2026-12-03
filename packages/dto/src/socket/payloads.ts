@@ -38,7 +38,25 @@ export const IncomingCallSchema = z.object({
    * person. `from` is still the customer; the agent stays on the call.
    */
   addedBy: z.object({ userId: z.string() }).optional(),
+  /**
+   * Set when this offer is the ring itself: nothing else will ring the
+   * softphone, which shows the card, plays the ringtone and answers by
+   * placing its own call into the conversation
+   * (`POST /api/voice/offers/:conversationUuid/answer`). Absent while the
+   * provider rings the device as well, which is how a transfer, an ask and
+   * an added teammate still arrive.
+   */
+  ring: z.literal('offer').optional(),
   metadata: z.record(z.string(), z.unknown()).optional(),
+});
+
+/**
+ * The offer of this call is over for this user: somebody else answered, the
+ * ring ran out, the caller went, or they declined or answered it in another
+ * window. Sent only for an offer that was the ring itself.
+ */
+export const CallOfferWithdrawnSchema = z.object({
+  conversationUuid: z.string(),
 });
 
 export const CallEndedSchema = z.object({
@@ -232,6 +250,7 @@ export const AuthRefreshSchema = z.object({
 });
 
 export type IncomingCall = z.infer<typeof IncomingCallSchema>;
+export type CallOfferWithdrawn = z.infer<typeof CallOfferWithdrawnSchema>;
 export type CallEnded = z.infer<typeof CallEndedSchema>;
 export type TransferFailureReason = z.infer<typeof TransferFailureReasonSchema>;
 export type CallTransferOutcome = z.infer<typeof CallTransferOutcomeSchema>;

@@ -30,10 +30,10 @@ const InboundBodySchema = z.object({
   From: field,
   To: field,
   /*
-   * What the softphone passed to `Device.connect` for an outbound call: that
-   * it is one, and the grant it was issued for it. Twilio lets those
-   * parameters override `From` and `To` as well, so nothing in this body says
-   * who is calling; the grant does.
+   * What the softphone passed to `Device.connect`: that the call is an
+   * outbound one, or the answer to a call it was offered, and the grant it
+   * was issued for it. Twilio lets those parameters override `From` and `To`
+   * as well, so nothing in this body says who is calling; the grant does.
    */
   type: field,
   grant: field,
@@ -62,6 +62,7 @@ const StatusQuerySchema = z.object({
 export type VoiceWebhookFlow = Pick<
   CallFlow,
   | 'startOutboundCall'
+  | 'joinOfferedCall'
   | 'acceptInboundCall'
   | 'handleRecordingReady'
   | 'handleTranscriptionReady'
@@ -111,6 +112,14 @@ export const voiceWebhookRoutes: FastifyPluginAsync<
       return sendTwiml(
         reply,
         await flow.startOutboundCall({ callSid, from, grant: body.data.grant }),
+      );
+    }
+
+    if (body.data.type === 'answer-offer') {
+      // Refused out loud too, for the same reason.
+      return sendTwiml(
+        reply,
+        await flow.joinOfferedCall({ callSid, from, grant: body.data.grant }),
       );
     }
 

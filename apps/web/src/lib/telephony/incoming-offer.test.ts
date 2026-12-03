@@ -1,17 +1,34 @@
-import { type IncomingCall, RING_DURATION_MAX_SECONDS } from '@repo/dto';
+import {
+  type IncomingCall,
+  RING_DURATION_MAX_SECONDS,
+  type Teammate,
+} from '@repo/dto';
 import { describe, expect, test } from 'vitest';
 import {
   dialerStaysOpen,
   earlyAnswerOf,
+  isOwnRing,
   NO_OFFER_MEMORY,
   OFFER_EXPIRY_MS,
   type OfferFate,
+  offerAfterReadBack,
   offerFate,
+  offerStatusOf,
+  ownRingBeingAnswered,
 } from './incoming-offer';
-import type { CallStatus, DeviceStatus } from './telephony-session';
+import type {
+  CallStatus,
+  DeviceStatus,
+  OfferAnswer,
+} from './telephony-session';
 
 function offerOf(conversationUuid: string, from: string): IncomingCall {
   return { conversationUuid, from, to: '+15550100100', callerId: from };
+}
+
+/** An offer that is the ring itself: no device rings for it. */
+function ownRingOf(conversationUuid: string, from: string): IncomingCall {
+  return { ...offerOf(conversationUuid, from), ring: 'offer' };
 }
 
 /** The phone and the socket's offer at one moment, and what the timers say. */
@@ -482,6 +499,282 @@ describe('an offer over the life of a call', () => {
         at('disconnected', next),
       ]),
     ).toEqual(['show', 'show', 'show', 'show', 'show', 'dismiss']);
+  });
+});
+
+describe('an offer that is the ring itself', () => {
+  const ring = ownRingOf('CA_caller_1', '+15550100123');
+  const next = ownRingOf('CA_caller_2', '+15550100145');
+
+  test('is told apart by what the controller says of it', () => {
+    expect(isOwnRing(ring)).toBe(true);
+    expect(isOwnRing(offerOf('CA_caller_1', '+15550100123'))).toBe(false);
+  });
+
+  test('is shown for as long as nothing takes the phone', () => {
+    expect(
+      fatesOver([at('idle', ring), at('idle', ring), at('idle', ring)]),
+    ).toEqual(['show', 'show', 'show']);
+  });
+
+  test('goes when the call it was answered into takes the phone', () => {
+    expect(
+      fatesOver([
+        at('idle', ring),
+        // Answer was pressed and the controller is being asked.
+        at('idle', ring, { answeredOffer: ring }),
+        at('connecting', ring, { answeredOffer: ring }),
+        at('connected', null),
+      ]),
+    ).toEqual(['show', 'show', 'dismiss', null]);
+  });
+
+  test('is held while the user dials out instead, and rings again once the phone is free', () => {
+    expect(
+      fatesOver([
+        at('idle', ring),
+        at('connecting', ring),
+        at('ringing-out', ring),
+        at('disconnected', ring),
+        at('idle', ring),
+      ]),
+    ).toEqual(['show', 'hold', 'hold', 'show', 'show']);
+  });
+
+  test('one that arrives during a call rings once the call is over', () => {
+    expect(
+      fatesOver([
+        at('connected', null),
+        at('connected', next),
+        at('disconnected', next),
+      ]),
+    ).toEqual([null, 'hold', 'show']);
+  });
+
+  test('the other kind still waits off screen for the device to ring', () => {
+    const announced = offerOf('CA_caller_2', '+15550100145');
+    expect(
+      fatesOver([
+        at('connected', null),
+        at('connected', announced),
+        at('disconnected', announced),
+      ]),
+    ).toEqual([null, 'hold', 'hold']);
+  });
+
+  test('goes at the deadline when its withdrawal never arrived', () => {
+    expect(
+      lastFateOver([
+        at('idle', ring),
+        at('idle', ring, { expiredOffer: ring }),
+      ]),
+    ).toBe('dismiss');
+  });
+});
+
+describe('ownRingBeingAnswered', () => {
+  const ring = ownRingOf('CA_caller_1', '+15550100123');
+  const answer = (status: 'asking' | 'joining'): OfferAnswer => ({
+    conversationUuid: ring.conversationUuid,
+    status,
+  });
+
+  test.each(['asking', 'joining'] as const)(
+    'is the offer while its answer is %s',
+    (status) => {
+      expect(ownRingBeingAnswered(ring, answer(status))).toBe(ring);
+    },
+  );
+
+  test('is nothing before Answer was pressed, or once it came to nothing', () => {
+    expect(ownRingBeingAnswered(ring, null)).toBeNull();
+    expect(ownRingBeingAnswered(null, answer('asking'))).toBeNull();
+    for (const came of [
+      { status: 'gone' },
+      { status: 'phone-not-ready' },
+      { status: 'being-answered', answeringUserId: 'user-2' },
+      { status: 'failed', message: 'The call service is unavailable' },
+    ] as const) {
+      expect(
+        ownRingBeingAnswered(ring, {
+          conversationUuid: ring.conversationUuid,
+          ...came,
+        }),
+      ).toBeNull();
+    }
+  });
+
+  test('an answer to another call says nothing about this offer', () => {
+    expect(
+      ownRingBeingAnswered(ring, {
+        conversationUuid: 'CA_caller_2',
+        status: 'asking',
+      }),
+    ).toBeNull();
+  });
+
+  test('an offer the device rings for is answered on the device, not here', () => {
+    expect(
+      ownRingBeingAnswered(
+        offerOf('CA_caller_1', '+15550100123'),
+        answer('asking'),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe('offerStatusOf', () => {
+  const ring = ownRingOf('CA_caller_1', '+15550100123');
+  const announced = offerOf('CA_caller_1', '+15550100123');
+  const teammates: Teammate[] = [
+    { id: 'user-2', name: 'Jordan Reyes', departments: ['Support'] },
+  ];
+
+  function statusOf(
+    offer: IncomingCall | null,
+    seen: {
+      offerAnswer?: OfferAnswer;
+      answeredOffer?: IncomingCall;
+      deviceStatus?: DeviceStatus;
+    } = {},
+  ) {
+    return offerStatusOf({
+      offer,
+      answeredOffer: seen.answeredOffer ?? null,
+      deviceStatus: seen.deviceStatus ?? 'ready',
+      offerAnswer: seen.offerAnswer ?? null,
+      userId: 'user-1',
+      teammates,
+    });
+  }
+
+  const cameTo = (
+    came:
+      | { status: 'asking' | 'joining' | 'gone' | 'phone-not-ready' }
+      | { status: 'being-answered'; answeringUserId: string }
+      | { status: 'failed'; message: string },
+  ): OfferAnswer => ({ conversationUuid: ring.conversationUuid, ...came });
+
+  test('says nothing until Answer was pressed', () => {
+    expect(statusOf(ring)).toBeNull();
+    expect(statusOf(announced)).toBeNull();
+    expect(
+      statusOf(null, { offerAnswer: cameTo({ status: 'asking' }) }),
+    ).toBeNull();
+  });
+
+  test.each(['asking', 'joining'] as const)(
+    'is connecting, with Answer spent, while the answer is %s',
+    (status) => {
+      expect(statusOf(ring, { offerAnswer: cameTo({ status }) })).toEqual({
+        text: 'Connecting...',
+        isAnswering: true,
+      });
+    },
+  );
+
+  test('names the teammate who pressed first, and leaves Answer to press again', () => {
+    expect(
+      statusOf(ring, {
+        offerAnswer: cameTo({
+          status: 'being-answered',
+          answeringUserId: 'user-2',
+        }),
+      }),
+    ).toEqual({ text: 'Jordan Reyes is answering', isAnswering: false });
+  });
+
+  test('says a teammate is answering when the list does not name them', () => {
+    expect(
+      statusOf(ring, {
+        offerAnswer: cameTo({
+          status: 'being-answered',
+          answeringUserId: 'user-9',
+        }),
+      })?.text,
+    ).toBe('A teammate is answering');
+  });
+
+  test('says so when the user pressed first in another window', () => {
+    expect(
+      statusOf(ring, {
+        offerAnswer: cameTo({
+          status: 'being-answered',
+          answeringUserId: 'user-1',
+        }),
+      })?.text,
+    ).toBe('You are answering in another window');
+  });
+
+  test('says the phone is not ready, and why the controller could not be asked', () => {
+    expect(
+      statusOf(ring, { offerAnswer: cameTo({ status: 'phone-not-ready' }) }),
+    ).toEqual({ text: 'The phone is not ready', isAnswering: false });
+    expect(
+      statusOf(ring, {
+        offerAnswer: cameTo({
+          status: 'failed',
+          message: 'The call service is unavailable',
+        }),
+      }),
+    ).toEqual({ text: 'The call service is unavailable', isAnswering: false });
+  });
+
+  test('says nothing of a call that is gone, nor of an answer to another call', () => {
+    expect(
+      statusOf(ring, { offerAnswer: cameTo({ status: 'gone' }) }),
+    ).toBeNull();
+    expect(
+      statusOf(ring, {
+        offerAnswer: { conversationUuid: 'CA_caller_2', status: 'asking' },
+      }),
+    ).toBeNull();
+  });
+
+  test('an offer the device rings for says what its early answer came to', () => {
+    expect(statusOf(announced, { answeredOffer: announced })).toEqual({
+      text: 'Connecting...',
+      isAnswering: true,
+    });
+    expect(
+      statusOf(announced, { answeredOffer: announced, deviceStatus: 'error' }),
+    ).toEqual({ text: 'The phone is not ready', isAnswering: false });
+    // What the softphone asked the controller is about the other kind.
+    expect(
+      statusOf(announced, { offerAnswer: cameTo({ status: 'asking' }) }),
+    ).toBeNull();
+  });
+});
+
+describe('offerAfterReadBack', () => {
+  const ring = ownRingOf('CA_caller_1', '+15550100123');
+  const other = ownRingOf('CA_caller_2', '+15550100145');
+
+  test('shows a call that began ringing while the socket was down', () => {
+    expect(offerAfterReadBack(null, [ring])).toBe(ring);
+  });
+
+  test('takes away a ring that ended while the socket was down', () => {
+    expect(offerAfterReadBack(ring, [])).toBeNull();
+  });
+
+  test('keeps the offer shown, the same object, while it still rings', () => {
+    const readBack = ownRingOf('CA_caller_1', '+15550100123');
+    expect(offerAfterReadBack(ring, [other, readBack])).toBe(ring);
+  });
+
+  test('moves on to a call that rings now when the one shown stopped', () => {
+    expect(offerAfterReadBack(ring, [other])).toBe(other);
+  });
+
+  test('leaves alone an offer the device rings for', () => {
+    const announced = offerOf('CA_caller_3', '+15550100167');
+    expect(offerAfterReadBack(announced, [])).toBe(announced);
+    expect(offerAfterReadBack(announced, [ring])).toBe(announced);
+  });
+
+  test('is nothing when nothing rings', () => {
+    expect(offerAfterReadBack(null, [])).toBeNull();
   });
 });
 

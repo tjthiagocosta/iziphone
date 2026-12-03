@@ -65,6 +65,8 @@ export interface Realtime {
   ): Promise<void>;
   /** Tell these users' softphones who is on the call now. */
   notifyCallParties(userIds: string[], parties: CallParties): Promise<void>;
+  /** Tell these users' softphones that the call no longer rings them. */
+  withdrawOffer(userIds: string[], conversationUuid: string): Promise<void>;
   /**
    * Start listening for the channels whose only audience is the browsers:
    * `call:ended` and `message:activity`. Call once the app is ready.
@@ -129,6 +131,8 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
       notices.notifyTransferOutcome(userIds, outcome),
     notifyCallParties: (userIds, parties) =>
       notices.notifyCallParties(userIds, parties),
+    withdrawOffer: (userIds, conversationUuid) =>
+      notices.withdrawOffer(userIds, conversationUuid),
 
     async start() {
       broadcaster = await startCallEndedBroadcaster({

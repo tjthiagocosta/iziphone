@@ -63,34 +63,50 @@ to steer:
 | --- | --- | --- |
 | `api` | The API, and the call controller's HTTP routes | Say what a route answers: `api.answer('GET /api/user/departments', failure(503, '…'))`. Several answers are given in order and the last one repeats. `refusal(409, 'target-busy', '…')` answers as the controller does when it turns a call control down, with its `code`. `api.timesAsked(route)` counts the requests, and `api.bodiesSent(route)` gives the JSON bodies the page sent to it. |
 | `callController` | The call controller's socket | Say what the controller would: `await callController.send('incoming_call', {…})`, which waits for the page's socket first. `callController.received` is what the softphone sent back, such as `call_reject`. `await callController.dropConnections()` cuts the page's socket as a network drop would and waits for it to reconnect by itself. |
-| `softphone` | Twilio | Have Twilio deliver an invite, refuse the token, never finish a registration, or hang up the other side; and read the softphone's status. These fail when there is no device or call to act on, so wait for the softphone to be online first. |
+| `softphone` | Twilio | Have Twilio deliver an invite, connect a call the softphone placed (`placedCallConnects`), refuse the token, never finish a registration, or hang up the other side; and read the softphone's status and what it placed its latest call with (`placedCall`). These fail when there is no device or call to act on, so wait for the softphone to be online first. |
 
 ```ts
-import { department, expect, test } from './app';
+import { AnswerOfferResponseSchema } from '@repo/dto';
+import { department, expect, ok, test } from './app';
 
 test('an incoming call can be answered while the dialer is open', async ({
   page,
+  api,
   callController,
   softphone,
 }) => {
+  api.answer(
+    'POST /api/voice/offers/CA-incoming-1/answer',
+    ok(AnswerOfferResponseSchema, {
+      outcome: 'granted',
+      grant: 'an-answer-grant',
+      expiresInSeconds: 10,
+    }),
+  );
   await page.goto('/app/inbox');
-  // Twilio has nothing to deliver an invite to before the softphone is up.
+  // The softphone cannot place the call that answers before it is up.
   await expect(
     softphone.status('Online - Ready to receive calls'),
   ).toBeVisible();
   await page.getByRole('button', { name: 'Make a call' }).click();
 
+  // A call from outside rings by its offer: no device is rung for it.
   await callController.send('incoming_call', {
     conversationUuid: 'CA-incoming-1',
     from: '+15550100123',
     to: department.line,
+    ring: 'offer',
   });
-  await softphone.invite('CA-leg-1');
   await page.getByRole('button', { name: 'Answer' }).click();
+  await softphone.placedCallConnects('CA-leg-1');
 
   await expect(softphone.hold).toBeEnabled();
 });
 ```
+
+A call a teammate brings the agent into (a transfer, an ask, an add) is
+offered without `ring: 'offer'` and Twilio rings the device for it:
+`await softphone.invite('CA-leg-1')` delivers that ring.
 
 ## Rules for a test
 

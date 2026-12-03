@@ -1,5 +1,6 @@
 import {
   AddCallPartySchema,
+  type AnswerOfferResponse,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   type AvailabilityLookupResponse,
@@ -11,6 +12,7 @@ import {
   OutboundGrantRequestSchema,
   type OutboundGrantResponse,
   type OwnAvailabilityResponse,
+  type RingingOffersResponse,
   type Role,
   TransferCallSchema,
   toE164PhoneNumber,
@@ -33,7 +35,8 @@ import type { TelephonyService } from './telephony.service.js';
 
 /*
  * What the softphone calls directly: a Twilio access token to register the
- * browser, the grant to place an outbound call on, and the controls an agent
+ * browser, the grant to place an outbound call on, the calls ringing the
+ * user and the grant to answer one on, and the controls an agent
  * has over a call they are on: hang up, hold, transfer (blind, or asking
  * the teammate first and then handing the call over or taking it back), add
  * a third person or take them off again, and read back who is on the call;
@@ -78,6 +81,8 @@ export interface VoiceRouteOptions {
   flow: Pick<
     CallFlow,
     | 'grantOutboundCall'
+    | 'answerOffer'
+    | 'ringingOffersOf'
     | 'holdCall'
     | 'transferCall'
     | 'cancelTransfer'
@@ -202,6 +207,33 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         grant: result.grant,
         expiresInSeconds: result.expiresInSeconds,
       } satisfies OutboundGrantResponse;
+    },
+  );
+
+  fastify.get(
+    '/api/voice/offers',
+    { preHandler: requireAuth },
+    async (request) => {
+      const user = requireUser(request);
+
+      return {
+        offers: await flow.ringingOffersOf(user.id),
+      } satisfies RingingOffersResponse;
+    },
+  );
+
+  // Answered 200 whatever it comes to: that somebody else is answering, or
+  // that the call is gone, is an answer the softphone words, not a failure.
+  fastify.post<{ Params: { conversationUuid: string } }>(
+    '/api/voice/offers/:conversationUuid/answer',
+    { preHandler: requireAuth },
+    async (request) => {
+      const user = requireUser(request);
+
+      return (await flow.answerOffer(
+        request.params.conversationUuid,
+        user.id,
+      )) satisfies AnswerOfferResponse;
     },
   );
 

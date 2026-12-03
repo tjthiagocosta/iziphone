@@ -80,6 +80,10 @@ export async function buildApp(config: ControllerConfig) {
     events,
     realtime,
     log: fastify.log,
+    later: (delayMs, work) => {
+      // A ring's deadline is no reason to keep the process alive.
+      setTimeout(work, delayMs).unref();
+    },
   });
   let commands: CallCommandSubscriber | null = null;
   let claimRenewal: ClaimRenewal | null = null;

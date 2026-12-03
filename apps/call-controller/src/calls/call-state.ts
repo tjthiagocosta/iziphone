@@ -91,13 +91,28 @@ export interface CallState {
   externalLegUuid?: string;
   /** Every agent leg dialed for this call, leg id to user id. */
   agentLegs: Record<string, string>;
-  /** Agent legs still ringing. */
+  /**
+   * Agent legs that have not joined yet: a leg Twilio is ringing (a
+   * transfer, an ask), or the call a softphone placed to answer, on its way
+   * into the conference.
+   */
   pendingAgentLegUuids: string[];
+  /**
+   * The users an inbound call is ringing before anybody answers, user id to
+   * when their ring runs out. A ring is the controller's own: no leg exists
+   * for it, and the softphone shows the offer it was sent. See `ring.ts`.
+   */
+  rings?: Record<string, { until: string }>;
+  /**
+   * The user who pressed Answer and is joining, and until when the call is
+   * kept for them; whoever presses meanwhile is told who is answering.
+   */
+  answering?: { userId: string; until: string };
   /** Users to ring in order, for FIXED_ORDER departments. */
   routingQueue?: string[];
   currentQueueIndex?: number;
   ringStrategy?: OpenHoursRoutingType;
-  /** Seconds each agent leg rings before Twilio gives up on it. */
+  /** Seconds each member rings before their ring is given up on. */
   ringDuration?: number;
   /**
    * The called number's own voicemail greeting, already checked to be an
@@ -251,7 +266,12 @@ export function occupantsOf(state: CallState): string[] {
   // After an answer the rings that lost are only waiting to be reported gone.
   const ringing = state.answered
     ? []
-    : state.pendingAgentLegUuids.map((legUuid) => state.agentLegs[legUuid]);
+    : [
+        ...Object.keys(state.rings ?? {}),
+        ...state.pendingAgentLegUuids.map(
+          (legUuid) => state.agentLegs[legUuid],
+        ),
+      ];
   const users = new Set(
     [
       talking,

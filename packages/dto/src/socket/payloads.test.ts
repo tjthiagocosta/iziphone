@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   CallEndedSchema,
+  CallOfferWithdrawnSchema,
   CallPartiesSchema,
   CallTransferOutcomeSchema,
   IncomingCallSchema,
@@ -54,6 +55,16 @@ describe('IncomingCallSchema', () => {
     expect(IncomingCallSchema.parse(offer).transferredBy).toBeUndefined();
   });
 
+  test('an offer that is the ring itself says so; one the provider rings says nothing', () => {
+    expect(IncomingCallSchema.parse(offer).ring).toBeUndefined();
+    expect(IncomingCallSchema.parse({ ...offer, ring: 'offer' }).ring).toBe(
+      'offer',
+    );
+    expect(
+      IncomingCallSchema.safeParse({ ...offer, ring: 'provider' }).success,
+    ).toBe(false);
+  });
+
   test('a transferred offer names the teammate by id', () => {
     expect(
       IncomingCallSchema.parse({
@@ -85,6 +96,18 @@ describe('IncomingCallSchema', () => {
         transferredBy: { userId: 'user-1', askFirst: 'yes' },
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('CallOfferWithdrawnSchema', () => {
+  test('names the call that stopped ringing, and nothing else', () => {
+    expect(
+      CallOfferWithdrawnSchema.parse({
+        conversationUuid: 'conv-1',
+        answeredBy: 'user-2',
+      }),
+    ).toEqual({ conversationUuid: 'conv-1' });
+    expect(CallOfferWithdrawnSchema.safeParse({}).success).toBe(false);
   });
 });
 

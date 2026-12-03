@@ -4,6 +4,8 @@ import {
   fetchAvailability,
   fetchCallParties,
   fetchOwnAvailability,
+  fetchRingingOffers,
+  requestAnswerGrant,
   requestDoNotDisturb,
   requestTransfer,
   requestTransferComplete,
@@ -188,5 +190,71 @@ describe('fetchCallParties', () => {
     await expect(
       fetchCallParties('realtime-token', 'CAleg1'),
     ).rejects.toThrow();
+  });
+});
+
+describe('answering an offered call', () => {
+  test('asks to answer the call by its conversation, with nothing in the body', async () => {
+    const granted = {
+      outcome: 'granted',
+      grant: 'an-answer-grant',
+      expiresInSeconds: 10,
+    };
+    const fetchMock = stubFetch(() => granted);
+
+    await expect(
+      requestAnswerGrant('realtime-token', 'CAconv/1'),
+    ).resolves.toEqual(granted);
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(new URL(url).pathname).toBe('/api/voice/offers/CAconv%2F1/answer');
+    expect(init.method).toBe('POST');
+    expect(init.body).toBeUndefined();
+  });
+
+  test.each([
+    [{ outcome: 'being-answered', answeringUserId: 'user-2' }],
+    [{ outcome: 'gone' }],
+  ])('resolves to %o, which is an answer and not a failure', async (answer) => {
+    stubFetch(() => answer);
+
+    await expect(
+      requestAnswerGrant('realtime-token', 'CAconv1'),
+    ).resolves.toEqual(answer);
+  });
+
+  test('refuses an answer it does not know', async () => {
+    stubFetch(() => ({ outcome: 'granted' }));
+
+    await expect(
+      requestAnswerGrant('realtime-token', 'CAconv1'),
+    ).rejects.toThrow();
+  });
+});
+
+describe('fetchRingingOffers', () => {
+  test('reads the calls ringing the user as their offers', async () => {
+    const offer = {
+      conversationUuid: 'CAconv1',
+      from: '+15550100123',
+      to: '+15550100111',
+      ring: 'offer',
+    };
+    const fetchMock = stubFetch(() => ({ offers: [offer] }));
+
+    await expect(fetchRingingOffers('realtime-token')).resolves.toEqual([
+      offer,
+    ]);
+    const [url] = fetchMock.mock.calls[0] as unknown as [string];
+    expect(new URL(url).pathname).toBe('/api/voice/offers');
+  });
+
+  test('refuses an answer that is not a list of offers', async () => {
+    stubFetch(() => ({ offers: [{ conversationUuid: 'CAconv1' }] }));
+
+    await expect(fetchRingingOffers('realtime-token')).rejects.toThrow();
   });
 });

@@ -19,6 +19,7 @@ import {
   MessageUnreadSummarySchema,
   OutboundCallLinesResponseSchema,
   OwnAvailabilityResponseSchema,
+  RingingOffersResponseSchema,
   TeammatesResponseSchema,
   UserDepartmentsResponseSchema,
   VoiceTokenResponseSchema,
@@ -110,6 +111,36 @@ export class Softphone {
       },
       [department.line, callSid] as const,
     );
+  }
+
+  /**
+   * What the softphone told Twilio on the latest call it placed itself: a
+   * dial, or the call that joins one it answered from an offer.
+   */
+  placedCall(): Promise<Record<string, string> | null> {
+    return this.page.evaluate(
+      () =>
+        window.fakeVoice?.devices.flatMap((device) => device.calls).at(-1)
+          ?.parameters ?? null,
+    );
+  }
+
+  /**
+   * Twilio connects the call the softphone placed, as it does once the
+   * controller has said what the call joins. The leg has its SID from then.
+   */
+  async placedCallConnects(callSid: string): Promise<void> {
+    await this.page.evaluate((sid) => {
+      const call = window.fakeVoice?.devices
+        .flatMap((device) => device.calls)
+        .at(-1);
+      if (!call) {
+        throw new Error(
+          'The softphone has placed no call for Twilio to connect.',
+        );
+      }
+      call.connectAs(sid);
+    }, callSid);
   }
 
   /**
@@ -248,6 +279,11 @@ function answerAsSignedInAgent(api: FakeApi): void {
   api.answer(
     'GET /api/voice/availability',
     ok(AvailabilityLookupResponseSchema, { users: [] }),
+  );
+  // Asked every time the socket connects: nothing is ringing.
+  api.answer(
+    'GET /api/voice/offers',
+    ok(RingingOffersResponseSchema, { offers: [] }),
   );
 }
 

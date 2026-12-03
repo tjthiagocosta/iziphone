@@ -47,6 +47,7 @@ would otherwise ask "why not the obvious way?".
 | [0032](0032-the-screen-shows-who-is-on-a-call-from-what-the-controller-says.md) | The screen shows who is on a call from what the controller says | 2026-12-02 |
 | [0033](0033-a-transfer-can-ask-the-teammate-first.md) | A transfer can ask the teammate first | 2026-12-02 |
 | [0034](0034-the-softphone-shows-an-ask-and-reads-a-missed-roster-back.md) | The softphone shows an ask, and reads a missed roster back | 2026-12-02 |
+| [0035](0035-an-inbound-call-rings-by-its-offer.md) | An inbound call rings by its offer | 2026-12-03 |
 
 ## Writing one
 

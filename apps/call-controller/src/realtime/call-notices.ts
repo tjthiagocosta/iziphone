@@ -3,8 +3,9 @@ import type { PresenceService } from './presence.service.js';
 import type { TypedSocketServer } from './socket-server.js';
 
 /**
- * What the call flow tells particular users about a call they are on: how a
- * transfer ended, and who is on the call now. Each notice goes to every
+ * What the call flow tells particular users about a call they are on or are
+ * offered: how a transfer ended, who is on the call now, and that a call no
+ * longer rings them. Each notice goes to every
  * softphone the user has connected, whichever instance holds its socket,
  * and to nobody else.
  */
@@ -14,6 +15,7 @@ export interface CallNotices {
     outcome: CallTransferOutcome,
   ): Promise<void>;
   notifyCallParties(userIds: string[], parties: CallParties): Promise<void>;
+  withdrawOffer(userIds: string[], conversationUuid: string): Promise<void>;
 }
 
 export function createCallNotices(deps: {
@@ -36,6 +38,14 @@ export function createCallNotices(deps: {
     async notifyCallParties(userIds, parties) {
       for (const socketIds of await socketsOf(userIds)) {
         deps.io.to(socketIds).emit('call_parties', parties);
+      }
+    },
+
+    async withdrawOffer(userIds, conversationUuid) {
+      for (const socketIds of await socketsOf(userIds)) {
+        deps.io
+          .to(socketIds)
+          .emit('call_offer_withdrawn', { conversationUuid });
       }
     },
   };

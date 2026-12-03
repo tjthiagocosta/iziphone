@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   AddCallPartySchema,
+  AnswerOfferResponseSchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   CallControlRefusalSchema,
@@ -9,6 +10,7 @@ import {
   OutboundGrantRefusalSchema,
   OutboundGrantRequestSchema,
   OutboundGrantResponseSchema,
+  RingingOffersResponseSchema,
   TransferCallSchema,
   VoiceCallPartyResponseSchema,
   VoiceHangupResponseSchema,
@@ -135,6 +137,65 @@ describe('outbound grant', () => {
     expect(OutboundGrantRefusalSchema.safeParse('line-missing').success).toBe(
       false,
     );
+  });
+});
+
+describe('answering an offered call', () => {
+  test('a granted answer carries the grant and how long it lasts', () => {
+    const granted = {
+      outcome: 'granted',
+      grant: 'an-answer-grant',
+      expiresInSeconds: 10,
+    };
+
+    expect(AnswerOfferResponseSchema.parse(granted)).toEqual(granted);
+    expect(
+      AnswerOfferResponseSchema.safeParse({ ...granted, grant: '' }).success,
+    ).toBe(false);
+    expect(
+      AnswerOfferResponseSchema.safeParse({ outcome: 'granted' }).success,
+    ).toBe(false);
+  });
+
+  test('an answer somebody else got to first names who is answering, by id', () => {
+    const beingAnswered = {
+      outcome: 'being-answered',
+      answeringUserId: 'user-2',
+    };
+
+    expect(AnswerOfferResponseSchema.parse(beingAnswered)).toEqual(
+      beingAnswered,
+    );
+    expect(
+      AnswerOfferResponseSchema.safeParse({ outcome: 'being-answered' })
+        .success,
+    ).toBe(false);
+  });
+
+  test('a call that no longer rings the user is gone, and that is all', () => {
+    expect(AnswerOfferResponseSchema.parse({ outcome: 'gone' })).toEqual({
+      outcome: 'gone',
+    });
+    expect(
+      AnswerOfferResponseSchema.safeParse({ outcome: 'refused' }).success,
+    ).toBe(false);
+  });
+
+  test('the calls ringing a user are read back as the offers they were sent', () => {
+    const offer = {
+      conversationUuid: 'conv-1',
+      from: '+15555550123',
+      to: '+15555550100',
+      ring: 'offer',
+    };
+
+    expect(RingingOffersResponseSchema.parse({ offers: [offer] })).toEqual({
+      offers: [offer],
+    });
+    expect(RingingOffersResponseSchema.parse({ offers: [] })).toEqual({
+      offers: [],
+    });
+    expect(RingingOffersResponseSchema.safeParse({}).success).toBe(false);
   });
 });
 

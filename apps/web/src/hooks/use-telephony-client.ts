@@ -7,6 +7,7 @@ import {
   fetchCallParties,
   fetchVoiceToken,
   requestAddParty,
+  requestAnswerGrant,
   requestHangup,
   requestHold,
   requestOutboundGrant,
@@ -27,6 +28,7 @@ export type {
   CallEndReason,
   CallStatus,
   DeviceStatus,
+  OfferAnswer,
   TelephonyState,
   TransferProgress,
   TransferTarget,
@@ -44,6 +46,10 @@ export interface TelephonyClient extends TelephonyState {
   hangUp: () => Promise<void>;
   answerIncoming: () => void;
   rejectIncoming: () => void;
+  /** Answers a call that rings by its offer, with no device ringing. */
+  answerOffer: (conversationUuid: string) => Promise<void>;
+  /** Forgets the Answer pressed on an offer that is going; see the session. */
+  forgetOfferAnswer: (conversationUuid: string) => void;
   /** Forgets an Answer that is still waiting for the device to ring. */
   cancelPendingAnswer: () => void;
   toggleMute: () => void;
@@ -103,6 +109,11 @@ export function useTelephonyClient({
           fetchVoiceToken(await getRealtimeTokenRef.current()),
         requestOutboundGrant: async (to, line) =>
           requestOutboundGrant(await getRealtimeTokenRef.current(), to, line),
+        requestAnswerGrant: async (conversationUuid) =>
+          requestAnswerGrant(
+            await getRealtimeTokenRef.current(),
+            conversationUuid,
+          ),
         requestHangup: async (legSid) =>
           requestHangup(await getRealtimeTokenRef.current(), legSid),
         requestHold: async (legSid, hold) =>
@@ -155,6 +166,12 @@ export function useTelephonyClient({
   );
   const answerIncoming = useCallback(() => {
     sessionRef.current?.answerIncoming();
+  }, []);
+  const answerOffer = useCallback(async (conversationUuid: string) => {
+    await sessionRef.current?.answerOffer(conversationUuid);
+  }, []);
+  const forgetOfferAnswer = useCallback((conversationUuid: string) => {
+    sessionRef.current?.forgetOfferAnswer(conversationUuid);
   }, []);
   const rejectIncoming = useCallback(() => {
     sessionRef.current?.rejectIncoming();
@@ -218,6 +235,8 @@ export function useTelephonyClient({
     hangUp,
     answerIncoming,
     rejectIncoming,
+    answerOffer,
+    forgetOfferAnswer,
     cancelPendingAnswer,
     toggleMute,
     sendDigits,

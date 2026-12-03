@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  type AnswerOfferResponse,
   type CallControlRefusal,
   type CallEndStatus,
   type CallParties,
@@ -11,6 +12,7 @@ import {
   type UnavailableReason,
 } from '@repo/dto';
 import {
+  ANSWER_GRANT,
   type CallEndedEvent,
   type CallMissedReason,
   CHANNELS,
@@ -79,6 +81,22 @@ import {
   participantDescription,
   participantEventType,
 } from './participant-status.js';
+import {
+  type AfterRings,
+  admitAnswer,
+  admitAnswerLeg,
+  afterRingsEnded,
+  DEFAULT_RING_SECONDS,
+  decideAnswer,
+  endRings,
+  isRingable,
+  recordRings,
+  ringingUsersOf,
+  ringsDue,
+  ringsWithdrawn,
+  ringTimeLeft,
+  settleRingsOnAnswer,
+} from './ring.js';
 import type {
   CallStateChange,
   CallStateUpdate,
@@ -105,7 +123,20 @@ import type {
  * change here lets go of the users it stopped occupying. An offer claims its
  * users before their rings exist, and the state only counts a ring once it
  * is recorded, so whoever offers lets go of those whose ring never was.
+ *
+ * An inbound call's ring is the controller's own (`ring.ts`): the offer a
+ * softphone shows is the ring, no leg exists for it, and the softphone of
+ * whoever presses Answer places the call that joins. A ring therefore ends
+ * when the state says so, by a deadline this flow brings round itself, and
+ * every change that stops ringing a user tells their softphones.
  */
+
+/**
+ * How long past a ring's deadline its check is run. A timer may fire a
+ * moment early, and a check that came before the deadline would find
+ * nothing due and leave the ring to the next periodic pass.
+ */
+const RING_CHECK_MARGIN_MS = 50;
 
 /**
  * How many calls a reconciliation asks Twilio about at once, each with all
@@ -152,6 +183,8 @@ export interface CallRealtime {
   ): Promise<void>;
   /** Tell these users' softphones who is on the call now. */
   notifyCallParties(userIds: string[], parties: CallParties): Promise<void>;
+  /** Tell these users' softphones that the call no longer rings them. */
+  withdrawOffer(userIds: string[], conversationUuid: string): Promise<void>;
 }
 
 export type CallFlowTelephony = Pick<
@@ -166,11 +199,12 @@ export type CallFlowTelephony = Pick<
   | 'deleteLegMetadata'
   | 'ensureConferenceReference'
   | 'createAgentLeg'
-  | 'ringAgents'
   | 'createExternalLeg'
   | 'dialAddedParty'
   | 'issueOutboundGrant'
   | 'takeOutboundGrant'
+  | 'issueAnswerGrant'
+  | 'takeAnswerGrant'
   | 'hangupConversation'
   | 'holdConversation'
   | 'transferConversation'
@@ -180,6 +214,7 @@ export type CallFlowTelephony = Pick<
   | 'buildConferenceTwiml'
   | 'buildVoicemailTwiml'
   | 'buildOutboundRefusalTwiml'
+  | 'buildAnswerRefusalTwiml'
   | 'parseParticipantLabel'
 >;
 
@@ -189,6 +224,12 @@ export interface CallFlowDependencies {
   events: CallEventPublisher;
   realtime: CallRealtime;
   log: FastifyBaseLogger;
+  /**
+   * Run `work` once, `delayMs` from now. It brings a ring's deadline round;
+   * the work it is given checks the state again, so one that runs late, twice
+   * or not at all (`endRingsDue` is the net under it) changes nothing wrongly.
+   */
+  later(delayMs: number, work: () => void): void;
 }
 
 /** What a hold, a transfer or a cancel came to. */
@@ -209,6 +250,15 @@ export type OutboundGrantResult =
 
 export interface OutboundCallRequest {
   /** The agent's own Twilio client leg. */
+  callSid: string;
+  /** Twilio's caller, `client:<identity>` for a softphone; the browser can set it. */
+  from: string | undefined;
+  /** The grant token the softphone passed with the call, if it passed one. */
+  grant: string | undefined;
+}
+
+export interface AnswerCallRequest {
+  /** The call the softphone placed to answer. */
   callSid: string;
   /** Twilio's caller, `client:<identity>` for a softphone; the browser can set it. */
   from: string | undefined;
@@ -408,6 +458,147 @@ export class CallFlow {
     );
 
     return telephony.buildConferenceTwiml(state, agent);
+  }
+
+  /**
+   * A user pressed Answer on a call that rings them. The first to press
+   * gets a grant their softphone answers on, and the call is kept for them
+   * for a few seconds; anybody else is told who is answering, or that the
+   * call no longer rings them. Only a user the call rings gets anything: the
+   * conversation id alone is no claim to the call.
+   */
+  async answerOffer(
+    conversationUuid: string,
+    userId: string,
+  ): Promise<AnswerOfferResponse> {
+    const { telephony, log } = this.deps;
+    const now = new Date();
+
+    const update = await this.changeCall(conversationUuid, (draft) => ({
+      result: decideAnswer(draft, userId, now),
+    }));
+    const decision = update?.result ?? { outcome: 'gone' };
+    if (decision.outcome !== 'granted') {
+      return decision;
+    }
+
+    // Their ring now lasts as long as the call is kept for them, which may
+    // be past the check its first deadline was given.
+    this.checkRingsAt(conversationUuid, new Date(decision.until), now);
+    const grant = await telephony.issueAnswerGrant({
+      conversationUuid,
+      userId,
+      createdAt: now.toISOString(),
+    });
+    log.info(
+      { conversationUuid, userId },
+      'Agent is answering an offered call',
+    );
+    return {
+      outcome: 'granted',
+      grant,
+      expiresInSeconds: ANSWER_GRANT.TTL_SECONDS,
+    };
+  }
+
+  /**
+   * The softphone of a user who pressed Answer placed its call, and Twilio
+   * asks what to do with it. Resolves to TwiML for it: the conference of the
+   * call its grant names, or the reason it was turned away. The leg is
+   * recorded as on its way; joining the conference is what answers the call.
+   */
+  async joinOfferedCall(request: AnswerCallRequest): Promise<string> {
+    const { callSid, from } = request;
+    const { telephony, log } = this.deps;
+
+    const admission = admitAnswer(
+      request.grant ? await telephony.takeAnswerGrant(request.grant) : null,
+      from,
+      new Date(),
+    );
+    if (admission.action === 'refuse') {
+      log.warn(
+        {
+          legUuid: callSid,
+          caller: from?.startsWith('client:')
+            ? from
+            : maskPhoneNumber(from ?? ''),
+          reason: admission.reason,
+        },
+        'Refused a call placed to answer an offered call',
+      );
+      return telephony.buildAnswerRefusalTwiml(admission.reason);
+    }
+
+    const { conversationUuid, userId } = admission.grant;
+    const agent: CallParticipant = {
+      participantType: 'agent',
+      participantId: userId,
+    };
+    // Before the leg is recorded: whoever forgets the leg forgets this too.
+    await telephony.setLegMetadata(callSid, { conversationUuid, ...agent });
+    const update = await this.changeCall(conversationUuid, (draft) => ({
+      result: admitAnswerLeg(draft, userId, callSid),
+    }));
+    if (!update?.result || !update.after) {
+      await telephony.deleteLegMetadata([callSid]);
+      log.info(
+        { conversationUuid, userId, legUuid: callSid },
+        'A call placed to answer found the call no longer ringing its user',
+      );
+      return telephony.buildAnswerRefusalTwiml('no-longer-ringing');
+    }
+
+    return telephony.buildConferenceTwiml(update.after, agent);
+  }
+
+  /**
+   * The calls ringing this user now, oldest first, as the offers their
+   * softphone was sent: for one that connects in the middle of a ring.
+   */
+  async ringingOffersOf(userId: string): Promise<IncomingCall[]> {
+    const { telephony } = this.deps;
+    const now = new Date();
+
+    const states = await Promise.all(
+      (await telephony.liveCallIds()).map((conversationUuid) =>
+        telephony.getCallState(conversationUuid),
+      ),
+    );
+    return states
+      .filter(
+        (state): state is CallState =>
+          state !== null &&
+          isRingable(state) &&
+          // A ring past its deadline is over, even before the check that
+          // ends it has run: answering it would only be told it is gone.
+          (ringTimeLeft(state, userId, now) ?? 0) > 0,
+      )
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+      .map(ringOfferOf);
+  }
+
+  /**
+   * End every ring whose time is up, on every call still going, and move
+   * each call on as its routing says. The timer set when a ring starts does
+   * this for one call at its deadline; this is the pass that finds a
+   * deadline the timer missed, because the controller restarted or another
+   * instance recorded the ring. One call that fails does not keep the
+   * others from being looked at.
+   */
+  async endRingsDue(): Promise<void> {
+    const { telephony, log } = this.deps;
+
+    for (const conversationUuid of await telephony.liveCallIds()) {
+      try {
+        await this.endDueRingsOf(conversationUuid);
+      } catch (error) {
+        log.warn(
+          { err: error, conversationUuid },
+          'Failed to end the rings of a call that ran out',
+        );
+      }
+    }
   }
 
   /** Someone called one of our numbers. Resolves to TwiML for the caller's leg. */
@@ -839,6 +1030,15 @@ export class CallFlow {
 
     const ownLegUuid = legUuid ?? ownLegOf(state, userId);
     if (!ownLegUuid) {
+      // A user the call only rings has no leg, and can turn it down.
+      if (isRingable(state) && state.rings?.[userId]) {
+        await this.declineOfferedCall(conversationUuid, userId);
+        log.info(
+          { conversationUuid, userId, plan: 'decline-offer' },
+          'Agent hung up',
+        );
+        return 'decline-offer';
+      }
       log.warn(
         { conversationUuid, userId },
         'Ignored a hangup from a user with no leg on the call',
@@ -876,13 +1076,21 @@ export class CallFlow {
     initiatedBy?: string,
   ): Promise<CallState | null> {
     const update = await this.changeCall(conversationUuid, (draft) => {
+      let unjoinedLegUuids: string[] = [];
       if (!draft.ending) {
         draft.ending = true;
         draft.endingRequestedAt = new Date().toISOString();
         draft.endingRequestedBy = initiatedBy;
-        // The rings stay pending: a leg that never joined is still not on
-        // the call while it is hung up, so a ring that lost to the answer
-        // does not count as occupying its member again.
+        // Nobody is rung any more, and a call a softphone placed to answer
+        // is forgotten here: it never joined, so nothing would report it
+        // gone and the call would wait for it.
+        unjoinedLegUuids = endRings(
+          draft,
+          ringingUsersOf(draft),
+        ).hangUpLegUuids;
+        // A ring Twilio places stays pending: a leg that never joined is
+        // still not on the call while it is hung up, so a ring that lost to
+        // the answer does not count as occupying its member again.
         draft.pendingTransferToUserId = undefined;
         draft.transferInitiatedBy = undefined;
         draft.transferOriginLegUuid = undefined;
@@ -894,13 +1102,18 @@ export class CallFlow {
           draft.addition = undefined;
         }
       }
-      return { result: undefined };
+      return { result: unjoinedLegUuids };
     });
     if (!update) {
       return null;
     }
 
-    await this.deps.telephony.hangupConversation(conversationUuid);
+    const { telephony } = this.deps;
+    await Promise.all(
+      update.result.map((legUuid) => telephony.safeHangup(legUuid)),
+    );
+    await telephony.deleteLegMetadata(update.result);
+    await telephony.hangupConversation(conversationUuid);
 
     return update.after;
   }
@@ -1417,10 +1630,10 @@ export class CallFlow {
   /**
    * A softphone turned down a call it was offered. Turning down a transfer
    * sends the other party back to the agent who is handing them over. Any
-   * other offer means "stop ringing me" and nothing more: only the legs
-   * ringing this user end, and the ring goes on as the department's routing
-   * says, so one member cannot hang up on a caller everybody else is still
-   * being offered. Once somebody has answered, the offer is stale.
+   * other offer means "stop ringing me" and nothing more: only this user's
+   * ring ends, and the ring goes on as the department's routing says, so one
+   * member cannot hang up on a caller everybody else is still being
+   * offered. Once somebody has answered, the offer is stale.
    *
    * Only a user this call is actually ringing may decline it: the conversation
    * id alone is no claim to the call.
@@ -1458,34 +1671,38 @@ export class CallFlow {
       return;
     }
 
-    const ringingLegUuids = state.pendingAgentLegUuids.filter(
-      (legUuid) => state.agentLegs[legUuid] === userId,
-    );
-    if (ringingLegUuids.length === 0) {
-      this.refuseDecline(state, userId);
+    // Their ring, and nothing else, in the write that decides what follows:
+    // the next member of a fixed order, or the caller to voicemail once
+    // nobody is left, which is what a ring that ran out comes to as well.
+    // The write lets them go, so a user who turned a call down is free for
+    // the next one at once.
+    const update = await this.changeCall(conversationUuid, (draft) => {
+      if (!isRingable(draft) || !draft.rings?.[userId]) {
+        return { result: null };
+      }
+      const { hangUpLegUuids } = endRings(draft, [userId]);
+      return { result: { hangUpLegUuids, after: afterRingsEnded(draft) } };
+    });
+    const declined = update?.result;
+    if (!declined) {
+      this.refuseDecline(update?.after ?? state, userId);
       return;
     }
 
-    // Their legs, and nothing else. Each leg's own status callback then
-    // removes it and decides what follows, which is the same path a ring that
-    // timed out takes: the next member of a fixed order, or the caller to
-    // voicemail once nobody is left. Their claim goes at once, though: a
-    // user who turned a call down is free for the next one now, not when
-    // Twilio gets round to reporting the leg.
-    await Promise.all(
-      ringingLegUuids.map((legUuid) => telephony.safeHangup(legUuid)),
-    );
-    await this.letGo(conversationUuid, [userId]);
-
     log.info(
-      { conversationUuid, userId, legs: ringingLegUuids.length },
+      { conversationUuid, userId },
       'Agent declined an offered call; their ring ends and the call goes on',
+    );
+    await this.followRingsEnded(
+      conversationUuid,
+      declined.hangUpLegUuids,
+      declined.after,
     );
   }
 
   /**
-   * A decline with no ring of this user's to end: their leg is already gone,
-   * or has not been dialed yet, or they are nothing to do with the call.
+   * A decline with no ring of this user's to end: their ring is already
+   * over, or has not begun, or they are nothing to do with the call.
    * Nothing changes either way; what differs is whether it deserves attention,
    * so somebody this call could have rung is not reported as an outsider. No
    * phone number is logged: the numbers here are the caller's, and the sender
@@ -1501,7 +1718,7 @@ export class CallFlow {
     if (inTheRing) {
       this.deps.log.info(
         context,
-        'Ignored a decline from a member with no ringing leg on this call',
+        'Ignored a decline from a member this call is not ringing',
       );
       return;
     }
@@ -1957,11 +2174,12 @@ export class CallFlow {
         );
         await telephony.deleteLegMetadata(legUuidsOf(plan.final));
         return;
-      case 'ring-next':
-        if (await this.ringNextInOrder(conversationUuid)) {
-          return;
-        }
-        await this.routeCallerToVoicemail(conversationUuid, 'routing-timeout');
+      case 'rings-ended':
+        await this.followRingsEnded(
+          conversationUuid,
+          plan.hangUpLegUuids,
+          plan.after,
+        );
         return;
       case 'voicemail':
         await this.routeCallerToVoicemail(conversationUuid, plan.reason);
@@ -1989,33 +2207,18 @@ export class CallFlow {
 
   /**
    * Ring everybody who can take the call. Resolves to the users whose ring
-   * the call recorded: nobody, when it ended while they were being dialed.
+   * the call recorded: nobody, when it ended while they were being offered
+   * it.
    */
   private async ringAllAtOnce(
     state: CallState,
     userIds: string[],
   ): Promise<string[]> {
-    const { realtime, telephony } = this.deps;
-    const { conversationUuid } = state;
-
-    const offer = await realtime.offerCall(userIds, incomingCallOf(state));
-    const rung: string[] = [];
-    try {
-      const legs = await telephony.ringAgents(conversationUuid, offer.offered, {
-        fromNumber: state.to,
-        ringingTimer: state.ringDuration,
-      });
-      rung.push(...legs.map((leg) => leg.userId));
-    } finally {
-      // The offer claimed them before any leg existed, and the call lets go
-      // only of whom it records: a member whose dial failed, or everybody
-      // when the call ended meanwhile, is let go here.
-      await this.letGo(
-        conversationUuid,
-        offer.offered.filter((userId) => !rung.includes(userId)),
-      );
-    }
-    return rung;
+    const offer = await this.deps.realtime.offerCall(
+      userIds,
+      ringOfferOf(state),
+    );
+    return this.startRings(state, offer.offered);
   }
 
   /**
@@ -2039,7 +2242,7 @@ export class CallFlow {
       }
 
       const turn = await this.changeCall(conversationUuid, (draft) => {
-        if (draft.ending || draft.answered || draft.voicemail) {
+        if (!isRingable(draft)) {
           return { result: false };
         }
         draft.currentQueueIndex = index;
@@ -2049,48 +2252,140 @@ export class CallFlow {
         return false;
       }
 
-      const offer = await realtime.offerCall(
-        [userId],
-        incomingCallOf(turn.after),
-      );
-      if (offer.offered.length === 0) {
-        continue;
-      }
-
-      // As in a ring of everybody at once, a member whose ring the call does
-      // not record is let go here. When the call ended meanwhile, the next
-      // turn finds it so and stops.
-      let recorded = false;
-      try {
-        recorded = (await this.ringAgent(turn.after, userId)) !== null;
-      } catch {
-        // Already logged by ringAgent; move on to the next user.
-      }
-      if (recorded) {
+      const offer = await realtime.offerCall([userId], ringOfferOf(turn.after));
+      // When the call ended meanwhile no ring is recorded, and the next turn
+      // finds it so and stops.
+      if ((await this.startRings(turn.after, offer.offered)).length > 0) {
         return true;
       }
-      await this.letGo(conversationUuid, [userId]);
     }
 
     return false;
   }
 
-  private async ringAgent(
+  /**
+   * Record the rings of the users the call was just offered to, and set the
+   * check that ends them when their time is up. Resolves to the users whose
+   * ring the call recorded: all of them, or nobody when it stopped needing
+   * anybody rung meanwhile. The offer claimed them and showed them a card
+   * before any ring existed, and the call lets go only of whom it records,
+   * so those left out are let go, and their card taken back, here.
+   */
+  private async startRings(
     state: CallState,
-    userId: string,
-  ): Promise<string | null> {
+    offered: string[],
+  ): Promise<string[]> {
+    if (offered.length === 0) {
+      return [];
+    }
+    const { conversationUuid } = state;
+    const ringSeconds = state.ringDuration ?? DEFAULT_RING_SECONDS;
+
+    let rung: string[] = [];
+    let startedAt = new Date();
     try {
-      return await this.deps.telephony.createAgentLeg(
-        state.conversationUuid,
-        userId,
-        { fromNumber: state.to, ringingTimer: state.ringDuration },
+      const update = await this.changeCall(conversationUuid, (draft) => {
+        if (!isRingable(draft)) {
+          return { result: false };
+        }
+        startedAt = new Date();
+        recordRings(draft, offered, ringSeconds, startedAt);
+        return { result: true };
+      });
+      if (update?.result) {
+        rung = offered;
+      }
+    } finally {
+      if (rung.length === 0) {
+        await this.letGo(conversationUuid, offered);
+        await this.withdrawOffers(conversationUuid, offered);
+      }
+    }
+
+    if (rung.length > 0) {
+      this.checkRingsAt(
+        conversationUuid,
+        new Date(startedAt.getTime() + ringSeconds * 1000),
+        startedAt,
       );
-    } catch (error) {
-      this.deps.log.warn(
-        { err: error, conversationUuid: state.conversationUuid, userId },
-        'Failed to ring agent',
+    }
+    return rung;
+  }
+
+  /** Set the check of a call's rings for the moment one of them runs out. */
+  private checkRingsAt(conversationUuid: string, at: Date, now: Date): void {
+    const delayMs =
+      Math.max(0, at.getTime() - now.getTime()) + RING_CHECK_MARGIN_MS;
+    this.deps.later(delayMs, () => {
+      this.inBackground(
+        this.endDueRingsOf(conversationUuid),
+        'check of the rings that ran out',
       );
-      throw error;
+    });
+  }
+
+  /**
+   * End the rings of this call whose time is up, in one write that also
+   * decides what follows, then act on it. A check that finds nothing due
+   * (the ring was answered, declined, or kept going for an answer under
+   * way) changes nothing.
+   */
+  private async endDueRingsOf(conversationUuid: string): Promise<void> {
+    const now = new Date();
+    const update = await this.changeCall(conversationUuid, (draft) => {
+      const due = ringsDue(draft, now);
+      if (due.length === 0) {
+        return { result: null };
+      }
+      const { hangUpLegUuids } = endRings(draft, due);
+      return {
+        result: { userIds: due, hangUpLegUuids, after: afterRingsEnded(draft) },
+      };
+    });
+    const ended = update?.result;
+    if (!ended) {
+      return;
+    }
+
+    this.deps.log.info(
+      { conversationUuid, userIds: ended.userIds },
+      'A ring ran out with no answer',
+    );
+    await this.followRingsEnded(
+      conversationUuid,
+      ended.hangUpLegUuids,
+      ended.after,
+    );
+  }
+
+  /**
+   * Act on rings that ended without an answer: hang up the calls their
+   * softphones had placed to answer, and move the call on.
+   */
+  private async followRingsEnded(
+    conversationUuid: string,
+    hangUpLegUuids: string[],
+    after: AfterRings,
+  ): Promise<void> {
+    const { telephony } = this.deps;
+
+    await Promise.all(
+      hangUpLegUuids.map((legUuid) => telephony.safeHangup(legUuid)),
+    );
+    await telephony.deleteLegMetadata(hangUpLegUuids);
+
+    switch (after.next) {
+      case 'none':
+        return;
+      case 'ring-next':
+        if (await this.ringNextInOrder(conversationUuid)) {
+          return;
+        }
+        await this.routeCallerToVoicemail(conversationUuid, 'routing-timeout');
+        return;
+      case 'voicemail':
+        await this.routeCallerToVoicemail(conversationUuid, after.reason);
+        return;
     }
   }
 
@@ -2166,7 +2461,9 @@ export class CallFlow {
 
     const update = await this.changeCall(conversationUuid, (draft) => {
       const stillRinging =
-        !draft.answered && draft.pendingAgentLegUuids.length > 0;
+        !draft.answered &&
+        (draft.pendingAgentLegUuids.length > 0 ||
+          ringingUsersOf(draft).length > 0);
       if (
         !draft.callerLegUuid ||
         draft.ending ||
@@ -2196,6 +2493,8 @@ export class CallFlow {
         ...(draft.externalLegUuid ? [draft.externalLegUuid] : []),
       ];
       draft.voicemail = true;
+      draft.rings = undefined;
+      draft.answering = undefined;
       draft.pendingAgentLegUuids = [];
       draft.agentLegs = {};
       draft.agentLegUuid = undefined;
@@ -2379,10 +2678,12 @@ export class CallFlow {
     }
 
     if (joined.firstAnswer) {
-      // First to answer wins; stop ringing everyone else.
+      // First to join wins: the calls other softphones placed to answer are
+      // hung up, and were forgotten by the write that recorded the answer.
       await Promise.all(
         joined.losingLegUuids.map((other) => telephony.safeHangup(other)),
       );
+      await telephony.deleteLegMetadata(joined.losingLegUuids);
     }
 
     if (joined.transfer) {
@@ -2441,6 +2742,10 @@ export class CallFlow {
         conversationUuid,
         usersLetGo(update.before, update.after),
       );
+      await this.withdrawOffers(
+        conversationUuid,
+        ringsWithdrawn(update.before, update.after),
+      );
     }
     return update;
   }
@@ -2479,6 +2784,27 @@ export class CallFlow {
     }
   }
 
+  private async withdrawOffers(
+    conversationUuid: string,
+    userIds: string[],
+  ): Promise<void> {
+    if (userIds.length === 0) {
+      return;
+    }
+
+    try {
+      await this.deps.realtime.withdrawOffer(userIds, conversationUuid);
+    } catch (error) {
+      // Not retried: the ring is over in the state, which is what decides
+      // who may answer. The card stays until the softphone gives it up, and
+      // an Answer pressed on it is told the call is gone.
+      this.deps.log.warn(
+        { err: error, conversationUuid, userIds },
+        'Failed to tell softphones that a call no longer rings them',
+      );
+    }
+  }
+
   /** Work that outlives the webhook response; a failure must not go unnoticed. */
   private inBackground(work: Promise<unknown>, description: string): void {
     work.catch((error: unknown) => {
@@ -2510,6 +2836,7 @@ type AgentJoin =
       kind: 'joined';
       /** The first answer of an inbound call, which stops everybody else's ring. */
       firstAnswer: boolean;
+      /** The calls other softphones placed to answer, to hang up. */
       losingLegUuids: string[];
       transfer: TransferHandover | null;
     };
@@ -2606,16 +2933,28 @@ function decideAgentJoined(
   const wasAnswered = draft.answered;
   const previousAgentUserId = draft.activeAgentUserId;
   const isTransferTarget = draft.pendingTransferToUserId === agentUserId;
+  const isKnownLeg = legUuid in draft.agentLegs;
+
+  // An inbound call nobody has answered is answered only on a leg it took
+  // from a softphone it was ringing (`joinOfferedCall`). Any other leg is
+  // one the call gave up on, whose join crossed that: its ring ran out, the
+  // caller went to voicemail, or the call is ending.
+  if (!wasAnswered && draft.direction === 'inbound' && !isKnownLeg) {
+    return { result: { kind: 'intruder' } };
+  }
 
   // Someone already has this call and it is not being handed to this agent:
-  // they answered a ring that lost the race, or a transfer that was
-  // cancelled as they picked up. Taking the call over would leave two agents
-  // on it and end it for everyone when this one hangs up.
+  // they answered a moment after somebody else did, on a leg the call has
+  // forgotten, or a transfer that was cancelled as they picked up. Taking
+  // the call over would leave two agents on it and end it for everyone when
+  // this one hangs up. The agent's own second answer, from another window,
+  // is turned away the same.
   if (
     wasAnswered &&
     !isTransferTarget &&
     previousAgentUserId !== undefined &&
-    previousAgentUserId !== agentUserId
+    (previousAgentUserId !== agentUserId ||
+      (draft.direction === 'inbound' && !isKnownLeg))
   ) {
     return { result: { kind: 'intruder' } };
   }
@@ -2656,9 +2995,11 @@ function decideAgentJoined(
   );
 
   const firstAnswer = !wasAnswered && draft.direction === 'inbound';
+  const losingLegUuids: string[] = [];
   if (firstAnswer) {
     draft.answered = true;
     draft.answeredAt = joinedAt;
+    losingLegUuids.push(...settleRingsOnAnswer(draft, legUuid).losingLegUuids);
   }
 
   const events: CallEvent[] = [];
@@ -2682,9 +3023,7 @@ function decideAgentJoined(
     result: {
       kind: 'joined',
       firstAnswer,
-      losingLegUuids: firstAnswer
-        ? Object.keys(draft.agentLegs).filter((other) => other !== legUuid)
-        : [],
+      losingLegUuids,
       transfer: null,
     },
     events,
@@ -3055,8 +3394,11 @@ type LegEndPlan =
       /** The caller gave up waiting: the call is reported missed too. */
       callerGaveUp: boolean;
     }
-  /** A fixed-order ring moves on to whoever is next. */
-  | { kind: 'ring-next' }
+  /**
+   * A call a softphone placed to answer ended before it joined: that
+   * member's ring is over, and the call moves on as `after` says.
+   */
+  | { kind: 'rings-ended'; hangUpLegUuids: string[]; after: AfterRings }
   /** Nobody is left to answer. */
   | { kind: 'voicemail'; reason: VoicemailReason }
   /** The teammate a transfer rang is gone without answering. */
@@ -3218,13 +3560,17 @@ function decideLegEnded(
             remove: true,
           };
         }
-        if (draft.ringStrategy === 'FIXED_ORDER') {
-          draft.currentQueueIndex = (draft.currentQueueIndex ?? 0) + 1;
-          return { result: { kind: 'ring-next' } };
-        }
-        return draft.pendingAgentLegUuids.length > 0
-          ? { result: { kind: 'forgotten' } }
-          : { result: { kind: 'voicemail', reason: 'routing-timeout' } };
+        // The only agent leg an unanswered inbound call has is one a
+        // softphone placed to answer. It is gone without joining, so that
+        // member is not going to answer: their ring ends with it.
+        const { hangUpLegUuids } = endRings(draft, [participant.participantId]);
+        return {
+          result: {
+            kind: 'rings-ended',
+            hangUpLegUuids,
+            after: afterRingsEnded(draft),
+          },
+        };
       }
 
       if (wasAskedLeg) {
@@ -3286,6 +3632,11 @@ function decideLegEnded(
  */
 function recordingContextOf(context: string): 'voicemail' | 'conference' {
   return context === 'conference' ? 'conference' : 'voicemail';
+}
+
+/** The offer of a call that is the ring itself; see `IncomingCallSchema`. */
+function ringOfferOf(state: CallState): IncomingCall {
+  return { ...incomingCallOf(state), ring: 'offer' };
 }
 
 function incomingCallOf(state: CallState): IncomingCall {

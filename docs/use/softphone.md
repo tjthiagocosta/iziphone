@@ -82,9 +82,23 @@ were typing elsewhere does nothing to the call: what you type when a call
 arrives never answers it by accident. From the keyboard, Tab reaches decline
 and a second Tab reaches answer; Enter or Space then presses the button.
 
-The call rings every tab and device you have signed in, and the offer clears
-everywhere once it is answered or the caller gives up. An unanswered offer
-disappears on its own.
+The call rings every tab and device you have signed in, and everybody the
+call is for at the same moment. The ring you hear is played by the page, so a
+tab you have not clicked or typed in since it loaded shows the call without
+the sound: browsers do not let a page make sound before that.
+
+Press answer and the card says "Connecting..." while your phone joins the
+call, then gives way to the call bar. If a teammate pressed answer just
+before you, the card says "{name} is answering" and stays: once they are on
+the call it closes by itself, and if they do not make it within a few seconds
+you can press answer again. "You are answering in another window" means the
+same about your own other tab or computer. If the call was taken or the caller
+hung up in the moment before you pressed, the card just closes.
+
+The card closes everywhere as soon as the call is answered, the caller gives
+up, or your ring runs out. A tab that was offline when that happened catches
+up when it reconnects, and one that comes back while a call is still ringing
+you shows it.
 
 Decline means "not me", never "hang up on them". On a call to a department that
 rings everybody at once, your teammates keep ringing and the caller only reaches

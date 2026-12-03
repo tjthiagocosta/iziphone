@@ -4,7 +4,10 @@ import {
   EntityIdSchema,
   PhoneNumberInputSchema,
 } from '../common/primitives.js';
-import { UserAvailabilitySchema } from '../socket/payloads.js';
+import {
+  IncomingCallSchema,
+  UserAvailabilitySchema,
+} from '../socket/payloads.js';
 
 /*
  * What the softphone and the call controller say to each other directly: a
@@ -50,6 +53,33 @@ export const OutboundGrantRefusalSchema = z.enum([
   'line-without-voice',
   'line-not-allowed',
 ]);
+
+/**
+ * What pressing Answer on an offered call comes to. `granted`: the call is
+ * held for this user for a few seconds and the softphone joins it by placing
+ * a call with the grant. `being-answered`: somebody pressed first and is
+ * joining; if they do not make it the call is there to answer again.
+ * `gone`: the offer is over (answered, timed out, the caller left).
+ */
+export const AnswerOfferResponseSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('granted'),
+    /** Good for one call, started within the seconds given. */
+    grant: z.string().min(1),
+    expiresInSeconds: z.number().int().positive(),
+  }),
+  z.object({
+    outcome: z.literal('being-answered'),
+    /** May be the asking user, answering in another window. */
+    answeringUserId: z.string(),
+  }),
+  z.object({ outcome: z.literal('gone') }),
+]);
+
+/** The calls ringing for the user right now, oldest first. */
+export const RingingOffersResponseSchema = z.object({
+  offers: z.array(IncomingCallSchema),
+});
 
 export const VoiceHangupResponseSchema = z.object({
   success: z.literal(true),
@@ -211,6 +241,8 @@ export type VoiceTokenResponse = z.infer<typeof VoiceTokenResponseSchema>;
 export type OutboundGrantRequest = z.infer<typeof OutboundGrantRequestSchema>;
 export type OutboundGrantResponse = z.infer<typeof OutboundGrantResponseSchema>;
 export type OutboundGrantRefusal = z.infer<typeof OutboundGrantRefusalSchema>;
+export type AnswerOfferResponse = z.infer<typeof AnswerOfferResponseSchema>;
+export type RingingOffersResponse = z.infer<typeof RingingOffersResponseSchema>;
 export type VoiceHangupResponse = z.infer<typeof VoiceHangupResponseSchema>;
 export type HoldCall = z.infer<typeof HoldCallSchema>;
 export type VoiceHoldResponse = z.infer<typeof VoiceHoldResponseSchema>;

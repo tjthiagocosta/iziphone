@@ -168,6 +168,56 @@ describe('occupantsOf', () => {
     expect(occupantsOf(ringing)).toEqual(['user-1', 'user-2']);
   });
 
+  test('a call ringing by its own offers occupies everybody with a ring, although none has a leg', () => {
+    const ringing = buildState({
+      answered: false,
+      agentLegUuid: undefined,
+      agentLegs: {},
+      pendingAgentLegUuids: [],
+      rings: {
+        'user-1': { until: '2026-09-08T12:00:30.000Z' },
+        'user-2': { until: '2026-09-08T12:00:30.000Z' },
+      },
+    });
+
+    expect(occupantsOf(ringing)).toEqual(['user-1', 'user-2']);
+  });
+
+  test('a user whose softphone is joining to answer is counted once', () => {
+    const joining = buildState({
+      answered: false,
+      agentLegUuid: undefined,
+      agentLegs: { CAanswer1: 'user-1' },
+      pendingAgentLegUuids: ['CAanswer1'],
+      rings: {
+        'user-1': { until: '2026-09-08T12:00:30.000Z' },
+        'user-2': { until: '2026-09-08T12:00:30.000Z' },
+      },
+      answering: { userId: 'user-1', until: '2026-09-08T12:00:16.000Z' },
+    });
+
+    expect(occupantsOf(joining)).toEqual(['user-1', 'user-2']);
+  });
+
+  test('a member whose ring ended is let go while the others ring on', () => {
+    const before = buildState({
+      answered: false,
+      agentLegUuid: undefined,
+      agentLegs: {},
+      pendingAgentLegUuids: [],
+      rings: {
+        'user-1': { until: '2026-09-08T12:00:30.000Z' },
+        'user-2': { until: '2026-09-08T12:00:30.000Z' },
+      },
+    });
+    const after = {
+      ...before,
+      rings: { 'user-1': { until: '2026-09-08T12:00:30.000Z' } },
+    };
+
+    expect(usersLetGo(before, after)).toEqual(['user-2']);
+  });
+
   test('an answered call occupies the agent talking, not the rings that lost', () => {
     const answered = buildState({ activeAgentUserId: 'user-1' });
 

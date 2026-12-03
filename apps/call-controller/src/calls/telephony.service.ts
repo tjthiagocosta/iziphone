@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { callLine, normalizePhoneNumber } from '@repo/dto';
 import {
+  ANSWER_GRANT,
   CALL_EVENT_STREAM,
   type EncodedCallEvent,
   OUTBOUND_GRANT,
@@ -38,17 +39,24 @@ import {
   outboundCallRefusalMessage,
   parseStoredGrant,
 } from './outbound-grant.js';
+import {
+  type AnswerGrant,
+  type AnswerRefusal,
+  answerRefusalMessage,
+  DEFAULT_RING_SECONDS,
+  parseStoredAnswerGrant,
+} from './ring.js';
 
 /*
  * Twilio and Redis for one call. Twilio is the phone network: legs are
  * created, joined into a conference, put on hold and hung up here. Redis
- * holds the call state and leg metadata while the call lasts, and the grant
- * an outbound call is placed on until the call starts, under the `TELEPHONY`
- * and `OUTBOUND_GRANT` keys of `@repo/events`.
+ * holds the call state and leg metadata while the call lasts, and the grants
+ * an outbound call is placed on and an offered call is answered on until the
+ * softphone's call arrives, under the `TELEPHONY`, `OUTBOUND_GRANT` and
+ * `ANSWER_GRANT` keys of `@repo/events`.
  */
 
 const STATE_TTL_SECONDS = 4 * 60 * 60;
-const DEFAULT_RING_SECONDS = 30;
 const INTERNAL_API_TIMEOUT_MS = 3000;
 /**
  * How long a reconciliation waits for Twilio to say how one leg is doing.
@@ -583,6 +591,40 @@ export class TelephonyService {
     return grant;
   }
 
+  /**
+   * Keeps the grant an offered call is answered on, as `issueOutboundGrant`
+   * keeps an outbound call's. Resolves to the token.
+   */
+  async issueAnswerGrant(grant: AnswerGrant): Promise<string> {
+    const token = randomBytes(16).toString('base64url');
+    await this.deps.redis.set(
+      `${ANSWER_GRANT.KEY_PREFIX}${token}`,
+      JSON.stringify(grant),
+      'EX',
+      ANSWER_GRANT.TTL_SECONDS,
+    );
+    return token;
+  }
+
+  /**
+   * The answer grant behind a token, taken from the store in the same step
+   * so that it serves one call. Null once used, expired, or never issued.
+   */
+  async takeAnswerGrant(token: string): Promise<AnswerGrant | null> {
+    const payload = await this.deps.redis.getdel(
+      `${ANSWER_GRANT.KEY_PREFIX}${token}`,
+    );
+    if (payload === null) {
+      return null;
+    }
+    const grant = parseStoredAnswerGrant(JSON.parse(payload));
+    if (!grant) {
+      // As for an outbound grant: a bug, and the call is refused.
+      this.deps.log.error('An answer grant in the store was not readable');
+    }
+    return grant;
+  }
+
   async ensureConferenceReference(
     conversationUuid: string,
     conferenceSid: string,
@@ -616,43 +658,6 @@ export class TelephonyService {
     const recorded = await this.registerAgentLegs(conversationUuid, [leg]);
 
     return recorded ? leg.legUuid : null;
-  }
-
-  /**
-   * Ring several users at once. The legs are recorded in one state write, so
-   * simultaneous rings cannot overwrite each other. Resolves to the legs the
-   * call recorded: users whose leg could not be created are logged and left
-   * out, and nobody is in it when the call ended, or began to, while they
-   * were being dialed.
-   */
-  async ringAgents(
-    conversationUuid: string,
-    userIds: readonly string[],
-    options: RingOptions,
-  ): Promise<AgentLeg[]> {
-    const state = await this.requireCallState(conversationUuid);
-    if (state.ending || userIds.length === 0) {
-      return [];
-    }
-
-    const results = await Promise.allSettled(
-      userIds.map((userId) => this.dialAgent(state, userId, options)),
-    );
-    const legs: AgentLeg[] = [];
-    results.forEach((result, index) => {
-      if (result.status === 'fulfilled') {
-        legs.push(result.value);
-      } else {
-        this.deps.log.warn(
-          { err: result.reason, conversationUuid, userId: userIds[index] },
-          'Failed to ring agent',
-        );
-      }
-    });
-
-    const recorded = await this.registerAgentLegs(conversationUuid, legs);
-
-    return recorded ? legs : [];
   }
 
   private async dialAgent(
@@ -1204,6 +1209,14 @@ export class TelephonyService {
   buildOutboundRefusalTwiml(reason: OutboundCallRefusal): string {
     const response = new twilio.twiml.VoiceResponse();
     response.say({ voice: 'alice' }, outboundCallRefusalMessage(reason));
+    response.hangup();
+    return response.toString();
+  }
+
+  /** Tells the agent why the call they answered did not reach them, then ends theirs. */
+  buildAnswerRefusalTwiml(reason: AnswerRefusal): string {
+    const response = new twilio.twiml.VoiceResponse();
+    response.say({ voice: 'alice' }, answerRefusalMessage(reason));
     response.hangup();
     return response.toString();
   }

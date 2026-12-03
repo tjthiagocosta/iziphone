@@ -49,7 +49,9 @@ them into the `/api/user`, `/api/admin` and `/internal` groups.
 environment once at startup, `infra/` holds Redis and Twilio signature
 validation, `routing/` the cache lookup with its API fallback, business hours
 and the pure inbound call plan, `calls/` the call state in Redis, the Twilio
-telephony service, the call flow the webhooks drive, the voice and webhook
+telephony service, the call flow the webhooks drive, the pure rules of an
+inbound call's ring (`ring.ts`: no call is placed to ring a softphone for a
+call from outside; the offer on the socket is the ring), the voice and webhook
 routes and the Redis command and event bridges, `realtime/` the Socket.IO
 server, its auth, presence, availability (do not disturb, the per-user call
 claims and the pure rule over them) and the call-ended broadcast, and `health/` the
@@ -64,7 +66,8 @@ the telephony and socket hooks. The plumbing under them lives in `lib/`:
 mapping and response validation with the `@repo/dto` schemas; `auth.ts`,
 `user.ts`, `admin.ts` and `call-controller.ts` are the endpoint functions),
 `lib/telephony` holds the pure `TelephonySession` state machine the Twilio
-Device hook drives, `lib/inbox` and `lib/conversation` the merging, paging
+Device hook drives, the rules for the incoming call card and the ring the
+page plays for a call that rings by its offer, `lib/inbox` and `lib/conversation` the merging, paging
 and grouping rules the inbox and the thread are built from, `lib/call` the
 words for who handled a call, `lib/messaging`
 whether a message can be sent here, what a failure means and how an

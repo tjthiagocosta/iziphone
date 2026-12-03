@@ -1,13 +1,25 @@
 /*
- * What becomes of a call the controller offered. The offer comes over the
- * socket before Twilio rings the device, so it normally appears while the
- * phone is still idle, and it carries the only Answer button. Whether it has
- * had its day therefore depends on what the phone was doing a moment ago, not
- * only on what it is doing now.
+ * What becomes of a call the controller offered. There are two kinds of
+ * offer. One announces a ring: it comes over the socket before Twilio rings
+ * the device, so it normally appears while the phone is still idle, and it
+ * carries the only Answer button. Whether it has had its day therefore
+ * depends on what the phone was doing a moment ago, not only on what it is
+ * doing now. The other is the ring itself (`ring: 'offer'`): no device will
+ * ring for it, the controller says when it is withdrawn, and Answer asks the
+ * controller for the call. The rules here are for both, and say where the
+ * two differ.
  */
 
-import { type IncomingCall, RING_DURATION_MAX_SECONDS } from '@repo/dto';
-import type { CallStatus, DeviceStatus } from './telephony-session';
+import {
+  type IncomingCall,
+  RING_DURATION_MAX_SECONDS,
+  type Teammate,
+} from '@repo/dto';
+import type {
+  CallStatus,
+  DeviceStatus,
+  OfferAnswer,
+} from './telephony-session';
 
 /** Twilio lets a leg ring this much longer than the timeout it was given. */
 const TWILIO_RING_BUFFER_SECONDS = 5;
@@ -166,9 +178,39 @@ function fateIn(
       if (rangForThis || (hasExpired && !isAwaitingRing)) {
         return 'dismiss';
       }
-      return wasHeld ? 'hold' : 'show';
+      // A held offer waits for the device to ring for it. One that is the
+      // ring itself has nothing to wait for: it still rings, and a phone now
+      // free can take it.
+      return wasHeld && !isOwnRing(offer) ? 'hold' : 'show';
     }
   }
+}
+
+/** Whether the offer is the ring itself, with no device ringing for it. */
+export function isOwnRing(offer: IncomingCall): boolean {
+  return offer.ring === 'offer';
+}
+
+/**
+ * The offer as answered, for one that is the ring itself: `offer` while its
+ * Answer is under way, null otherwise. It plays the part an answer pressed
+ * before the ring plays for the other kind: the offer goes when the phone is
+ * taken by the call it became, and that call is named from it.
+ */
+export function ownRingBeingAnswered(
+  offer: IncomingCall | null,
+  offerAnswer: OfferAnswer | null,
+): IncomingCall | null {
+  if (
+    !offer ||
+    !isOwnRing(offer) ||
+    offerAnswer?.conversationUuid !== offer.conversationUuid
+  ) {
+    return null;
+  }
+  return offerAnswer.status === 'asking' || offerAnswer.status === 'joining'
+    ? offer
+    : null;
 }
 
 /** What an Answer pressed before the device rang has come to. */
@@ -188,6 +230,119 @@ export function earlyAnswerOf(
     return null;
   }
   return deviceStatus === 'ready' ? 'connecting' : 'phone-not-ready';
+}
+
+/** What the offer says in place of its title once Answer was pressed. */
+export interface OfferStatus {
+  text: string;
+  /** The answer is under way: pressing Answer again would add nothing. */
+  isAnswering: boolean;
+}
+
+export interface OfferStatusInput {
+  /** The offer on screen. */
+  offer: IncomingCall | null;
+  /** The offer answered before the device rang, while the session remembers the answer. */
+  answeredOffer: IncomingCall | null;
+  deviceStatus: DeviceStatus;
+  /** How answering a call that rings by its offer stands (`TelephonyState`). */
+  offerAnswer: OfferAnswer | null;
+  /** The signed-in user. */
+  userId: string | undefined;
+  /** For the name of whoever pressed Answer first; the controller says an id. */
+  teammates: readonly Teammate[];
+}
+
+const PHONE_NOT_READY = 'The phone is not ready';
+const CONNECTING = 'Connecting...';
+
+/**
+ * What pressing Answer has come to, for the offer to say; null when it was
+ * not pressed, or what it came to is no longer worth saying. An offer that
+ * is the ring itself asks the controller, which may say somebody else is
+ * answering; the other kind waits for the device to ring.
+ */
+export function offerStatusOf({
+  offer,
+  answeredOffer,
+  deviceStatus,
+  offerAnswer,
+  userId,
+  teammates,
+}: OfferStatusInput): OfferStatus | null {
+  if (!offer) {
+    return null;
+  }
+
+  if (!isOwnRing(offer)) {
+    const early = earlyAnswerOf(offer, answeredOffer, deviceStatus);
+    if (!early) {
+      return null;
+    }
+    return early === 'connecting'
+      ? { text: CONNECTING, isAnswering: true }
+      : { text: PHONE_NOT_READY, isAnswering: false };
+  }
+
+  if (offerAnswer?.conversationUuid !== offer.conversationUuid) {
+    return null;
+  }
+  switch (offerAnswer.status) {
+    case 'asking':
+    case 'joining':
+      return { text: CONNECTING, isAnswering: true };
+    case 'being-answered':
+      return {
+        text: whoIsAnswering(offerAnswer.answeringUserId, userId, teammates),
+        isAnswering: false,
+      };
+    case 'phone-not-ready':
+      return { text: PHONE_NOT_READY, isAnswering: false };
+    case 'failed':
+      return { text: offerAnswer.message, isAnswering: false };
+    case 'gone':
+      // The offer goes with the call; there is nothing left to say on it.
+      return null;
+  }
+}
+
+function whoIsAnswering(
+  answeringUserId: string,
+  userId: string | undefined,
+  teammates: readonly Teammate[],
+): string {
+  // The same user on another tab or computer: every one of them is offered
+  // the call, and the first to press has it.
+  if (answeringUserId === userId) {
+    return 'You are answering in another window';
+  }
+  const name = teammates.find(
+    (teammate) => teammate.id === answeringUserId,
+  )?.name;
+  return `${name ?? 'A teammate'} is answering`;
+}
+
+/**
+ * The offer to keep once the controller has said which calls ring the user
+ * right now, asked when the socket connects: what it sent while the socket
+ * was down, an offer or its withdrawal, was lost. Only offers that are the
+ * ring itself are read back, so one of the other kind is left alone; the
+ * offer shown stays when it still rings, and the same object, so that an
+ * answer under way on it is not disturbed.
+ */
+export function offerAfterReadBack(
+  current: IncomingCall | null,
+  ringing: readonly IncomingCall[],
+): IncomingCall | null {
+  if (current && !isOwnRing(current)) {
+    return current;
+  }
+  const stillRings =
+    current !== null &&
+    ringing.some(
+      (offer) => offer.conversationUuid === current.conversationUuid,
+    );
+  return stillRings ? current : (ringing[0] ?? null);
 }
 
 /**

@@ -6,6 +6,7 @@
 
 export * from './auth/jwt.js';
 export * from './auth/permissions.js';
+export * from './cache/answer-grant.js';
 export * from './cache/availability.js';
 export * from './cache/call-event-stream.js';
 export * from './cache/inbound-catch-up.js';

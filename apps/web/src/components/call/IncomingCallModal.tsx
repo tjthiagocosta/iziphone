@@ -6,12 +6,6 @@ import { useCall } from '@/components/providers/CallProvider';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { formatPhoneNumber } from '@/lib/phone-number';
-import type { EarlyAnswer } from '@/lib/telephony/incoming-offer';
-
-const EARLY_ANSWER_TEXT: Record<EarlyAnswer, string> = {
-  connecting: 'Connecting...',
-  'phone-not-ready': 'The phone is not ready',
-};
 
 /**
  * IncomingCallModal - Full-screen modal for incoming call notifications
@@ -20,7 +14,7 @@ const EARLY_ANSWER_TEXT: Record<EarlyAnswer, string> = {
 export function IncomingCallModal() {
   const {
     incomingCall,
-    earlyAnswer,
+    incomingCallStatus,
     incomingCallIntroduction,
     answerIncoming,
     rejectIncoming,
@@ -70,9 +64,9 @@ export function IncomingCallModal() {
               id="incoming-call-title"
               className="text-sm text-muted-foreground"
             >
-              {earlyAnswer
-                ? EARLY_ANSWER_TEXT[earlyAnswer]
-                : (incomingCallIntroduction ?? 'Incoming Call')}
+              {incomingCallStatus?.text ??
+                incomingCallIntroduction ??
+                'Incoming Call'}
             </p>
             <p id="incoming-call-caller" className="text-2xl font-semibold">
               {formatPhoneNumber(incomingCall.from)}
@@ -103,7 +97,7 @@ export function IncomingCallModal() {
               className="w-24 h-14 rounded-full bg-green-600 hover:bg-green-700"
               onClick={answerIncoming}
               aria-label="Answer"
-              disabled={earlyAnswer === 'connecting'}
+              disabled={incomingCallStatus?.isAnswering === true}
             >
               <Phone className="w-6 h-6" />
             </Button>

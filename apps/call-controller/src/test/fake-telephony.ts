@@ -374,6 +374,11 @@ export function createFakeTwilioClient() {
 
   return {
     client: client as unknown as TwilioClient,
+    /**
+     * The sid of a call a softphone placed itself, which Twilio numbers in
+     * the same sequence as the legs it is asked to create.
+     */
+    placeCall: () => `CAleg${nextLeg++}`,
     /** Participants created through `participants.create`, in order. */
     created,
     /** `calls(sid).update(...)` calls: hangups and TwiML redirects. */

@@ -117,7 +117,7 @@ Channel names live in `packages/events`:
 | `call:transferred` | call-controller | Transfer completed. The teammate is added to the call's participants; the call's `userId` stays as it was ([0026](../decisions/0026-a-call-names-every-agent-who-handled-it.md)) |
 | `call:party-added` | call-controller | A teammate or an outside number the host added joined the call. An added teammate is added to the call's participants as `ADDED`; both kinds go on the timeline; the call's `userId` and agent leg stay the host's ([0031](../decisions/0031-the-agent-on-a-call-can-add-one-more-person.md)) |
 | `call:held`, `call:resumed` | call-controller | The other party was put on hold, or taken off it (with an added party on the call, both are) |
-| `call:participant-status` | call-controller | Participant joined, left, muted, held |
+| `call:participant-status` | call-controller | Participant joined, left, muted, held. A ring that is the offer itself has no leg, so it reports nothing here: a member an inbound call rang and who did not answer leaves no entry |
 | `call:recording-ready` | call-controller | Recording available |
 | `call:transcription-ready` | call-controller | Transcript available |
 | `call:conversation-migrated` | call-controller | Call SID changed mid-call |
@@ -260,6 +260,39 @@ to four hours so abandoned state cleans itself up. Hold, transfer and
 supervisor features all work by adding, removing or updating conference
 participants instead of re-dialing.
 
+**An inbound call rings by its offer.** The controller places no call to a
+softphone to ring it for a call from outside. The call's state names the users
+it rings and when each ring runs out (`rings`), and each of them is sent the
+offer over the socket as `incoming_call` with `ring: 'offer'`; the softphone
+shows the card and plays a ring it generates itself
+(`apps/web/src/lib/telephony/ringtone.ts`). Ringing everybody at once and a
+user's own line are one ring for everyone; a fixed order is the same ring,
+one member a turn. A member who presses Answer asks the controller for the
+call (`POST /api/voice/offers/:conversationUuid/answer`, always a 200): the
+first to ask gets a single-use grant, kept in Redis for ten seconds
+(`voice:answer-grant:*`), and the call is kept for them for six; anybody else
+is told `being-answered` and by whom, or `gone` when the call no longer rings
+them. The softphone then places a call through Twilio carrying the grant
+alone, as it does to dial out, and the voice webhook takes the grant back and
+joins that leg to the call's conference, or says why not and hangs up. The
+join is what answers the call, as it always was: keeping the call for whoever
+pressed first is a courtesy between softphones, and a softphone that never
+joins gives it back when the six seconds are up.
+
+A ring ends by the controller's own rule, in the one write that changes the
+call's state: answered by somebody, declined (`call_reject`), out of time, or
+the call over. A timer set when the ring starts ends it at its deadline, and
+each claim renewal round ends any whose deadline a restart or another
+instance let pass. Every softphone whose ring ended is told
+`call_offer_withdrawn`, so its card goes when the ring does, and
+`GET /api/voice/offers` reads back the calls ringing a user for a softphone
+that connects in the middle of one or missed a withdrawal while its socket
+was down. The decisions are pure functions in
+`apps/call-controller/src/calls/ring.ts`. A transfer, an ask and an added
+teammate are still rung by a call Twilio places to the softphone, and their
+offer carries no `ring`. See
+[0035](../decisions/0035-an-inbound-call-rings-by-its-offer.md).
+
 **Realtime to the browser.** The call controller runs Socket.IO with the Redis
 adapter, so it can scale horizontally. Users authenticate to the socket with a
 short-lived JWT issued by the API. Each user's sockets are tracked in Redis
@@ -271,8 +304,8 @@ it.
 take a call. The controller also keeps each user's do not disturb and the calls
 that claim them (`availability:user:*`, `availability:claims:*`), and one pure
 rule turns the three into available, busy, do not disturb or offline. An offer
-claims each user before dialing, so two calls cannot ring the same free person;
-claims are renewed at start and every 30 seconds for every call still going
+claims each user before ringing them, so two calls cannot ring the same free
+person; claims are renewed at start and every 30 seconds for every call still going
 (`telephony:calls`), claimed again if they ran out while the call went on, and
 lapse after 90 seconds unrenewed. The round at start also adds to that set any
 call whose state is missing from it, such as one already going when the

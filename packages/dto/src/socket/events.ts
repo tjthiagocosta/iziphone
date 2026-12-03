@@ -4,6 +4,7 @@ import type {
   AuthRefreshed,
   CallAccepted,
   CallEnded,
+  CallOfferWithdrawn,
   CallParties,
   CallRejected,
   CallTransferOutcome,
@@ -22,6 +23,7 @@ import type {
 
 export interface ServerToClientEvents {
   incoming_call: (data: IncomingCall) => void;
+  call_offer_withdrawn: (data: CallOfferWithdrawn) => void;
   call_ended: (data: CallEnded) => void;
   call_transfer_outcome: (data: CallTransferOutcome) => void;
   call_parties: (data: CallParties) => void;

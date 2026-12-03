@@ -1,15 +1,19 @@
 import {
   type AddCallParty,
+  type AnswerOfferResponse,
+  AnswerOfferResponseSchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupResponseSchema,
   type CallParties,
   CallPartiesSchema,
   type DoNotDisturb,
   type HoldCall,
+  type IncomingCall,
   type OutboundGrantRequest,
   OutboundGrantResponseSchema,
   type OwnAvailabilityResponse,
   OwnAvailabilityResponseSchema,
+  RingingOffersResponseSchema,
   type TransferCall,
   type UserAvailability,
   VoiceCallPartyResponseSchema,
@@ -51,6 +55,38 @@ export async function requestOutboundGrant(
     },
   );
   return grant;
+}
+
+/**
+ * Tells the controller the user pressed Answer on a call that rings them by
+ * its offer. Resolves to what came of it: a grant the device joins the call
+ * on, who got there first, or that the call no longer rings the user. None
+ * of the three is a failure, so none is thrown.
+ */
+export function requestAnswerGrant(
+  realtimeToken: string,
+  conversationUuid: string,
+): Promise<AnswerOfferResponse> {
+  return requestCallController(
+    `/api/voice/offers/${encodeURIComponent(conversationUuid)}/answer`,
+    realtimeToken,
+    { method: 'POST', schema: AnswerOfferResponseSchema },
+  );
+}
+
+/**
+ * The calls ringing the user now, as the offers the socket sent for them:
+ * for a softphone whose socket was down when one was sent or taken back.
+ */
+export async function fetchRingingOffers(
+  realtimeToken: string,
+): Promise<IncomingCall[]> {
+  const { offers } = await requestCallController(
+    '/api/voice/offers',
+    realtimeToken,
+    { schema: RingingOffersResponseSchema },
+  );
+  return offers;
 }
 
 /**

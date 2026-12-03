@@ -3,6 +3,7 @@
 import {
   type CallEnded,
   CallEndedSchema,
+  CallOfferWithdrawnSchema,
   type CallParties,
   CallPartiesSchema,
   type CallTransferOutcome,
@@ -18,8 +19,10 @@ import {
 } from '@repo/dto';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io, type Socket } from 'socket.io-client';
+import { fetchRingingOffers } from '@/lib/api/call-controller';
 import { CALL_CONTROLLER_URL } from '@/lib/api/client';
 import { withdrawsOffer } from '@/lib/telephony/call-roster';
+import { isOwnRing, offerAfterReadBack } from '@/lib/telephony/incoming-offer';
 
 type CallSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -79,6 +82,16 @@ export function useCallSocket({
 }: CallSocketOptions): CallSocketState {
   const [isConnected, setIsConnected] = useState(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCall | null>(null);
+  // Counts every change to the offer, whoever made it, so that a read of the
+  // calls ringing can tell that it was overtaken while it was under way.
+  const offerChanges = useRef(0);
+  const changeOffer = useCallback(
+    (change: (current: IncomingCall | null) => IncomingCall | null) => {
+      offerChanges.current += 1;
+      setIncomingCall(change);
+    },
+    [],
+  );
   const [lastEndedCall, setLastEndedCall] = useState<CallEnded | null>(null);
   const [lastMessageActivity, setLastMessageActivity] =
     useState<MessageActivity | null>(null);
@@ -140,7 +153,37 @@ export function useCallSocket({
         deviceInfo: { userAgent: navigator.userAgent.slice(0, 512) },
       });
       onConnectedRef.current?.();
+      readRingingOffers();
     });
+
+    // A call that rings by its offer is announced, and withdrawn, only over
+    // this socket: what was sent while it was down is read back, as is a
+    // call that was already ringing when the page was opened.
+    function readRingingOffers(): void {
+      const changesBefore = offerChanges.current;
+      getRealtimeTokenRef
+        .current()
+        .then(fetchRingingOffers)
+        .then(
+          (ringing) => {
+            // The socket said something newer, or the user acted, meanwhile.
+            if (
+              offerChanges.current !== changesBefore ||
+              socketRef.current !== socket
+            ) {
+              return;
+            }
+            changeOffer((current) => offerAfterReadBack(current, ringing));
+          },
+          (error: unknown) => {
+            // Left at that: the offers and withdrawals sent from here on
+            // still arrive, and an offer left over goes at its deadline.
+            console.warn(
+              `Could not read the calls ringing: ${error instanceof Error ? error.message : 'no reason given'}`,
+            );
+          },
+        );
+    }
 
     socket.on('disconnect', () => {
       setIsConnected(false);
@@ -166,7 +209,24 @@ export function useCallSocket({
         console.error('Ignored an incoming call with an unexpected payload');
         return;
       }
-      setIncomingCall(parsed.data);
+      changeOffer(() => parsed.data);
+    });
+
+    socket.on('call_offer_withdrawn', (data) => {
+      const parsed = CallOfferWithdrawnSchema.safeParse(data);
+      if (!parsed.success) {
+        console.error('Ignored an offer withdrawal with an unexpected payload');
+        return;
+      }
+      // Only a ring that was the offer itself is withdrawn this way; an
+      // offer the device rings for goes when that ring stops.
+      changeOffer((current) =>
+        current &&
+        isOwnRing(current) &&
+        current.conversationUuid === parsed.data.conversationUuid
+          ? null
+          : current,
+      );
     });
 
     socket.on('call_ended', (data) => {
@@ -175,7 +235,7 @@ export function useCallSocket({
         console.error('Ignored a call ended event with an unexpected payload');
         return;
       }
-      setIncomingCall((current) =>
+      changeOffer((current) =>
         current?.conversationUuid === parsed.data.conversationUuid
           ? null
           : current,
@@ -192,7 +252,7 @@ export function useCallSocket({
       const outcome = parsed.data;
       // A transfer that failed no longer rings the teammate it was offered to.
       if (outcome.status === 'failed') {
-        setIncomingCall((current) =>
+        changeOffer((current) =>
           current?.conversationUuid === outcome.conversationUuid
             ? null
             : current,
@@ -210,7 +270,7 @@ export function useCallSocket({
       const roster = parsed.data;
       // An add called off or rung out no longer rings the teammate it was
       // offered to, as a failed transfer does not.
-      setIncomingCall((current) =>
+      changeOffer((current) =>
         current && withdrawsOffer(current, roster, userId) ? null : current,
       );
       onCallPartiesRef.current?.(roster);
@@ -263,24 +323,30 @@ export function useCallSocket({
       socket.disconnect();
       socketRef.current = null;
       setIsConnected(false);
-      setIncomingCall(null);
+      changeOffer(() => null);
       setLastEndedCall(null);
       setLastMessageActivity(null);
     };
-  }, [userId]);
+  }, [userId, changeOffer]);
 
   // Both forget only the offer they were asked about: a newer one can be
   // queued behind the render that decided this, and must not go with it.
-  const rejectCall = useCallback((conversationUuid: string) => {
-    socketRef.current?.emit('call_reject', { conversationUuid });
-    setIncomingCall((current) =>
-      current?.conversationUuid === conversationUuid ? null : current,
-    );
-  }, []);
+  const rejectCall = useCallback(
+    (conversationUuid: string) => {
+      socketRef.current?.emit('call_reject', { conversationUuid });
+      changeOffer((current) =>
+        current?.conversationUuid === conversationUuid ? null : current,
+      );
+    },
+    [changeOffer],
+  );
 
-  const clearIncomingCall = useCallback((offer: IncomingCall) => {
-    setIncomingCall((current) => (current === offer ? null : current));
-  }, []);
+  const clearIncomingCall = useCallback(
+    (offer: IncomingCall) => {
+      changeOffer((current) => (current === offer ? null : current));
+    },
+    [changeOffer],
+  );
 
   return {
     isConnected,

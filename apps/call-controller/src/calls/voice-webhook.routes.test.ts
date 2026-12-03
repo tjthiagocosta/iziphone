@@ -11,6 +11,9 @@ const formHeaders = { 'content-type': 'application/x-www-form-urlencoded' };
 function buildFlow() {
   return {
     startOutboundCall: vi.fn(async () => '<Response><Dial/></Response>'),
+    joinOfferedCall: vi.fn(
+      async () => '<Response><Dial><Conference/></Dial></Response>',
+    ),
     acceptInboundCall: vi.fn(async () => '<Response><Dial/></Response>'),
     handleRecordingReady: vi.fn(async () => undefined),
     handleTranscriptionReady: vi.fn(async () => undefined),
@@ -186,6 +189,73 @@ describe('voiceWebhookRoutes', () => {
         });
       },
     );
+  });
+
+  describe('a softphone answering an offered call', () => {
+    test('hands the call and the grant it carries to the flow, and answers with its TwiML', async () => {
+      const response = await post(
+        '/webhooks/twilio/voice/inbound',
+        'CallSid=CAanswer1&From=client%3Auser-1&Caller=client%3Auser-1&To=&Called=&Direction=inbound&type=answer-offer&grant=an-answer-grant',
+      );
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('text/xml');
+      expect(response.body).toBe(
+        '<Response><Dial><Conference/></Dial></Response>',
+      );
+      expect(flow.joinOfferedCall).toHaveBeenCalledExactlyOnceWith({
+        callSid: 'CAanswer1',
+        from: 'client:user-1',
+        grant: 'an-answer-grant',
+      });
+      expect(flow.acceptInboundCall).not.toHaveBeenCalled();
+      expect(flow.startOutboundCall).not.toHaveBeenCalled();
+    });
+
+    test('reads nothing but the grant from the call: which call and who answers are its', async () => {
+      await post(
+        '/webhooks/twilio/voice/inbound',
+        'CallSid=CAanswer1&From=client%3Auser-1&type=answer-offer&grant=an-answer-grant&conversationUuid=CAcall2&userId=user-2',
+      );
+
+      expect(flow.joinOfferedCall).toHaveBeenCalledExactlyOnceWith({
+        callSid: 'CAanswer1',
+        from: 'client:user-1',
+        grant: 'an-answer-grant',
+      });
+    });
+
+    test('leaves a call with no grant to the flow, which refuses it out loud', async () => {
+      const response = await post(
+        '/webhooks/twilio/voice/inbound',
+        'CallSid=CAanswer1&From=client%3Auser-1&type=answer-offer',
+      );
+
+      expect(response.statusCode).toBe(200);
+      expect(flow.joinOfferedCall).toHaveBeenCalledExactlyOnceWith({
+        callSid: 'CAanswer1',
+        from: 'client:user-1',
+        grant: undefined,
+      });
+    });
+
+    test('requires a Twilio signature like every other call', async () => {
+      const signed = await createControllerRouteApp(voiceWebhookRoutes, {
+        registerOptions: { flow, telephony },
+      });
+
+      const response = await signed.inject({
+        method: 'POST',
+        url: '/webhooks/twilio/voice/inbound',
+        headers: formHeaders,
+        payload:
+          'CallSid=CAanswer1&From=client%3Auser-1&type=answer-offer&grant=an-answer-grant',
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(flow.joinOfferedCall).not.toHaveBeenCalled();
+      await signed.close();
+    });
   });
 
   describe('status', () => {

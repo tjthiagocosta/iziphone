@@ -77,6 +77,15 @@ export class Call implements VoiceCall {
     this.listeners.tell('accept', this);
   }
 
+  /**
+   * Twilio connects a call the app placed. The SDK names the leg only then,
+   * and under `CallSID`, not the `CallSid` of a call that rang in.
+   */
+  connectAs(callSid: string): void {
+    this.parameters.CallSID = callSid;
+    this.accept();
+  }
+
   reject(): void {
     this.state = 'closed';
     this.listeners.tell('reject');

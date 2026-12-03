@@ -1,7 +1,11 @@
 import {
+  type AnswerOfferResponse,
+  AnswerOfferResponseSchema,
   type CallParties,
   CallPartiesSchema,
+  type IncomingCall,
   type OwnAvailabilityResponse,
+  RingingOffersResponseSchema,
   type UserAvailability,
   VoiceTransferCompleteResponseSchema,
 } from '@repo/dto';
@@ -43,8 +47,24 @@ function buildTelephony() {
   };
 }
 
+/** The offer of a call ringing user-1 on a shared line. */
+const ringingOffer: IncomingCall = {
+  conversationUuid: 'CAcall1',
+  from: '+15555550101',
+  to: '+15555550102',
+  ring: 'offer',
+};
+
 function buildFlow() {
   return {
+    answerOffer: vi.fn<() => Promise<AnswerOfferResponse>>(async () => ({
+      outcome: 'granted',
+      grant: 'an-answer-grant',
+      expiresInSeconds: 10,
+    })),
+    ringingOffersOf: vi.fn<() => Promise<IncomingCall[]>>(async () => [
+      ringingOffer,
+    ]),
     grantOutboundCall: vi.fn<() => Promise<OutboundGrantResult>>(async () => ({
       ok: true,
       grant: 'a-grant-token',
@@ -308,6 +328,110 @@ describe('voiceRoutes', () => {
           message,
           code: refusal,
         });
+      },
+    );
+  });
+
+  describe('GET /api/voice/offers', () => {
+    const read = (headers: Record<string, string> = { authorization }) =>
+      app.inject({ method: 'GET', url: '/api/voice/offers', headers });
+
+    test('requires a bearer token', async () => {
+      const response = await read({});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.ringingOffersOf).not.toHaveBeenCalled();
+    });
+
+    test('answers the calls ringing the caller of the request, and nobody else’s', async () => {
+      const response = await read();
+
+      expect(response.statusCode).toBe(200);
+      expect(RingingOffersResponseSchema.parse(response.json())).toEqual({
+        offers: [ringingOffer],
+      });
+      expect(flow.ringingOffersOf).toHaveBeenCalledExactlyOnceWith('user-1');
+    });
+
+    test('answers an empty list when nothing rings them', async () => {
+      flow.ringingOffersOf.mockResolvedValue([]);
+
+      const response = await read();
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({ offers: [] });
+    });
+  });
+
+  describe('POST /api/voice/offers/:conversationUuid/answer', () => {
+    const answer = (
+      headers: Record<string, string> = { authorization },
+      payload: Record<string, string> = {},
+    ) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/voice/offers/CAcall1/answer',
+        headers,
+        payload,
+      });
+
+    test('requires a bearer token', async () => {
+      const response = await answer({});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.answerOffer).not.toHaveBeenCalled();
+    });
+
+    test('rejects a token signed with another secret', async () => {
+      const forged = await signJWT(
+        { sub: 'user-1', email: 'agent@example.com', role: 'AGENT' },
+        'another-secret-that-is-long-enough-000',
+      );
+
+      const response = await answer({ authorization: `Bearer ${forged}` });
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.answerOffer).not.toHaveBeenCalled();
+    });
+
+    test('answers the grant the flow gave the caller of the request', async () => {
+      const response = await answer();
+
+      expect(response.statusCode).toBe(200);
+      expect(AnswerOfferResponseSchema.parse(response.json())).toEqual({
+        outcome: 'granted',
+        grant: 'an-answer-grant',
+        expiresInSeconds: 10,
+      });
+      expect(flow.answerOffer).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+      );
+    });
+
+    test('is not told who is answering by the body', async () => {
+      await answer({ authorization }, { userId: 'user-2' });
+
+      expect(flow.answerOffer).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+      );
+    });
+
+    test.each([
+      [{ outcome: 'being-answered', answeringUserId: 'user-2' }],
+      [{ outcome: 'gone' }],
+    ] satisfies [AnswerOfferResponse][])(
+      'answers 200 with %o: it is an answer the softphone words, not a failure',
+      async (outcome) => {
+        flow.answerOffer.mockResolvedValue(outcome);
+
+        const response = await answer();
+
+        expect(response.statusCode).toBe(200);
+        expect(AnswerOfferResponseSchema.parse(response.json())).toEqual(
+          outcome,
+        );
       },
     );
   });
