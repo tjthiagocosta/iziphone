@@ -33,7 +33,9 @@ packages/events       Redis channels, event schemas, cache types, JWT verify
 ```
 
 `apps/api/src` is organized by feature, not by layer: `auth/`, `calls/`,
-`departments/`, `users/`, `phone-numbers/`, `messaging/`, `routing/` (the
+`departments/`, `users/`, `phone-numbers/`, `messaging/`, `devices/` (the
+phone each session is signed in on and its push tokens, under
+`/api/user/devices`), `routing/` (the
 cache the call controller reads and the `/internal` routing lookups), `admin/`
 (audit log, service errors, dashboard stats), `health/`, `mail/` (the `Mailer`
 behind `fastify.mailer`; SMTP when it is configured, a null mailer that reports

@@ -13,6 +13,7 @@ import {
   departmentGreetingRoutes,
   userDepartmentRoutes,
 } from './departments/index.js';
+import { userDeviceRoutes } from './devices/index.js';
 import { healthRoutes } from './health/index.js';
 import { internalAuthHook } from './infra/index.js';
 import {
@@ -43,6 +44,7 @@ export const userApiRoutes: FastifyPluginAsync = async (fastify) => {
   await fastify.register(messageSenderRoutes, { prefix: '/message-senders' });
   await fastify.register(callLineRoutes, { prefix: '/call-lines' });
   await fastify.register(userCallSettingsRoutes, { prefix: '/call-settings' });
+  await fastify.register(userDeviceRoutes, { prefix: '/devices' });
   await fastify.register(messageConversationRoutes, {
     prefix: '/message-conversations',
   });

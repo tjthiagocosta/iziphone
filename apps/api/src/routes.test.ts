@@ -50,6 +50,17 @@ describe('route groups', () => {
     expect(response.statusCode).toBe(401);
   });
 
+  test.each(['PUT', 'DELETE'] as const)(
+    'the session’s device is for signed-in users only (%s)',
+    async (method) => {
+      app = await createApiRouteApp(userApiRoutes, { user: null, db: emptyDb });
+
+      const response = await app.inject({ method, url: '/devices/current' });
+
+      expect(response.statusCode).toBe(401);
+    },
+  );
+
   test.each([
     ['/departments/dept-1/settings', { callWaiting: true }],
     ['/departments/dept-1/agents/user-2', { active: false }],

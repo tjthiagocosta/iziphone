@@ -129,6 +129,7 @@ model User {
   sessions             Session[]
   accounts             Account[]
   setPasswordTokens    SetPasswordToken[]
+  devices              Device[]
 
   // Audit fields
   createdAt DateTime  @default(now()) @map("created_at")
@@ -148,6 +149,7 @@ model Session {
   userAgent String?  @map("user_agent")
   userId    String   @map("user_id")
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device    Device?
   createdAt DateTime @default(now()) @map("created_at")
   updatedAt DateTime @updatedAt @map("updated_at")
 
@@ -203,6 +205,48 @@ model Verification {
   updatedAt  DateTime? @updatedAt @map("updated_at")
 
   @@map("verifications")
+}
+
+// ============================================
+// Devices
+// ============================================
+
+/// The operating system of a phone the app is installed on.
+enum DevicePlatform {
+  IOS
+}
+
+/// Which of the push service's two sets of servers a token was issued by;
+/// a token is good on that one only.
+enum PushEnvironment {
+  SANDBOX
+  PRODUCTION
+}
+
+/// A phone the app is signed in on, and the addresses a push reaches it at.
+/// It belongs to the session that registered it and goes when that session
+/// goes, however it ends, so a phone that can no longer answer is never woken
+/// (decision 0049). A push token identifies one installed copy of the app, so
+/// it is held by one device at a time.
+model Device {
+  id                String          @id @default(cuid())
+  userId            String          @map("user_id")
+  user              User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessionId         String          @unique @map("session_id")
+  session           Session         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  platform          DevicePlatform
+  /// Wakes the app for a call.
+  callPushToken     String          @unique @map("call_push_token")
+  /// Ordinary notifications; null when the user has not allowed them.
+  notificationToken String?         @unique @map("notification_token")
+  environment       PushEnvironment
+  appId             String          @map("app_id")
+  appVersion        String          @map("app_version")
+  lastRegisteredAt  DateTime        @map("last_registered_at")
+  createdAt         DateTime        @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@map("devices")
 }
 
 // ============================================

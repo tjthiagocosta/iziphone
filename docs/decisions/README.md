@@ -58,6 +58,7 @@ would otherwise ask "why not the obvious way?".
 | [0043](0043-a-member-can-be-left-out-of-a-departments-ring.md) | A member can be left out of a department's ring | 2026-12-03 |
 | [0044](0044-a-call-can-be-sent-to-a-teammates-voicemail.md) | A call can be sent to a teammate's voicemail | 2026-12-03 |
 | [0045](0045-an-added-teammate-sees-the-hold.md) | An added teammate sees the hold | 2026-12-03 |
+| [0049](0049-a-device-belongs-to-the-session-that-registered-it.md) | A device belongs to the session that registered it | 2026-12-03 |
 
 ## Writing one
 

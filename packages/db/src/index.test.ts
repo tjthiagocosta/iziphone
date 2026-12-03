@@ -1,11 +1,13 @@
 import {
   ClosedHoursRoutingTypeSchema,
+  DevicePlatformSchema,
   MessageChannelSchema,
   MessageDirectionSchema,
   MessageStatusSchema,
   OpenHoursRoutingTypeSchema,
   PhoneNumberStatusSchema,
   PhoneNumberTypeSchema,
+  PushEnvironmentSchema,
   RoleSchema,
   TelephonyProviderSchema,
 } from '@repo/dto';
@@ -13,11 +15,13 @@ import { describe, expect, test } from 'vitest';
 import {
   ClosedHoursRouting,
   createPrismaClient,
+  DevicePlatform,
   MessageChannel,
   MessageDirection,
   MessageStatus,
   PhoneNumberStatus,
   PhoneNumberType,
+  PushEnvironment,
   Role,
   RoutingType,
   TelephonyProvider,
@@ -64,6 +68,8 @@ describe('schema enums match the shared contracts', () => {
     ['MessageDirection', MessageDirection, MessageDirectionSchema.options],
     ['MessageChannel', MessageChannel, MessageChannelSchema.options],
     ['MessageStatus', MessageStatus, MessageStatusSchema.options],
+    ['DevicePlatform', DevicePlatform, DevicePlatformSchema.options],
+    ['PushEnvironment', PushEnvironment, PushEnvironmentSchema.options],
   ])('%s', (_name, schemaEnum, contractValues) => {
     expect([...Object.values(schemaEnum)].sort()).toEqual(
       [...contractValues].sort(),
