@@ -1,7 +1,6 @@
 'use client';
 
 import type { MessageConversation } from '@repo/dto';
-import { callCounterparty } from '@repo/dto';
 import {
   AlertCircle,
   Check,
@@ -16,6 +15,7 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { avatarColorFor } from '@/lib/avatar-color';
 import { callAgentsSentence } from '@/lib/call/call-agents';
+import { callArrow } from '@/lib/call/call-arrow';
 import {
   type MessageStatusReading,
   messageStatusReading,
@@ -153,10 +153,7 @@ export function InteractionCard({
             >
               {title}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {formatPhoneNumber(callCounterparty(call))} →{' '}
-              {formatPhoneNumber(inbound ? call.to : call.from)}
-            </p>
+            <p className="text-xs text-muted-foreground">{callArrow(call)}</p>
             {call.duration !== null && !missed && (
               <p className="text-xs text-muted-foreground mt-1">
                 Lasted {formatDuration(call.duration)}

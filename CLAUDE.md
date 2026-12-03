@@ -69,7 +69,7 @@ mapping and response validation with the `@repo/dto` schemas; `auth.ts`,
 Device hook drives, the rules for the incoming call card and the ring the
 page plays for a call that rings by its offer, `lib/inbox` and `lib/conversation` the merging, paging
 and grouping rules the inbox and the thread are built from, `lib/call` the
-words for who handled a call, `lib/messaging`
+words for who handled a call and which way it went, `lib/messaging`
 whether a message can be sent here, what a failure means and how an
 attachment is shown, and
 `lib/session-guard.ts` the cookie and redirect rules that `proxy.ts`

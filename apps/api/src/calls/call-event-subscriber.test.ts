@@ -305,11 +305,14 @@ function createHarness() {
     readers,
     duplicate,
     cursor,
-    /** Who was on the call, as stored: how they joined, who, on which leg, when. */
+    /**
+     * Who was on the call, as stored: how they joined, who (the user, or the
+     * number of a row that has none), on which leg, when.
+     */
     participants: () =>
       participants.map(
         (row) =>
-          `${row.joinedAs} ${row.userId} ${row.legUuid ?? '-'} ${
+          `${row.joinedAs} ${row.userId ?? row.phoneNumber} ${row.legUuid ?? '-'} ${
             row.joinedAt instanceof Date
               ? row.joinedAt.toISOString()
               : row.joinedAt
@@ -1142,18 +1145,17 @@ describe('CallEventSubscriberService', () => {
       ]);
     });
 
-    test('an outside number added to the call is on its timeline, and names no agent', async () => {
+    const numberAdded = {
+      ...jordanAdded,
+      legUuid: 'number-leg',
+      party: { kind: 'number', phoneNumber: '+15555550103' },
+    } satisfies ChannelInput<'call:party-added'>;
+
+    test('an outside number added to the call is named on it by its number, with no user, and is on its timeline', async () => {
       const call = await stored([
         [CHANNELS.CALL_INCOMING, incoming],
         [CHANNELS.CALL_STARTED, alexAnswers],
-        [
-          CHANNELS.CALL_PARTY_ADDED,
-          {
-            ...jordanAdded,
-            legUuid: 'number-leg',
-            party: { kind: 'number', phoneNumber: '+15555550103' },
-          } satisfies ChannelInput<'call:party-added'>,
-        ],
+        [CHANNELS.CALL_PARTY_ADDED, numberAdded],
       ]);
 
       expect(call).toMatchObject({
@@ -1162,7 +1164,21 @@ describe('CallEventSubscriberService', () => {
       });
       expect(harness.participants()).toEqual([
         `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED +15555550103 number-leg ${addedAt}`,
       ]);
+      expect(harness.db.callParticipant.createMany).toHaveBeenLastCalledWith({
+        data: [
+          {
+            callId: 'call-1',
+            userId: null,
+            phoneNumber: '+15555550103',
+            legUuid: 'number-leg',
+            joinedAs: 'ADDED',
+            joinedAt: new Date(addedAt),
+          },
+        ],
+        skipDuplicates: true,
+      });
       expect(harness.db.callEvent.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
           eventType: 'DIAL_ANSWERED',
@@ -1176,6 +1192,83 @@ describe('CallEventSubscriberService', () => {
           },
         }),
       });
+    });
+
+    test('an agent is stored with a user and no number', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+      ]);
+
+      for (const [args] of harness.db.callParticipant.createMany.mock.calls) {
+        expect(args.data).toEqual([
+          expect.objectContaining({
+            userId: expect.any(String),
+            phoneNumber: null,
+          }),
+        ]);
+      }
+    });
+
+    test('an add of an outside number appended twice names it once', async () => {
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTY_ADDED, numberAdded],
+        [CHANNELS.CALL_PARTY_ADDED, numberAdded],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED +15555550103 number-leg ${addedAt}`,
+      ]);
+    });
+
+    test('an outside number that rang and never answered is not named', async () => {
+      // An add that did not go through reports only its leg's progress: the
+      // join is the one thing that sends `call:party-added`.
+      const leg = (status: string, eventType: string) =>
+        ({
+          conversationUuid: 'conv-1',
+          legUuid: 'number-leg',
+          participantType: 'external',
+          participantId: '+15555550103',
+          status,
+          eventType,
+          description: `Number +15555550103 ${status}`,
+          timestamp: addedAt,
+        }) satisfies ChannelInput<'call:participant-status'>;
+
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTICIPANT_STATUS, leg('initiated', 'DIAL_INITIATED')],
+        [CHANNELS.CALL_PARTICIPANT_STATUS, leg('ringing', 'CALL_RINGING')],
+        [CHANNELS.CALL_PARTICIPANT_STATUS, leg('no-answer', 'DIAL_NO_ANSWER')],
+        [CHANNELS.CALL_ENDED, ended],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+      ]);
+    });
+
+    test('an outside number added after a teammate is named after them, in order', async () => {
+      const later = '2026-03-20T10:05:20.000Z';
+
+      await stored([
+        [CHANNELS.CALL_INCOMING, incoming],
+        [CHANNELS.CALL_STARTED, alexAnswers],
+        [CHANNELS.CALL_PARTY_ADDED, jordanAdded],
+        [CHANNELS.CALL_PARTY_ADDED, { ...numberAdded, timestamp: later }],
+      ]);
+
+      expect(harness.participants()).toEqual([
+        `ANSWERED user-alex alex-leg ${answered}`,
+        `ADDED user-jordan jordan-leg ${addedAt}`,
+        `ADDED +15555550103 number-leg ${later}`,
+      ]);
     });
 
     test('a teammate added and then a transfer name all three, in order', async () => {
@@ -1332,6 +1425,7 @@ describe('CallEventSubscriberService', () => {
           {
             callId: 'call-1',
             userId: 'user-jordan',
+            phoneNumber: null,
             legUuid: 'jordan-leg',
             joinedAs: 'TRANSFERRED',
             joinedAt: new Date(toJordan),

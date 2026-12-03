@@ -23,6 +23,7 @@ const call: CallRecord = {
   contact: null,
   line: null,
   hasVoicemail: false,
+  recordings: [],
   participants: [],
   createdAt: '2026-03-20T10:00:00.000Z',
   updatedAt: '2026-03-20T10:00:00.000Z',
@@ -123,18 +124,94 @@ describe('inboxRow for a call', () => {
   });
 
   test('calls a voicemail one, rather than a missed call with a file', () => {
-    const row = rowForCall({
-      status: 'no-answer',
-      hasVoicemail: true,
-      duration: 30,
-    });
+    const row = rowForCall({ status: 'no-answer', hasVoicemail: true });
 
-    expect(row).toMatchObject({
-      icon: 'voicemail',
-      preview: 'Voicemail · 0:30',
-    });
+    expect(row).toMatchObject({ icon: 'voicemail', preview: 'Voicemail' });
     expect(rowForCall({ status: 'no-answer' }).icon).toBe('missed');
     expect(rowForCall().icon).toBe('call');
+  });
+
+  describe('the length of a voicemail', () => {
+    const voicemail = {
+      id: 'recording-1',
+      context: 'VOICEMAIL' as const,
+      duration: 13,
+      deletion: null,
+      createdAt: '2026-03-20T10:00:40.000Z',
+    };
+    /** A call nobody answered: its own length, the talk time, is 0. */
+    const unanswered = {
+      status: 'missed',
+      duration: 0,
+      hasVoicemail: true,
+    } as const;
+
+    test('is the length of its recording, on a call that has none of its own', () => {
+      expect(
+        rowForCall({ ...unanswered, recordings: [voicemail] }).preview,
+      ).toBe('Voicemail · 0:13');
+    });
+
+    test('is not the length of the call it was left on', () => {
+      // Answered, then sent to voicemail when a transfer did not go through:
+      // the call was talked on for 2:05, the message is 13 seconds.
+      expect(
+        rowForCall({
+          hasVoicemail: true,
+          duration: 125,
+          recordings: [voicemail],
+        }).preview,
+      ).toBe('Voicemail · 0:13');
+      expect(
+        rowForCall({ hasVoicemail: true, duration: 125, recordings: [] })
+          .preview,
+      ).toBe('Voicemail');
+    });
+
+    test('is left out while the recording has no known length', () => {
+      expect(
+        rowForCall({
+          ...unanswered,
+          recordings: [{ ...voicemail, duration: null }],
+        }).preview,
+      ).toBe('Voicemail');
+      expect(
+        rowForCall({
+          ...unanswered,
+          recordings: [{ ...voicemail, duration: 0 }],
+        }).preview,
+      ).toBe('Voicemail');
+    });
+
+    test('is left out when no recording was kept of the voicemail', () => {
+      expect(rowForCall({ ...unanswered, recordings: [] }).preview).toBe(
+        'Voicemail',
+      );
+    });
+
+    test('is the voicemail’s, not the length of the recording of the call', () => {
+      const conference = {
+        ...voicemail,
+        id: 'recording-2',
+        context: 'CONFERENCE' as const,
+        duration: 125,
+      };
+
+      expect(
+        rowForCall({
+          hasVoicemail: true,
+          duration: 125,
+          recordings: [conference, voicemail],
+        }).preview,
+      ).toBe('Voicemail · 0:13');
+      expect(
+        rowForCall({
+          hasVoicemail: true,
+          duration: 125,
+          recordings: [conference],
+        }).preview,
+      ).toBe('Voicemail');
+    });
   });
 
   test('previews the direction and length, or that nobody picked up', () => {
@@ -147,18 +224,21 @@ describe('inboxRow for a call', () => {
 
   describe('the agents of the call', () => {
     const alex = {
+      kind: 'agent' as const,
       userId: 'user-alex',
       name: 'Alex',
       joinedAs: 'ANSWERED' as const,
       joinedAt: '2026-03-20T10:00:05.000Z',
     };
     const jordan = {
+      kind: 'agent' as const,
       userId: 'user-jordan',
       name: 'Jordan',
       joinedAs: 'TRANSFERRED' as const,
       joinedAt: '2026-03-20T10:01:00.000Z',
     };
     const sam = {
+      kind: 'agent' as const,
       userId: 'user-sam',
       name: 'Sam',
       joinedAs: 'TRANSFERRED' as const,
@@ -178,6 +258,22 @@ describe('inboxRow for a call', () => {
       expect(
         rowForCall({ duration: null, participants: [alex, jordan] }).preview,
       ).toBe('Inbound · Alex → Jordan');
+    });
+
+    test('an outside number added to a call is not in the chain, which names agents only', () => {
+      const added = {
+        kind: 'number' as const,
+        phoneNumber: '+15555550142',
+        joinedAs: 'ADDED' as const,
+        joinedAt: '2026-03-20T10:00:50.000Z',
+      };
+
+      expect(rowForCall({ participants: [alex, added] }).preview).toBe(
+        'Inbound · 2:05',
+      );
+      expect(rowForCall({ participants: [alex, added, jordan] }).preview).toBe(
+        'Inbound · 2:05 · Alex → Jordan',
+      );
     });
 
     test('a call that was not transferred reads as it always did', () => {

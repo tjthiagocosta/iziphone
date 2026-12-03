@@ -43,6 +43,7 @@ export const callRecordInclude = {
     select: {
       joinedAs: true,
       joinedAt: true,
+      phoneNumber: true,
       user: { select: { id: true, name: true, email: true } },
     },
   },
@@ -72,11 +73,15 @@ export interface PersistedCall {
   updatedAt: Date;
 }
 
-/** An agent who was on the call, read in the order they joined it. */
+/**
+ * Somebody who was on the call, read in the order they joined it: an agent,
+ * who has a user, or an outside number added to it, which has none.
+ */
 export interface PersistedParticipant {
   joinedAs: CallJoinedAs;
   joinedAt: Date;
-  user: { id: string; name: string | null; email: string };
+  user: { id: string; name: string | null; email: string } | null;
+  phoneNumber: string | null;
 }
 
 export interface PersistedRecording {
@@ -126,17 +131,37 @@ function toRecordingSummary(
 /**
  * An agent as their colleagues know them: by name, or by email when they have
  * none. A deleted user keeps their row, so the calls they took still say who
- * took them.
+ * took them. An outside number is named by the number alone, and only ever
+ * joined by being added.
+ *
+ * Null for a row that names neither, which the one writer cannot produce:
+ * the call is published without it rather than failing the whole list.
  */
 function toParticipantSummary(
   participant: PersistedParticipant,
-): CallParticipantSummary {
-  return {
-    userId: participant.user.id,
-    name: participant.user.name?.trim() || participant.user.email,
-    joinedAs: participant.joinedAs,
-    joinedAt: participant.joinedAt.toISOString(),
-  };
+): CallParticipantSummary | null {
+  const joinedAt = participant.joinedAt.toISOString();
+
+  if (participant.user) {
+    return {
+      kind: 'agent',
+      userId: participant.user.id,
+      name: participant.user.name?.trim() || participant.user.email,
+      joinedAs: participant.joinedAs,
+      joinedAt,
+    };
+  }
+
+  if (participant.phoneNumber) {
+    return {
+      kind: 'number',
+      phoneNumber: participant.phoneNumber,
+      joinedAs: 'ADDED',
+      joinedAt,
+    };
+  }
+
+  return null;
 }
 
 /**
@@ -190,7 +215,9 @@ export function toCallRecordDto(
     recordings: call.recordings
       .filter((recording) => canListenToRecording(role, recording.context))
       .map(toRecordingSummary),
-    participants: call.participants.map(toParticipantSummary),
+    participants: call.participants.flatMap(
+      (participant) => toParticipantSummary(participant) ?? [],
+    ),
     createdAt: call.createdAt.toISOString(),
     updatedAt: call.updatedAt.toISOString(),
   };

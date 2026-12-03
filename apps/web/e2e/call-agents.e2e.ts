@@ -9,28 +9,34 @@ import {
 import { department, expect, ok, test } from './app';
 
 /*
- * Who handled a call, as its card in the thread and its row in the inbox say:
- * the agent who answered or placed it, then each teammate it was transferred
- * to or who was added to it, in order.
+ * What a call's card in the thread and its row in the inbox say of it: who
+ * handled it (the agent who answered or placed it, then each teammate it was
+ * transferred to and whoever was added to it, in order), which way it went,
+ * and how long the voicemail left on it is.
  */
 
 const CONVERSATION = '/api/user/message-conversations/conversation-1';
 const CONTACT = { id: 'contact-1', name: 'Morgan Pike', phone: '+15550100123' };
 const RANG_AT = '2026-01-05T15:04:00.000Z';
 
-const alex: CallParticipantSummary = {
+type Agent = Extract<CallParticipantSummary, { kind: 'agent' }>;
+
+const alex: Agent = {
+  kind: 'agent',
   userId: 'user-alex',
   name: 'Alex Rivera',
   joinedAs: 'ANSWERED',
   joinedAt: '2026-01-05T15:04:06.000Z',
 };
-const jordan: CallParticipantSummary = {
+const jordan: Agent = {
+  kind: 'agent',
   userId: 'user-jordan',
   name: 'Jordan Hale',
   joinedAs: 'TRANSFERRED',
   joinedAt: '2026-01-05T15:05:10.000Z',
 };
-const sam: CallParticipantSummary = {
+const sam: Agent = {
+  kind: 'agent',
   userId: 'user-sam',
   name: 'Sam Okafor',
   joinedAs: 'TRANSFERRED',
@@ -195,11 +201,156 @@ test('an outbound call that was transferred says who placed it and who took it',
   ).toBeVisible();
 });
 
+test('a call that came in points from the caller to our line', async ({
+  page,
+  api,
+}) => {
+  await openThreadWith({ page, api }, call({ participants: [alex] }));
+
+  await expect(page.getByText('Morgan Pike called Main line')).toBeVisible();
+  await expect(
+    page.getByText('(555) 010-0123 → (555) 010-0111', { exact: true }),
+  ).toBeVisible();
+});
+
+test('a call an agent placed points from our line to the number dialed', async ({
+  page,
+  api,
+}) => {
+  await openThreadWith(
+    { page, api },
+    call({
+      direction: 'outbound',
+      from: department.line,
+      to: CONTACT.phone,
+      participants: [{ ...alex, joinedAs: 'PLACED' }],
+    }),
+  );
+
+  await expect(page.getByText('Main line called Morgan Pike')).toBeVisible();
+  await expect(
+    page.getByText('(555) 010-0111 → (555) 010-0123', { exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByText('(555) 010-0123 → (555) 010-0111', { exact: true }),
+  ).toHaveCount(0);
+});
+
+test('a call an outside number was added to names the number as joining it, and its inbox row names agents only', async ({
+  page,
+  api,
+}) => {
+  const added: CallParticipantSummary = {
+    kind: 'number',
+    phoneNumber: '+15550100142',
+    joinedAs: 'ADDED',
+    joinedAt: '2026-01-05T15:04:40.000Z',
+  };
+  await openThreadWith({ page, api }, call({ participants: [alex, added] }));
+
+  await expect(
+    page.getByText('Answered by Alex Rivera, joined by (555) 010-0142', {
+      exact: true,
+    }),
+  ).toBeVisible();
+
+  await page.goto('/app/inbox');
+  await expect(page.getByText('Inbound · 2:31', { exact: true })).toBeVisible();
+});
+
+test('an outside number added beside a teammate is named with them, in the order they joined', async ({
+  page,
+  api,
+}) => {
+  await openThreadWith(
+    { page, api },
+    call({
+      participants: [
+        alex,
+        { ...jordan, joinedAs: 'ADDED' },
+        {
+          kind: 'number',
+          phoneNumber: '+15550100142',
+          joinedAs: 'ADDED',
+          joinedAt: '2026-01-05T15:05:40.000Z',
+        },
+      ],
+    }),
+  );
+
+  await expect(
+    page.getByText(
+      'Answered by Alex Rivera, joined by Jordan Hale, joined by (555) 010-0142',
+      { exact: true },
+    ),
+  ).toBeVisible();
+});
+
+test('the inbox row of a voicemail shows how long the voicemail is', async ({
+  page,
+  api,
+}) => {
+  // Nobody answered, so the call itself has no length: the 13 seconds are
+  // the recording's.
+  api.answer(
+    'GET /api/calls',
+    callsLoaded(
+      call({
+        status: 'missed',
+        duration: 0,
+        agentLegUuid: null,
+        hasVoicemail: true,
+        recordings: [
+          {
+            id: 'recording-1',
+            context: 'VOICEMAIL',
+            duration: 13,
+            deletion: null,
+            createdAt: '2026-01-05T15:04:40.000Z',
+          },
+        ],
+      }),
+      call({
+        id: 'call-2',
+        conversationUuid: 'CA-call-2',
+        contact: {
+          id: 'contact-2',
+          name: 'Riley Moss',
+          phoneNumber: '+15550100124',
+        },
+        from: '+15550100124',
+        status: 'missed',
+        duration: 0,
+        agentLegUuid: null,
+        hasVoicemail: true,
+        // Twilio has not said how long this one is yet.
+        recordings: [
+          {
+            id: 'recording-2',
+            context: 'VOICEMAIL',
+            duration: null,
+            deletion: null,
+            createdAt: '2026-01-05T14:00:30.000Z',
+          },
+        ],
+        createdAt: '2026-01-05T14:00:00.000Z',
+        updatedAt: '2026-01-05T14:00:00.000Z',
+      }),
+    ),
+  );
+  await page.goto('/app/inbox');
+
+  await expect(
+    page.getByText('Voicemail · 0:13', { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText('Voicemail', { exact: true })).toBeVisible();
+});
+
 test('a call a teammate was added to names them as joining it, and its inbox row leaves them out', async ({
   page,
   api,
 }) => {
-  const jordanAdded: CallParticipantSummary = { ...jordan, joinedAs: 'ADDED' };
+  const jordanAdded: Agent = { ...jordan, joinedAs: 'ADDED' };
   await openThreadWith(
     { page, api },
     call({ participants: [alex, jordanAdded, sam] }),

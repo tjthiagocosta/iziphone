@@ -190,16 +190,19 @@ describe('the agents a call names', () => {
     joinedAs: 'ANSWERED' as const,
     joinedAt: new Date('2026-03-20T00:00:05.000Z'),
     user: { id: 'user-1', name: 'Alex Rivera', email: 'alex@example.com' },
+    phoneNumber: null,
   };
   const jordan = {
     joinedAs: 'TRANSFERRED' as const,
     joinedAt: new Date('2026-03-20T00:01:40.000Z'),
     user: { id: 'user-2', name: 'Jordan Hale', email: 'jordan@example.com' },
+    phoneNumber: null,
   };
   const sam = {
     joinedAs: 'TRANSFERRED' as const,
     joinedAt: new Date('2026-03-20T00:03:10.000Z'),
     user: { id: 'user-3', name: 'Sam Okafor', email: 'sam@example.com' },
+    phoneNumber: null,
   };
 
   test('reads them in the order they joined, earliest first', () => {
@@ -219,18 +222,21 @@ describe('the agents a call names', () => {
 
     expect(record.participants).toEqual([
       {
+        kind: 'agent',
         userId: 'user-1',
         name: 'Alex Rivera',
         joinedAs: 'ANSWERED',
         joinedAt: '2026-03-20T00:00:05.000Z',
       },
       {
+        kind: 'agent',
         userId: 'user-2',
         name: 'Jordan Hale',
         joinedAs: 'TRANSFERRED',
         joinedAt: '2026-03-20T00:01:40.000Z',
       },
       {
+        kind: 'agent',
         userId: 'user-3',
         name: 'Sam Okafor',
         joinedAs: 'TRANSFERRED',
@@ -253,7 +259,10 @@ describe('the agents a call names', () => {
       'AGENT',
     );
 
-    expect(record.participants[0]?.name).toBe('alex@example.com');
+    expect(record.participants[0]).toMatchObject({
+      kind: 'agent',
+      name: 'alex@example.com',
+    });
   });
 
   test('still names a user who has since been deleted', () => {
@@ -273,8 +282,86 @@ describe('the agents a call names', () => {
         null,
         line,
         'AGENT',
-      ).participants.map((participant) => participant.name),
-    ).toEqual(['Alex Rivera', 'Jordan Hale']);
+      ).participants,
+    ).toMatchObject([{ name: 'Alex Rivera' }, { name: 'Jordan Hale' }]);
+  });
+
+  describe('an outside number added to the call', () => {
+    const added = {
+      joinedAs: 'ADDED' as const,
+      joinedAt: new Date('2026-03-20T00:02:10.000Z'),
+      user: null,
+      phoneNumber: '+15555550142',
+    };
+
+    test('is published by its number, with no user, in the order it joined', () => {
+      const record = toCallRecordDto(
+        { ...persisted, participants: [alex, added, sam] },
+        null,
+        line,
+        'AGENT',
+      );
+
+      expect(record.participants.map(({ kind }) => kind)).toEqual([
+        'agent',
+        'number',
+        'agent',
+      ]);
+      expect(record.participants[1]).toEqual({
+        kind: 'number',
+        phoneNumber: '+15555550142',
+        joinedAs: 'ADDED',
+        joinedAt: '2026-03-20T00:02:10.000Z',
+      });
+    });
+
+    test('is the same for every role that can see the call', () => {
+      for (const role of ['AGENT', 'SUPERVISOR', 'ADMIN'] as const) {
+        expect(
+          toCallRecordDto(
+            { ...persisted, participants: [added] },
+            null,
+            line,
+            role,
+          ).participants,
+        ).toHaveLength(1);
+      }
+    });
+  });
+
+  test('leaves out a row that names neither a user nor a number', () => {
+    // The subscriber cannot write one; a call that held one is still listed.
+    const nobody = { ...alex, user: null, phoneNumber: null };
+
+    expect(
+      toCallRecordDto(
+        { ...persisted, participants: [alex, nobody, jordan] },
+        null,
+        line,
+        'AGENT',
+      ).participants,
+    ).toMatchObject([{ userId: 'user-1' }, { userId: 'user-2' }]);
+  });
+
+  test('reads a row that names a user as the agent, whatever else it holds', () => {
+    const both = { ...alex, phoneNumber: '+15555550142' };
+
+    expect(
+      toCallRecordDto(
+        { ...persisted, participants: [both] },
+        null,
+        line,
+        'AGENT',
+      ).participants,
+    ).toEqual([
+      {
+        kind: 'agent',
+        userId: 'user-1',
+        name: 'Alex Rivera',
+        joinedAs: 'ANSWERED',
+        joinedAt: '2026-03-20T00:00:05.000Z',
+      },
+    ]);
   });
 
   test('names nobody on a call no agent was on', () => {

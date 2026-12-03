@@ -438,21 +438,27 @@ model Call {
 // Call Participants
 // ============================================
 
-/// An agent who was on a call, one row each time one joined it, in the order
-/// they joined. A teammate who was rung and never answered is not one. There
-/// is no time they left: events can be stored out of order, and that is the
-/// one value such an order would get wrong.
+/// Somebody who was on a call, one row each time one joined it, in the order
+/// they joined: an agent (`userId`), or an outside number the agent on the
+/// call added to it (`phoneNumber`). Exactly one of the two is set; the one
+/// writer, the call event subscriber, takes a type that can hold nothing
+/// else. A teammate or a number that was rung and never answered is not one.
+/// There is no time they left: events can be stored out of order, and that
+/// is the one value such an order would get wrong.
 model CallParticipant {
-  id       String       @id @default(cuid())
-  callId   String       @map("call_id")
-  call     Call         @relation(fields: [callId], references: [id], onDelete: Cascade)
-  userId   String       @map("user_id")
-  user     User         @relation(fields: [userId], references: [id])
-  /// The agent's leg, so an event delivered twice adds no second row; null
-  /// where the event named none.
-  legUuid  String?      @map("leg_uuid")
-  joinedAs CallJoinedAs @map("joined_as")
-  joinedAt DateTime     @map("joined_at")
+  id          String       @id @default(cuid())
+  callId      String       @map("call_id")
+  call        Call         @relation(fields: [callId], references: [id], onDelete: Cascade)
+  userId      String?      @map("user_id")
+  user        User?        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  /// The outside number, as the controller dialed it. A row that has one
+  /// names no user, so it puts the call in nobody's history.
+  phoneNumber String?      @map("phone_number")
+  /// The participant's leg, so an event delivered twice adds no second row;
+  /// null where the event named none.
+  legUuid     String?      @map("leg_uuid")
+  joinedAs    CallJoinedAs @map("joined_as")
+  joinedAt    DateTime     @map("joined_at")
 
   @@unique([callId, legUuid])
   /// The call scope's "calls this agent was on".

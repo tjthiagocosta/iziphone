@@ -63,6 +63,7 @@ const include = {
     select: {
       joinedAs: true,
       joinedAt: true,
+      phoneNumber: true,
       user: { select: { id: true, name: true, email: true } },
     },
   },
@@ -256,11 +257,13 @@ describe('callRoutes', () => {
               name: 'Agent Seven',
               email: 'agent@example.com',
             },
+            phoneNumber: null,
           },
           {
             joinedAs: 'TRANSFERRED',
             joinedAt: new Date('2026-03-20T00:01:40.000Z'),
             user: { id: 'user-2', name: null, email: 'jordan@example.com' },
+            phoneNumber: null,
           },
         ],
       },
@@ -272,12 +275,14 @@ describe('callRoutes', () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().calls[0].participants).toEqual([
       {
+        kind: 'agent',
         userId: 'user-7',
         name: 'Agent Seven',
         joinedAs: 'ANSWERED',
         joinedAt: '2026-03-20T00:00:05.000Z',
       },
       {
+        kind: 'agent',
         userId: 'user-2',
         name: 'jordan@example.com',
         joinedAs: 'TRANSFERRED',
@@ -299,6 +304,7 @@ describe('callRoutes', () => {
               name: 'Agent Seven',
               email: 'agent@example.com',
             },
+            phoneNumber: null,
           },
           {
             joinedAs: 'ADDED',
@@ -308,6 +314,7 @@ describe('callRoutes', () => {
               name: 'Jordan Example',
               email: 'jordan@example.com',
             },
+            phoneNumber: null,
           },
         ],
       },
@@ -318,11 +325,58 @@ describe('callRoutes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.json().calls[0].participants).toContainEqual({
+      kind: 'agent',
       userId: 'user-2',
       name: 'Jordan Example',
       joinedAs: 'ADDED',
       joinedAt: '2026-03-20T00:01:10.000Z',
     });
+  });
+
+  test('names an outside number added to a call by its number, after the agent who added it', async () => {
+    findMany.mockResolvedValue([
+      {
+        ...storedCall,
+        participants: [
+          {
+            joinedAs: 'ANSWERED',
+            joinedAt: new Date('2026-03-20T00:00:05.000Z'),
+            user: {
+              id: 'user-7',
+              name: 'Agent Seven',
+              email: 'agent@example.com',
+            },
+            phoneNumber: null,
+          },
+          {
+            joinedAs: 'ADDED',
+            joinedAt: new Date('2026-03-20T00:01:10.000Z'),
+            user: null,
+            phoneNumber: '+15555550142',
+          },
+        ],
+      },
+    ]);
+    count.mockResolvedValue(1);
+
+    const response = await app.inject({ method: 'GET', url: '/api/calls' });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().calls[0].participants).toEqual([
+      {
+        kind: 'agent',
+        userId: 'user-7',
+        name: 'Agent Seven',
+        joinedAs: 'ANSWERED',
+        joinedAt: '2026-03-20T00:00:05.000Z',
+      },
+      {
+        kind: 'number',
+        phoneNumber: '+15555550142',
+        joinedAs: 'ADDED',
+        joinedAt: '2026-03-20T00:01:10.000Z',
+      },
+    ]);
   });
 
   test('rejects a page size above the maximum', async () => {

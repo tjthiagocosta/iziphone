@@ -17,7 +17,9 @@ the line the call was on.
 A call that was transferred names everyone who handled it in its preview, in
 order: "Inbound · 2:31 · Alex → Jordan". It stays in the inbox of each of
 them, so the agent who answered and handed it over still finds it. A call
-that was not transferred names nobody in its preview.
+that was not transferred names nobody in its preview, and the chain names
+agents only: a teammate or an outside number added to the call was on it
+beside the agent, not after them, and is named on the call's card instead.
 
 An incoming call nobody answered is listed under **Missed**: the caller was
 sent to voicemail, or hung up while it was still ringing, however short the
@@ -29,7 +31,9 @@ The length shown for a call is how long it was talked on: from the moment
 somebody first answered, a teammate on an incoming call or the number you
 dialed on an outgoing one, until the call ended, time on hold and transfers
 included. Ringing does not count: a call nobody answered, one that went to
-voicemail included, was talked on for no time at all.
+voicemail included, was talked on for no time at all. A voicemail's row shows
+the length of the message itself instead, "Voicemail · 0:13", and just
+"Voicemail" until its length is known.
 
 Not every sender is a person with a phone number. Delivery notices, one-time
 codes and alerts arrive from a short code such as 55501, or from a name such as

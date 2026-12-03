@@ -1,5 +1,6 @@
 import {
   type CallParticipantSummary,
+  type CallRecordingSummary,
   callCounterparty,
   callLine,
 } from '@repo/dto';
@@ -138,17 +139,32 @@ function conversationPreview(
   return direction === 'OUTBOUND' ? `You: ${preview}` : preview;
 }
 
+/**
+ * How long a voicemail is: its recording's own length, not the call's. A
+ * call nobody answered has no talk time, so the call's length says nothing
+ * of the message left on it. Null while the recording has no known length,
+ * and for a voicemail no recording was kept of.
+ */
+function voicemailLength(
+  recordings: readonly Pick<CallRecordingSummary, 'context' | 'duration'>[],
+): number | null {
+  const voicemail = recordings.find(
+    (recording) => recording.context === 'VOICEMAIL',
+  );
+  return voicemail?.duration || null;
+}
+
 function callPreview(call: {
   direction: string;
   status: string;
   duration: number | null;
   hasVoicemail: boolean;
+  recordings: readonly CallRecordingSummary[];
   participants: readonly CallParticipantSummary[];
 }): string {
   if (call.hasVoicemail) {
-    return call.duration
-      ? `Voicemail · ${formatDuration(call.duration)}`
-      : 'Voicemail';
+    const length = voicemailLength(call.recordings);
+    return length ? `Voicemail · ${formatDuration(length)}` : 'Voicemail';
   }
 
   if (isMissedCall(call)) {

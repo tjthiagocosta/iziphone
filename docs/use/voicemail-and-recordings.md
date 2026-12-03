@@ -8,7 +8,13 @@ it, and what the messages mean when it is gone.
 A call appears as a card in the conversation with the other party, saying what
 kind of call it was, how long it lasted, and who handled it: "Answered by
 Alex", "Placed by Alex", or, for a call that was transferred, "Answered by
-Alex, transferred to Jordan, then to Sam". A call no agent was on, such as
+Alex, transferred to Jordan, then to Sam". Somebody added to the call reads
+as joining it, a teammate by name and an outside number by the number, in
+the order everybody joined: "Answered by Alex, joined by (555) 010-0142". A
+number that was rung and never answered is not named, nor is a teammate who
+did not pick up. Under the title, the card shows which way the call went: the
+caller's number, then your line, for a call that came in, and your line, then
+the number dialed, for a call an agent placed. A call no agent was on, such as
 an incoming call nobody answered, names nobody. Any audio kept for it — a voicemail
 the caller left, or the recording of the conversation — shows as a player on
 that card. The inbox also has a **Voicemails** tab that lists just the

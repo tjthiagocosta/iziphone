@@ -83,16 +83,21 @@ interface TimelineEntry {
   metadata?: Record<string, unknown>;
 }
 
-/** An agent joining a call, as `call_participants` keeps it. */
-interface Participation {
+/**
+ * Somebody joining a call, as `call_participants` keeps it: an agent, or an
+ * outside number the agent on the call added. Never both and never neither,
+ * and a number has no way onto a call but being added.
+ */
+type Participation = {
   callId: string;
-  userId: string;
-  /** The agent's leg; null where the event names none. */
+  /** The participant's own leg; null where the event names none. */
   legUuid: string | undefined;
-  joinedAs: CallJoinedAs;
   /** The event's time, not the time it was applied. */
   at: Date;
-}
+} & (
+  | { userId: string; joinedAs: CallJoinedAs }
+  | { phoneNumber: string; joinedAs: 'ADDED' }
+);
 
 /** How the timeline tells why nobody answered the call. */
 function missedEntry(
@@ -115,9 +120,9 @@ function missedEntry(
 
 /**
  * Persists the call history the call controller appends to the call event
- * stream: one `Call` row per conversation, the agents who were on it (who
+ * stream: one `Call` row per conversation, who was on it (the agent who
  * placed or answered it, each teammate it was transferred to, and a
- * teammate added to it), a
+ * teammate or an outside number added to it), a
  * `CallEvent` timeline, and the recordings Twilio announces, which
  * `recordings` copies into the media store once the entry has committed.
  * Each entry is applied once, in its own transaction, by the consumer in
@@ -489,8 +494,9 @@ export class CallEventSubscriberService {
   /**
    * The agent on the call added somebody to it, and they joined. A teammate
    * becomes one of the agents on the call, so the call is theirs to see; an
-   * outside number is on the timeline only. The call keeps its agent and
-   * its leg: the agent who added the party still hosts it.
+   * outside number is named on the call as well, by its number and with no
+   * user, so it is in nobody's history because of it. The call keeps its
+   * agent and its leg: the agent who added the party still hosts it.
    */
   private async onPartyAdded(
     store: CallStore,
@@ -503,16 +509,17 @@ export class CallEventSubscriberService {
     const { party } = event;
 
     // Stored whenever the add lands, after the call's end included, as for
-    // a transfer.
-    if (party.kind === 'teammate') {
-      await this.addParticipant(store, {
-        callId: existing.id,
-        userId: party.userId,
-        legUuid: event.legUuid,
-        joinedAs: 'ADDED',
-        at,
-      });
-    }
+    // a transfer. The event is only sent for a party that answered: one that
+    // rang and never joined has none, and so no row.
+    await this.addParticipant(store, {
+      callId: existing.id,
+      legUuid: event.legUuid,
+      joinedAs: 'ADDED',
+      at,
+      ...(party.kind === 'teammate'
+        ? { userId: party.userId }
+        : { phoneNumber: party.phoneNumber }),
+    });
 
     await this.addTimelineEntry(store, {
       callId: existing.id,
@@ -733,9 +740,10 @@ export class CallEventSubscriberService {
   }
 
   /**
-   * One row per agent leg: an event the controller appended twice names the
-   * same leg, and adds nothing the second time. An event that names no leg
-   * is not matched by anything (the controller sends one on all three).
+   * One row per leg, an agent's or an added number's: an event the
+   * controller appended twice names the same leg, and adds nothing the
+   * second time. An event that names no leg is not matched by anything (the
+   * controller sends one on every event a participant comes from).
    */
   private async addParticipant(
     store: CallStore,
@@ -745,7 +753,9 @@ export class CallEventSubscriberService {
       data: [
         {
           callId: participation.callId,
-          userId: participation.userId,
+          userId: 'userId' in participation ? participation.userId : null,
+          phoneNumber:
+            'phoneNumber' in participation ? participation.phoneNumber : null,
           legUuid: participation.legUuid ?? null,
           joinedAs: participation.joinedAs,
           joinedAt: participation.at,

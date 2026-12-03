@@ -49,6 +49,27 @@ describe('buildCallScope', () => {
     expect(JSON.stringify(scope)).not.toContain('joinedAs');
   });
 
+  test('finds a participant by their user alone, so an outside number on a call shows it to nobody', () => {
+    // An outside number added to a call is a participant with no user. The
+    // match is on the user's id, which such a row does not have, and on
+    // nothing a number could satisfy.
+    for (const departmentIds of [[], ['dept-1']]) {
+      const scope = buildCallScope(
+        { id: 'user-2', role: 'AGENT' },
+        departmentIds,
+      );
+
+      expect(scope).toEqual({
+        OR: [
+          { userId: 'user-2' },
+          { participants: { some: { userId: 'user-2' } } },
+          { departmentId: { in: departmentIds } },
+        ],
+      });
+      expect(JSON.stringify(scope)).not.toContain('phoneNumber');
+    }
+  });
+
   test('is one condition, so a lookup can spread it beside another', () => {
     const scope = buildCallScope({ id: 'user-1', role: 'AGENT' }, ['dept-1']);
 

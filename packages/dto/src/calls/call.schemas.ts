@@ -161,12 +161,33 @@ export const CallJoinedAsSchema = z.enum([
  * colleagues know them by, their email when they have no name, and stays
  * after they are deleted.
  */
-export const CallParticipantSummarySchema = z.object({
+const CallAgentParticipantSchema = z.object({
+  kind: z.literal('agent'),
   userId: z.string(),
   name: z.string(),
   joinedAs: CallJoinedAsSchema,
   joinedAt: IsoDateTimeSchema,
 });
+
+/**
+ * An outside number the agent on a call added to it, and that answered. It
+ * has no other way onto a call, so it only ever joined as `ADDED`.
+ */
+const CallNumberParticipantSchema = z.object({
+  kind: z.literal('number'),
+  phoneNumber: z.string(),
+  joinedAs: z.literal('ADDED'),
+  joinedAt: IsoDateTimeSchema,
+});
+
+/**
+ * Somebody who was on a call beside the other party: an agent, or an outside
+ * number an agent added. One or the other, which `kind` says.
+ */
+export const CallParticipantSummarySchema = z.discriminatedUnion('kind', [
+  CallAgentParticipantSchema,
+  CallNumberParticipantSchema,
+]);
 
 /**
  * What the delete route answers: the deletion as it is stored, so a manual
@@ -212,9 +233,10 @@ export const CallRecordSchema = z.object({
    */
   recordings: z.array(CallRecordingSummarySchema),
   /**
-   * Every agent who was on the call, in the order they joined it: who
-   * answered or placed it, then each teammate it was transferred to. Empty
-   * when no agent was on it.
+   * Everybody who was on the call beside the other party, in the order they
+   * joined it: the agent who answered or placed it, then each teammate it
+   * was transferred to and each teammate or outside number added to it.
+   * Empty when nobody was.
    */
   participants: z.array(CallParticipantSummarySchema),
   createdAt: IsoDateTimeSchema,

@@ -1,10 +1,33 @@
-import type { CallJoinedAs } from '@repo/dto';
+import type { CallJoinedAs, CallParticipantSummary } from '@repo/dto';
 import { describe, expect, test } from 'vitest';
 import { callAgentsChain, callAgentsSentence } from './call-agents';
 
-/** Each agent's name stands in for their user id: one name, one person. */
-function on(...agents: Array<[CallJoinedAs, string]>) {
-  return agents.map(([joinedAs, name]) => ({ userId: name, joinedAs, name }));
+const JOINED_AT = '2026-03-20T10:00:00.000Z';
+
+/**
+ * Who was on a call, in the order given. An agent's name stands in for
+ * their user id: one name, one person. A bare string is an outside number
+ * that was added.
+ */
+function on(
+  ...participants: Array<[CallJoinedAs, string] | string>
+): CallParticipantSummary[] {
+  return participants.map((participant) =>
+    typeof participant === 'string'
+      ? {
+          kind: 'number',
+          phoneNumber: participant,
+          joinedAs: 'ADDED',
+          joinedAt: JOINED_AT,
+        }
+      : {
+          kind: 'agent',
+          userId: participant[1],
+          name: participant[1],
+          joinedAs: participant[0],
+          joinedAt: JOINED_AT,
+        },
+  );
 }
 
 describe('callAgentsSentence', () => {
@@ -120,6 +143,66 @@ describe('callAgentsSentence', () => {
     );
   });
 
+  describe('an outside number added to the call', () => {
+    test('is named as joining it, by its number as the card shows numbers', () => {
+      expect(callAgentsSentence(on(['ANSWERED', 'Alex'], '+15555550142'))).toBe(
+        'Answered by Alex, joined by (555) 555-0142',
+      );
+      expect(callAgentsSentence(on(['PLACED', 'Alex'], '+15555550142'))).toBe(
+        'Placed by Alex, joined by (555) 555-0142',
+      );
+    });
+
+    test('is named among teammates in the order everybody joined', () => {
+      expect(
+        callAgentsSentence(
+          on(['ANSWERED', 'Alex'], ['ADDED', 'Jordan'], '+15555550142'),
+        ),
+      ).toBe('Answered by Alex, joined by Jordan, joined by (555) 555-0142');
+      expect(
+        callAgentsSentence(
+          on(
+            ['ANSWERED', 'Alex'],
+            '+15555550142',
+            ['TRANSFERRED', 'Jordan'],
+            ['TRANSFERRED', 'Sam'],
+          ),
+        ),
+      ).toBe(
+        'Answered by Alex, joined by (555) 555-0142, transferred to Jordan, then to Sam',
+      );
+      expect(
+        callAgentsSentence(
+          on(['PLACED', 'Alex'], ['TRANSFERRED', 'Jordan'], '+15555550142'),
+        ),
+      ).toBe('Placed by Alex, transferred to Jordan, joined by (555) 555-0142');
+    });
+
+    test('is named once when it was added, went and was added again', () => {
+      expect(
+        callAgentsSentence(
+          on(['ANSWERED', 'Alex'], '+15555550142', '+15555550142'),
+        ),
+      ).toBe('Answered by Alex, joined by (555) 555-0142');
+    });
+
+    test('is each named when two different numbers were added', () => {
+      expect(
+        callAgentsSentence(
+          on(['ANSWERED', 'Alex'], '+15555550142', '+15555550143'),
+        ),
+      ).toBe(
+        'Answered by Alex, joined by (555) 555-0142, joined by (555) 555-0143',
+      );
+    });
+
+    test('is not credited with answering when the list starts at the add', () => {
+      expect(callAgentsSentence(on('+15555550142'))).toBe(
+        'Joined by (555) 555-0142',
+      );
+    });
+  });
+
   test('says nothing of a call no agent was on', () => {
     expect(callAgentsSentence([])).toBeNull();
   });
@@ -177,6 +260,20 @@ describe('callAgentsChain', () => {
     expect(
       callAgentsChain(on(['ADDED', 'Jordan'], ['TRANSFERRED', 'Sam'])),
     ).toBe('→ Sam');
+  });
+
+  test('leaves out an outside number added to the call, and names agents only', () => {
+    expect(
+      callAgentsChain(on(['ANSWERED', 'Alex'], '+15555550142')),
+    ).toBeNull();
+    expect(
+      callAgentsChain(
+        on(['ANSWERED', 'Alex'], '+15555550142', ['TRANSFERRED', 'Sam']),
+      ),
+    ).toBe('Alex → Sam');
+    expect(callAgentsChain(on('+15555550142', ['TRANSFERRED', 'Sam']))).toBe(
+      '→ Sam',
+    );
   });
 
   test('starts with the arrow when the list starts at a transfer', () => {
