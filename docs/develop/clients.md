@@ -20,7 +20,9 @@ Content-Type: application/json
 { "email": "agent@example.com", "password": "…" }
 ```
 
-Send no `Cookie` and no `Origin` header. A successful sign-in answers `200`
+Send no `Cookie` and no `Origin` header, and leave out `rememberMe`: the auth
+library takes `false` there to start the session with one day to live, not
+180. A successful sign-in answers `200`
 with the user in the body and the session token in a response header:
 
 ```http
@@ -52,9 +54,10 @@ Authorization: Bearer <signed session token>
 
 It is the same session the web app would have: the same user, the same role,
 the same rights on every route, `/api/auth/me` and `/api/auth/jwt-token`
-included. It lasts as a browser session does and is renewed the same way
-while it is used. The session shows in the user's list at `/api/sessions`,
-where they can revoke it like any other.
+included. It lasts as a browser session does: 180 days from its last use, to
+within a day, because a session used a day or more after its last renewal is
+renewed for another 180 days. The session shows in the user's list at
+`/api/sessions`, where they can revoke it like any other.
 
 A `401` means there is no session behind the header: it expired, it was
 revoked (from the session list, by a password reset, or by an admin deleting

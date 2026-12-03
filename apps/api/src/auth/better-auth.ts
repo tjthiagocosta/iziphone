@@ -16,7 +16,18 @@ export interface AuthOptions {
 
 /** The one cost factor in the system; the access-link flow hashes with it too. */
 export const BCRYPT_ROUNDS = 12;
-const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
+/**
+ * How long a session lasts from its last use (to within a day: a session is
+ * renewed when it is used `SESSION_REFRESH_SECONDS` or more after its last
+ * renewal). The library's `expiresIn` sets a new session's expiry, the expiry
+ * a renewal writes, and the cookie's Max-Age alike. It is long because a
+ * phone that is not opened for weeks must stay signed in, or it cannot be
+ * rung. The clock is not what ends a session nobody wants any more: a
+ * sign-out, a revocation from `/api/sessions`, a password set through an
+ * access link, and removing the user do, at once, since every request reads
+ * the session from the database.
+ */
+const SESSION_LIFETIME_SINCE_LAST_USE_SECONDS = 60 * 60 * 24 * 180;
 const SESSION_REFRESH_SECONDS = 60 * 60 * 24;
 const COOKIE_PREFIX = 'iziphone';
 
@@ -60,7 +71,7 @@ export function createAuth(options: AuthOptions) {
     },
 
     session: {
-      expiresIn: SESSION_TTL_SECONDS,
+      expiresIn: SESSION_LIFETIME_SINCE_LAST_USE_SECONDS,
       updateAge: SESSION_REFRESH_SECONDS,
     },
 

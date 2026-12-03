@@ -30,8 +30,10 @@ one on the sign-in page — and no admin ever sets somebody else's password.
 Spending the link signs every other device out, which is also how you get
 somebody off a device they no longer have.
 
-Sign-in is by email and password. Users can review and revoke their own active
-sessions from the app.
+Sign-in is by email and password. A device stays signed in until six months
+after it was last used, and the clock rarely ends a session: signing out,
+revoking it, spending a reset link or deleting the user does, at once. Users
+can review and revoke their own active sessions from the app.
 
 ## Deleting and restoring
 

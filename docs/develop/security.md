@@ -104,9 +104,18 @@ in the API still works there.
 
 | Credential | Issued by | Lasts | Alone, it can |
 | --- | --- | --- | --- |
-| **Session** (the cookie, or the header) | The API, at sign-in | As configured in `apps/api/src/auth/better-auth.ts` (seven days, renewed while in use, at the time of writing) | Everything the user may do in the API, including asking for the next credential |
+| **Session** (the cookie, or the header) | The API, at sign-in | 180 days from its last use: used a day or more after its last renewal, it is renewed for another 180 days (`apps/api/src/auth/better-auth.ts`) | Everything the user may do in the API, including asking for the next credential |
 | **Realtime token** (`GET /api/auth/jwt-token`) | The API, from a session | 10 minutes | Open a socket to the call controller and use its voice routes as that user: read and answer the calls ringing them, ask for a grant to place a call, control a call they are on, read and set availability, and ask for a Twilio token |
 | **Twilio access token** (`GET /api/voice/jwt` on the controller) | The controller, from a realtime token | 1 hour | Register the browser's Voice device and place a call into the controller's TwiML app. It receives no calls, and a call it places does nothing without a single-use grant, which only a live realtime token can get |
+
+The session is long so that a phone nobody opened for weeks is still signed
+in, and so can still be rung; a session in use never expires, and the cookie's
+`Max-Age` is the same 180 days. The clock is therefore not what ends a session
+that is no longer wanted. These do, at once, because every request reads the
+session from the database: a sign-out, revoking it from `/api/sessions`
+(one session, or every one but the current), a password set through an access
+link (which ends every session of that user), and removing the user. See
+[0050. A session lasts six months from its last use](../decisions/0050-a-session-lasts-six-months-from-its-last-use.md).
 
 The realtime token is an HS256 JWT signed with a key derived from
 `BETTER_AUTH_SECRET` (HKDF-SHA256 with a fixed label), not with the secret

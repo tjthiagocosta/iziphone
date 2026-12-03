@@ -62,6 +62,7 @@ would otherwise ask "why not the obvious way?".
 | [0047](0047-the-realtime-token-is-short-and-its-expiry-is-enforced.md) | The realtime token is short and its expiry is enforced | 2026-12-03 |
 | [0048](0048-a-stack-describes-itself.md) | A stack describes itself | 2026-12-03 |
 | [0049](0049-a-device-belongs-to-the-session-that-registered-it.md) | A device belongs to the session that registered it | 2026-12-03 |
+| [0050](0050-a-session-lasts-six-months-from-its-last-use.md) | A session lasts six months from its last use | 2026-12-03 |
 
 ## Writing one
 

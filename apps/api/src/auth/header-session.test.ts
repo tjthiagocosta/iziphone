@@ -219,26 +219,31 @@ describe('the session in a header', () => {
   });
 });
 
+/** A sign-in the way the web app makes it. */
+function signInFromTheApp() {
+  return app.inject({
+    method: 'POST',
+    url: '/api/auth/sign-in/email',
+    headers: { 'content-type': 'application/json', origin: APP_ORIGIN },
+    payload: { email: EMAIL, password: PASSWORD },
+  });
+}
+
+/** The whole `Set-Cookie` line of the session cookie, attributes included. */
+function sessionSetCookie(setCookie: string | string[] | undefined): string {
+  const cookies = Array.isArray(setCookie) ? setCookie : [setCookie ?? ''];
+  const session = cookies.find((cookie) =>
+    cookie.startsWith('iziphone.session_token='),
+  );
+  if (!session) throw new Error('The answer set no session cookie');
+  return session;
+}
+
+function sessionCookieOf(setCookie: string | string[] | undefined): string {
+  return sessionSetCookie(setCookie).split(';')[0] ?? '';
+}
+
 describe('the session in a cookie', () => {
-  /** A sign-in the way the web app makes it. */
-  function signInFromTheApp() {
-    return app.inject({
-      method: 'POST',
-      url: '/api/auth/sign-in/email',
-      headers: { 'content-type': 'application/json', origin: APP_ORIGIN },
-      payload: { email: EMAIL, password: PASSWORD },
-    });
-  }
-
-  function sessionCookieOf(setCookie: string | string[] | undefined): string {
-    const cookies = Array.isArray(setCookie) ? setCookie : [setCookie ?? ''];
-    const session = cookies.find((cookie) =>
-      cookie.startsWith('iziphone.session_token='),
-    );
-    if (!session) throw new Error('The sign-in set no session cookie');
-    return session.split(';')[0] ?? '';
-  }
-
   test('a browser sign-in sets the cookie and is not handed the token', async () => {
     const response = await signInFromTheApp();
 
@@ -299,4 +304,156 @@ describe('the session in a cookie', () => {
     expect(signOut.statusCode).toBe(403);
     expect(memoryDb.session).toHaveLength(1);
   });
+});
+
+describe('how long a session lasts', () => {
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const LIFETIME_SECONDS = 180 * 24 * 60 * 60;
+  const SIGNED_IN_AT = new Date('2026-03-02T14:07:00.000Z');
+
+  /** Signs in one way and answers how that client then uses its session. */
+  const transports = [
+    [
+      'a header',
+      async () => {
+        const token = await headerToken();
+        return () => me(`Bearer ${token}`);
+      },
+    ],
+    [
+      'a cookie',
+      async () => {
+        const cookie = sessionCookieOf(
+          (await signInFromTheApp()).headers['set-cookie'],
+        );
+        return () =>
+          app.inject({
+            method: 'GET',
+            url: '/api/auth/me',
+            headers: { cookie },
+          });
+      },
+    ],
+  ] as const;
+
+  beforeEach(() => {
+    // Only Date is faked: the auth library reads its clock from Date, so this
+    // moves its clock without touching it, and every timer stays real.
+    vi.useFakeTimers({ toFake: ['Date'], now: SIGNED_IN_AT });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function afterSignIn(milliseconds: number): Date {
+    return new Date(SIGNED_IN_AT.getTime() + milliseconds);
+  }
+
+  function theSessionExpiry(): Date {
+    const sessions = memoryDb.session ?? [];
+    expect(sessions).toHaveLength(1);
+    return (sessions[0] as { expiresAt: Date }).expiresAt;
+  }
+
+  test.each(transports)(
+    'a sign-in with %s opens a session that lasts 180 days',
+    async (_transport, signIn) => {
+      const use = await signIn();
+
+      expect((await use()).statusCode).toBe(200);
+      expect(theSessionExpiry()).toEqual(afterSignIn(180 * DAY_MS));
+    },
+  );
+
+  test('the session cookie is kept for 180 days', async () => {
+    const response = await signInFromTheApp();
+
+    expect(sessionSetCookie(response.headers['set-cookie'])).toContain(
+      `Max-Age=${LIFETIME_SECONDS}`,
+    );
+  });
+
+  test.each(transports)(
+    'used with %s more than a day after sign-in, a session lasts 180 days from that use',
+    async (_transport, signIn) => {
+      const use = await signIn();
+      const usedAt = afterSignIn(DAY_MS + 60_000);
+      vi.setSystemTime(usedAt);
+
+      expect((await use()).statusCode).toBe(200);
+      expect(theSessionExpiry()).toEqual(
+        new Date(usedAt.getTime() + 180 * DAY_MS),
+      );
+    },
+  );
+
+  test.each(transports)(
+    'used with %s less than a day after sign-in, a session keeps its expiry',
+    async (_transport, signIn) => {
+      const use = await signIn();
+      vi.setSystemTime(afterSignIn(DAY_MS - 60_000));
+
+      expect((await use()).statusCode).toBe(200);
+      expect(theSessionExpiry()).toEqual(afterSignIn(180 * DAY_MS));
+    },
+  );
+
+  test.each(transports)(
+    'a session not used for 179 days and 23 hours still opens with %s',
+    async (_transport, signIn) => {
+      const use = await signIn();
+      vi.setSystemTime(afterSignIn(180 * DAY_MS - 60 * 60 * 1000));
+
+      expect((await use()).statusCode).toBe(200);
+    },
+  );
+
+  test('a session in use outlives 180 days from its sign-in', async () => {
+    const token = await headerToken();
+
+    vi.setSystemTime(afterSignIn(100 * DAY_MS));
+    expect((await me(`Bearer ${token}`)).statusCode).toBe(200);
+    vi.setSystemTime(afterSignIn(250 * DAY_MS));
+    const response = await me(`Bearer ${token}`);
+
+    expect(response.statusCode).toBe(200);
+    expect(theSessionExpiry()).toEqual(afterSignIn(430 * DAY_MS));
+  });
+
+  test('a renewal sends the browser a cookie kept for 180 more days', async () => {
+    const cookie = sessionCookieOf(
+      (await signInFromTheApp()).headers['set-cookie'],
+    );
+    vi.setSystemTime(afterSignIn(2 * DAY_MS));
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/auth/get-session',
+      headers: { cookie },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(sessionSetCookie(response.headers['set-cookie'])).toContain(
+      `Max-Age=${LIFETIME_SECONDS}`,
+    );
+    expect(theSessionExpiry()).toEqual(afterSignIn(182 * DAY_MS));
+  });
+
+  test.each(transports)(
+    'a session not used for 180 days is refused with %s',
+    async (_transport, signIn) => {
+      const use = await signIn();
+      vi.setSystemTime(afterSignIn(180 * DAY_MS + 1000));
+
+      const response = await use();
+
+      expect(response.statusCode).toBe(401);
+      expect(response.json()).toEqual({
+        error: 'Unauthorized',
+        message: 'Authentication required',
+      });
+      expect(memoryDb.session).toEqual([]);
+    },
+  );
 });
