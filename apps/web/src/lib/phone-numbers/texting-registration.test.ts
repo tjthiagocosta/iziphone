@@ -216,13 +216,12 @@ describe('textingStatus', () => {
   const checked = (
     messagingService: MessagingServiceOption | null,
     texting: { kind: 'unknown' } | null = null,
-  ) =>
-    ({
-      state: 'checked',
-      needsReconnect: [],
-      texting,
-      messagingService,
-    }) as const;
+  ): Parameters<typeof textingStatus>[1] => ({
+    state: 'checked',
+    needsReconnect: [],
+    texting,
+    messagingService,
+  });
 
   test('offers a move for a registered number', () => {
     expect(textingStatus(local, checked(CUSTOMER_CARE))).toEqual({

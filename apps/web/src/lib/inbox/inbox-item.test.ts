@@ -33,6 +33,7 @@ const call: CallRecord = {
   contact: null,
   line: null,
   hasVoicemail: false,
+  recordings: [],
   participants: [],
   createdAt: '2026-03-20T10:00:00.000Z',
   updatedAt: '2026-03-20T10:00:00.000Z',

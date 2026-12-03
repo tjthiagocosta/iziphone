@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true
+  },
+  "exclude": ["node_modules"],
+  "references": [
+    {
+      "path": "../../packages/dto"
+    },
+    {
+      "path": "../../packages/events"
+    }
+  ]
+}

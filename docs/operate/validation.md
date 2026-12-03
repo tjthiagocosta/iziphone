@@ -7,7 +7,7 @@ a checkout is sound, and the commands to run after pulling a new version.
 
 ```bash
 pnpm lint                # Biome: lint + format check
-pnpm typecheck           # tsc in every workspace; the API, the call controller and the packages with their tests (Turbo builds the packages first)
+pnpm typecheck           # tsc in every workspace, test files included (Turbo builds the packages first)
 pnpm test                # Vitest in every workspace (Turbo builds the packages first)
 pnpm check               # all three
 ```

@@ -40,6 +40,7 @@ const call: CallRecord = {
   contact: null,
   line: null,
   hasVoicemail: false,
+  recordings: [],
   participants: [],
   createdAt: '2026-03-20T10:00:00.000Z',
   updatedAt: '2026-03-20T10:00:00.000Z',
@@ -135,7 +136,7 @@ describe('initialInboxState', () => {
 describe('applyCallPage', () => {
   test('moves the offset forward by what the page held', () => {
     const first = applyCallPage(
-      initialInboxState('calls').calls,
+      stateFor('calls').calls,
       callPage(['call-1', 'call-2'], 6),
       'start',
     );
@@ -157,7 +158,7 @@ describe('applyCallPage', () => {
   test('is finished when a page comes back shorter than it asked for', () => {
     expect(
       applyCallPage(
-        initialInboxState('calls').calls,
+        stateFor('calls').calls,
         callPage(['call-1'], 900),
         'start',
       ),
@@ -180,7 +181,7 @@ describe('applyCallPage', () => {
 
   test('holds one copy of a row a shifted page returned twice', () => {
     const first = applyCallPage(
-      initialInboxState('calls').calls,
+      stateFor('calls').calls,
       callPage(['call-1', 'call-2'], 9),
       'start',
     );
@@ -201,7 +202,7 @@ describe('applyCallPage', () => {
 describe('applyConversationPage', () => {
   test('asks for the page after the one it received', () => {
     const first = applyConversationPage(
-      initialInboxState('messages').conversations,
+      stateFor('messages').conversations,
       conversationPage(['conversation-a', 'conversation-b'], 1, 3),
     );
 
@@ -211,7 +212,7 @@ describe('applyConversationPage', () => {
   test('is finished when the next page is past the last one', () => {
     expect(
       applyConversationPage(
-        initialInboxState('messages').conversations,
+        stateFor('messages').conversations,
         conversationPage(['conversation-a'], 1, 1),
       ),
     ).toMatchObject({ page: 2, exhausted: true });
@@ -221,11 +222,7 @@ describe('applyConversationPage', () => {
     const source = { items: [], exhausted: true, page: 4 };
 
     expect(
-      applyConversationPage(
-        source,
-        conversationPage(['conversation-a'], 1, 3),
-        'start',
-      ),
+      applyConversationPage(source, conversationPage(['conversation-a'], 1, 3)),
     ).toMatchObject({ page: 4, exhausted: true });
   });
 });

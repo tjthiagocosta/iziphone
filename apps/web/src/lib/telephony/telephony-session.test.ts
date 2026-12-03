@@ -242,7 +242,7 @@ describe('readsRosterBack', () => {
   });
 
   test('once a call connects, only for one a teammate added the user to or asked them first about', () => {
-    const connects = (rung: typeof offer | null) =>
+    const connects = (rung: Parameters<typeof readsRosterBack>[0]['offer']) =>
       readsRosterBack({
         cause: 'call-connected',
         callStatus: 'connected',
