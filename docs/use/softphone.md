@@ -145,7 +145,10 @@ arrives never answers it by accident. From the keyboard, Tab reaches decline
 and a second Tab reaches answer; Enter or Space then presses the button.
 
 The call rings every tab and device you have signed in, and everybody the
-call is for at the same moment. The ring you hear is played by the page, so a
+call is for at the same moment. A phone you are signed in on that the server
+can ring is rung by a notification, even with no tab open, so you are not
+offline for calls while you have one; whichever of your phone and your tabs
+answers first has the call. The ring you hear is played by the page, so a
 tab you have not clicked or typed in since it loaded shows the call without
 the sound: browsers do not let a page make sound before that.
 

@@ -41,8 +41,8 @@ import type { TelephonyService } from './telephony.service.js';
 /*
  * What the softphone calls directly: a Twilio access token to register the
  * browser, the grant to place an outbound call on, the calls ringing the
- * user and the grant to answer one on (setting aside the call the agent is
- * on, when there is one), and the controls an agent
+ * user, the grant to answer one on (setting aside the call the agent is
+ * on, when there is one) and declining one, and the controls an agent
  * has over a call they are on: hang up, hold, resume a call set aside,
  * transfer (blind, to a teammate's voicemail, or asking the teammate first
  * and then handing the call over, sending it to their voicemail or taking
@@ -90,6 +90,7 @@ export interface VoiceRouteOptions {
     CallFlow,
     | 'grantOutboundCall'
     | 'answerOffer'
+    | 'declineOfferedCall'
     | 'ringingOffersOf'
     | 'holdCall'
     | 'resumeCall'
@@ -268,6 +269,33 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         user.id,
         body.data.setAside,
       )) satisfies AnswerOfferResponse;
+    },
+  );
+
+  // What the socket's `call_reject` does, for a client with no socket: the
+  // same call into the flow, which ends this user's ring and nothing else.
+  // A call that no longer rings them is no error, as the event tells its
+  // sender nothing either.
+  fastify.post<{ Params: { conversationUuid: string } }>(
+    '/api/voice/offers/:conversationUuid/decline',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { conversationUuid } = request.params;
+      // The router matches an empty segment too.
+      if (conversationUuid === '') {
+        return reply.status(400).send({
+          error: 'Bad Request',
+          message: 'The path must name a call',
+        });
+      }
+
+      await flow.declineOfferedCall(conversationUuid, user.id);
+      request.log.info(
+        { userId: user.id, conversationUuid },
+        'Call declined over HTTP',
+      );
+      return reply.status(204).send();
     },
   );
 

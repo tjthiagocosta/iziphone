@@ -69,6 +69,7 @@ function buildFlow() {
       grant: 'an-answer-grant',
       expiresInSeconds: 10,
     })),
+    declineOfferedCall: vi.fn<() => Promise<void>>(async () => undefined),
     ringingOffersOf: vi.fn<() => Promise<IncomingCall[]>>(async () => [
       ringingOffer,
     ]),
@@ -580,6 +581,86 @@ describe('voiceRoutes', () => {
         outcome: 'refused',
         reason: 'on-call-elsewhere',
       });
+    });
+  });
+
+  describe('POST /api/voice/offers/:conversationUuid/decline', () => {
+    const decline = (
+      conversationUuid = 'CAcall1',
+      headers: Record<string, string> = { authorization },
+      payload: Record<string, string> = {},
+    ) =>
+      app.inject({
+        method: 'POST',
+        url: `/api/voice/offers/${conversationUuid}/decline`,
+        headers,
+        payload,
+      });
+
+    test('requires a bearer token', async () => {
+      const response = await decline('CAcall1', {});
+
+      expect(response.statusCode).toBe(401);
+      expect(flow.declineOfferedCall).not.toHaveBeenCalled();
+    });
+
+    test("declines the call for the caller of the request, as the socket's call_reject does", async () => {
+      const response = await decline();
+
+      expect(response.statusCode).toBe(204);
+      expect(response.body).toBe('');
+      expect(flow.declineOfferedCall).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+      );
+    });
+
+    test('takes a request with no body and no content type', async () => {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/voice/offers/CAcall1/decline',
+        headers: { authorization },
+      });
+
+      expect(response.statusCode).toBe(204);
+      expect(flow.declineOfferedCall).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+      );
+    });
+
+    test('is not told whose ring it is by the body', async () => {
+      await decline('CAcall1', { authorization }, { userId: 'user-2' });
+
+      expect(flow.declineOfferedCall).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+      );
+    });
+
+    test('answers 204 for a call that does not ring them, or no longer exists', async () => {
+      const response = await decline('CAnothing');
+
+      expect(response.statusCode).toBe(204);
+      expect(flow.declineOfferedCall).toHaveBeenCalledExactlyOnceWith(
+        'CAnothing',
+        'user-1',
+      );
+    });
+
+    test('answers 400 to a path that names no call', async () => {
+      const response = await decline('');
+
+      expect(response.statusCode).toBe(400);
+      expect(flow.declineOfferedCall).not.toHaveBeenCalled();
+    });
+
+    test('answers 500 when the decline could not be carried out, so the client can try again', async () => {
+      flow.declineOfferedCall.mockRejectedValue(new Error('Redis is away'));
+
+      const response = await decline();
+
+      expect(response.statusCode).toBe(500);
     });
   });
 

@@ -2,10 +2,10 @@ import type { AvailabilityState } from '@repo/dto';
 
 /*
  * Whether a user can be offered a call, from three facts kept apart on
- * purpose: whether a softphone of theirs is connected, whether they turned on
- * do not disturb, and which calls claim them. Every caller asks this one
- * rule, so a department ring, a transfer and the status a softphone shows
- * can never disagree.
+ * purpose: what can ring them (a connected softphone, a signed-in phone),
+ * whether they turned on do not disturb, and which calls claim them. Every
+ * caller asks this one rule, so a department ring, a transfer and the status
+ * a softphone shows can never disagree.
  */
 
 /** A do not disturb that was turned on, as Redis keeps it. */
@@ -29,17 +29,28 @@ export function doNotDisturbInForce(
   return stored.endsAt === null || now < stored.endsAt;
 }
 
-export interface AvailabilityFacts {
+/**
+ * What an offer can ring the user on. Both are always given, so no reader
+ * of availability can leave the phone out.
+ */
+export interface Reach {
   /** How many of the user's softphones are connected. */
   sockets: number;
+  /** Whether they have a phone the stack can ring with a push. */
+  phone: boolean;
+}
+
+export interface AvailabilityFacts {
+  reach: Reach;
   doNotDisturb: boolean;
   /** The calls whose claim on the user has not run out. */
   calls: readonly string[];
 }
 
 /**
- * `available`, or the reason the user cannot take a call: no softphone to
- * ring (`offline`), do not disturb (`dnd`), or another call (`busy`). The
+ * `available`, or the reason the user cannot take a call: nothing to ring,
+ * neither a connected softphone nor a phone (`offline`), do not disturb
+ * (`dnd`), or another call (`busy`). The
  * reasons are checked in that order, so a user who is on a call with do not
  * disturb on is shown as not wanting to be disturbed, which lasts longer.
  *
@@ -56,7 +67,7 @@ export function decideAvailability(
   forCall?: string,
   waitingBehind?: string,
 ): AvailabilityState {
-  if (facts.sockets === 0) {
+  if (facts.reach.sockets === 0 && !facts.reach.phone) {
     return 'offline';
   }
   if (facts.doNotDisturb) {

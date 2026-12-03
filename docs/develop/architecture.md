@@ -305,8 +305,12 @@ pressed first is a courtesy between softphones, and a softphone that never
 joins gives it back when the six seconds are up.
 
 A ring ends by the controller's own rule, in the one write that changes the
-call's state: answered by somebody, declined (`call_reject`), out of time, or
-the call over. A timer set when the ring starts ends it at its deadline, and
+call's state: answered by somebody, declined (`call_reject` on the socket,
+or `POST /api/voice/offers/:conversationUuid/decline` from a client with no
+socket, which makes the same call into the flow and answers 204 whether or
+not the call still rang the user; the client sends no content type, or a
+JSON body `{}`), out of time, or the call over. A decline ends the user's
+ring on all of their devices and nobody else's. A timer set when the ring starts ends it at its deadline, and
 each claim renewal round ends any whose deadline a restart or another
 instance let pass. Every softphone whose ring ended is told
 `call_offer_withdrawn`, so its card goes when the ring does, and
@@ -406,7 +410,25 @@ it.
 **Availability.** A socket says a browser is reachable, not that its user can
 take a call. The controller also keeps each user's do not disturb and the calls
 that claim them (`availability:user:*`, `availability:claims:*`), and one pure
-rule turns the three into available, busy, do not disturb or offline. An offer
+rule turns the three into available, busy, do not disturb or offline. What
+can ring a user is a connected socket or a signed-in phone, so a user with no
+socket is offline only when they have no phone either. The phone fact comes
+from the API: `phones:ringable` (`RINGABLE_PHONES`) is the set of users with a
+phone the stack can ring, which the API rewrites whole every 15 seconds and
+whenever a device is registered or removed, and lets run out after 60. The
+controller only reads it, for a batch of users in one trip, so the fact can
+be a refresh old, and while the API is down no phone counts. An offer that
+reaches a user with a phone also asks the API to ring their phones
+(`POST /internal/phones/ring`, with the offer as the socket gets it), without
+waiting for the answer; a browser and a phone of one user ring together and
+whoever answers first has the call. The controller never holds a device or
+a push token, and nothing is sent to a phone when an offer is withdrawn: a
+phone that woke learns that from its socket or `GET /api/voice/offers`.
+A client with no socket reads its rings, answers and declines over HTTP;
+transfer outcomes, rosters and withdrawals still reach only a connected
+socket, and such a client reads them back or connects
+([0052](../decisions/0052-a-signed-in-phone-makes-its-user-reachable.md)).
+An offer
 claims each user before ringing them, so two calls cannot ring the same free
 person; claims are renewed at start and every 30 seconds for every call still going
 (`telephony:calls`), claimed again if they ran out while the call went on, and

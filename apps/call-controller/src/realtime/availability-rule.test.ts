@@ -4,17 +4,78 @@ import {
   doNotDisturbInForce,
 } from './availability-rule.js';
 
-const free = { sockets: 1, doNotDisturb: false, calls: [] };
+const softphone = { sockets: 1, phone: false };
+const phoneOnly = { sockets: 0, phone: true };
+const both = { sockets: 2, phone: true };
+const nothing = { sockets: 0, phone: false };
+const free = { reach: softphone, doNotDisturb: false, calls: [] };
 
 describe('decideAvailability', () => {
   test('a connected user with no call and no do not disturb is available', () => {
     expect(decideAvailability(free)).toBe('available');
   });
 
-  test('a user with no connected softphone is offline, whatever else is true', () => {
+  test('a user with no connected softphone and no phone is offline, whatever else is true', () => {
     expect(
-      decideAvailability({ sockets: 0, doNotDisturb: true, calls: ['CA1'] }),
+      decideAvailability({
+        reach: nothing,
+        doNotDisturb: true,
+        calls: ['CA1'],
+      }),
     ).toBe('offline');
+  });
+
+  describe('a phone that can be rung', () => {
+    test('makes a user with no connected softphone available', () => {
+      expect(decideAvailability({ ...free, reach: phoneOnly })).toBe(
+        'available',
+      );
+    });
+
+    test('changes nothing for a user who also has a softphone connected', () => {
+      expect(decideAvailability({ ...free, reach: both })).toBe('available');
+    });
+
+    test('does not get past do not disturb', () => {
+      for (const reach of [phoneOnly, both]) {
+        expect(decideAvailability({ ...free, reach, doNotDisturb: true })).toBe(
+          'dnd',
+        );
+        expect(
+          decideAvailability({
+            reach,
+            doNotDisturb: true,
+            calls: ['CA1'],
+          }),
+        ).toBe('dnd');
+      }
+    });
+
+    test('does not get past another call', () => {
+      for (const reach of [phoneOnly, both]) {
+        expect(decideAvailability({ ...free, reach, calls: ['CA1'] })).toBe(
+          'busy',
+        );
+      }
+    });
+
+    test('leaves the call being offered and the call to wait behind as they are', () => {
+      for (const reach of [phoneOnly, both]) {
+        expect(
+          decideAvailability({ ...free, reach, calls: ['CA1'] }, 'CA1'),
+        ).toBe('available');
+        expect(
+          decideAvailability({ ...free, reach, calls: ['CA1'] }, 'CA2', 'CA1'),
+        ).toBe('available');
+        expect(
+          decideAvailability(
+            { ...free, reach, calls: ['CA1', 'CA3'] },
+            'CA2',
+            'CA1',
+          ),
+        ).toBe('busy');
+      }
+    });
   });
 
   test('do not disturb keeps a connected user from calls', () => {
@@ -23,7 +84,11 @@ describe('decideAvailability', () => {
 
   test('do not disturb is the reason given for a user who is also on a call', () => {
     expect(
-      decideAvailability({ sockets: 2, doNotDisturb: true, calls: ['CA1'] }),
+      decideAvailability({
+        reach: { sockets: 2, phone: false },
+        doNotDisturb: true,
+        calls: ['CA1'],
+      }),
     ).toBe('dnd');
   });
 
@@ -61,7 +126,7 @@ describe('decideAvailability', () => {
   test('a call to wait behind does not get past do not disturb', () => {
     expect(
       decideAvailability(
-        { sockets: 1, doNotDisturb: true, calls: ['CA1'] },
+        { reach: softphone, doNotDisturb: true, calls: ['CA1'] },
         'CA2',
         'CA1',
       ),

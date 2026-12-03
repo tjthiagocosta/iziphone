@@ -15,13 +15,15 @@ import {
 /*
  * The availability scripts as Redis runs them, each all at once, on hashes
  * and sorted sets held in memory, with a clock of its own that the test
- * moves: TIME reports it and key expiry follows it.
+ * moves: TIME reports it and key expiry follows it. Plain sets answer
+ * SMISMEMBER, for the users who have a phone.
  */
 
 export function createFakeAvailabilityRedis() {
   const clock = { now: Date.parse('2026-09-23T12:00:00.000Z') };
   const hashes = new Map<string, Map<string, string>>();
   const sortedSets = new Map<string, Map<string, number>>();
+  const sets = new Map<string, Set<string>>();
   const expiresAt = new Map<string, number>();
   let beforeNextClaim: (() => Promise<void>) | undefined;
 
@@ -206,6 +208,9 @@ export function createFakeAvailabilityRedis() {
         return run(values.slice(0, numberOfKeys), values.slice(numberOfKeys));
       },
     ),
+    smismember: vi.fn(async (key: string, ...members: string[]) =>
+      members.map((member) => (sets.get(key)?.has(member) ? 1 : 0)),
+    ),
   };
 
   return {
@@ -213,6 +218,7 @@ export function createFakeAvailabilityRedis() {
     clock,
     hashes,
     sortedSets,
+    sets,
     /** Run something after the next claim was decided and before it is taken, once. */
     beforeNextClaim(hook: () => Promise<void>) {
       beforeNextClaim = hook;

@@ -60,7 +60,10 @@ socket is the ring), the voice and webhook
 routes, the waiting caller's wait route and the ringback tone, and the Redis command and event bridges, `realtime/` the Socket.IO
 server, its auth (a socket is dropped when its token runs out), presence, availability (do not disturb and the sweep that
 turns a timed one off, the per-user call
-claims and the pure rule over them) and the call-ended broadcast, and `health/` the
+claims and the pure rule over them), the reader of which users have a phone
+that can be rung (the API's `phones:ringable` set) and the client that asks
+the API's `/internal/phones/ring` to ring them for an offer, and the
+call-ended broadcast, and `health/` the
 health routes. `calls` never imports `realtime`; `app.ts` passes it in behind
 the `CallRealtime` interface.
 

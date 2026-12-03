@@ -25,20 +25,24 @@ import {
   type MessageActivityRelay,
   startMessageActivityRelay,
 } from './message-activity-relay.js';
+import { createPhoneRinger } from './phone-ringer.js';
 import { PresenceService } from './presence.service.js';
+import { createRingablePhones } from './ringable-phones.js';
 import { createSocketAuthMiddleware } from './socket-auth.js';
 import { registerSocketHandlers } from './socket-handlers.js';
 import { createSocketServer } from './socket-server.js';
 
 /*
  * The softphone side of the service: Socket.IO connections from browsers,
- * who is online, who can take a call, and pushing calls to them.
+ * who is online, who can take a call, and pushing calls to them, on their
+ * sockets and, through the API, to their phones.
  */
 
 export interface Realtime {
   /**
    * Offer a call to those of these users who can take it, claiming each one
    * for it first; resolves to who was offered it and why the others were not.
+   * Those with a phone have it rung through the API, which is not waited for.
    */
   offerCall(
     userIds: string[],
@@ -94,6 +98,8 @@ export interface RealtimeDependencies {
   log: FastifyBaseLogger;
   authSecret: string;
   corsOrigins: string[];
+  /** The API's `/internal` routes, asked to ring the phones of those offered a call. */
+  internalApi: { url: string; token: string };
   onCallRejected(conversationUuid: string, userId: string): Promise<unknown>;
 }
 
@@ -107,6 +113,8 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
   const availability = new AvailabilityService({
     store: new AvailabilityStore(deps.redis),
     presence,
+    phones: createRingablePhones(deps.redis),
+    phoneRinger: createPhoneRinger({ internalApi: deps.internalApi }),
     io: server.io,
     log: deps.log,
   });

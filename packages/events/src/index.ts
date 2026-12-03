@@ -12,6 +12,7 @@ export * from './cache/call-event-stream.js';
 export * from './cache/inbound-catch-up.js';
 export * from './cache/outbound-grant.js';
 export * from './cache/outbound-status-sweep.js';
+export * from './cache/phones.js';
 export * from './cache/retention-sweep.js';
 export * from './cache/ring-order.js';
 export * from './cache/routing.js';

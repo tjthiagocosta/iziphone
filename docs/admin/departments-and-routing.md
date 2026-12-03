@@ -187,7 +187,11 @@ to voicemail as for any call.
 
 A call rings only the members who can take it. A member is left out when:
 
-- **offline**: no softphone of theirs is connected;
+- **offline**: no softphone of theirs is connected and they are signed in on
+  no phone the server can ring. A member signed in on such a phone is rung on
+  it as well, by a notification, and one whose phone is switched off or out
+  of coverage still rings out the full ring duration before the call moves
+  on;
 - **in do not disturb**: they switched it on from the softphone;
 - **busy**: they are already on a call, placing one, or being rung for another.
   A call on hold still counts.

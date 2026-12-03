@@ -1,4 +1,4 @@
-import type { IncomingCall } from '@repo/dto';
+import { type IncomingCall, RING_PHONES_MAX_USERS } from '@repo/dto';
 import { AVAILABILITY } from '@repo/events';
 import { describe, expect, test, vi } from 'vitest';
 import { createFakeAvailabilityRedis } from '../test/fake-availability-redis.js';
@@ -8,7 +8,9 @@ import {
   AvailabilityStore,
   READ_AVAILABILITY_SCRIPT,
 } from './availability-store.js';
+import type { PhoneRinger } from './phone-ringer.js';
 import type { PresenceService } from './presence.service.js';
+import type { RingablePhones } from './ringable-phones.js';
 import type { TypedSocketServer } from './socket-server.js';
 
 const HOUR = 60 * 60_000;
@@ -20,12 +22,16 @@ function callFor(conversationUuid: string): IncomingCall {
   return { conversationUuid, from: '+15555550123', to: '+15555550100' };
 }
 
-/** user-1 has two tabs open, user-2 one, user-3 none. */
+/**
+ * user-1 has two tabs open, user-2 one, user-3 none; nobody has a phone
+ * unless the test names them in `withPhone`, which it may change later.
+ */
 function buildService(
   sockets: Record<string, string[]> = {
     'user-1': ['socket-1a', 'socket-1b'],
     'user-2': ['socket-2'],
   },
+  withPhone: Set<string> = new Set(),
 ) {
   const fake = createFakeAvailabilityRedis();
   const store = new AvailabilityStore(fake.redis);
@@ -50,10 +56,24 @@ function buildService(
       async () => undefined,
     ),
   };
+  const phones = {
+    usersWithPhone: vi.fn<RingablePhones['usersWithPhone']>(
+      async (userIds) =>
+        new Set(userIds.filter((userId) => withPhone.has(userId))),
+    ),
+  };
+  const phoneRinger = {
+    ringPhones: vi.fn<PhoneRinger['ringPhones']>(async ({ userIds }) => ({
+      devices: userIds.length,
+      sent: userIds.length,
+    })),
+  };
   const log = createFakeLogger();
   const service = new AvailabilityService({
     store,
     presence,
+    phones,
+    phoneRinger,
     io: { to } as unknown as Pick<TypedSocketServer, 'to'>,
     log,
   });
@@ -67,6 +87,9 @@ function buildService(
     service,
     store,
     presence,
+    phones,
+    phoneRinger,
+    withPhone,
     to,
     log,
     availabilityEvents,
@@ -293,6 +316,310 @@ describe('AvailabilityService', () => {
 
       expect(offer).toEqual({ offered: ['user-1'], refused: [] });
       expect(offers()).toHaveLength(1);
+    });
+  });
+
+  describe('a phone that can be rung', () => {
+    test('a user with only a phone is offered the call, claimed for it, and rung through the API', async () => {
+      const { service, offers, phoneRinger } = buildService(
+        {},
+        new Set(['user-3']),
+      );
+
+      const offer = await service.offerCall(
+        ['user-3', 'user-4'],
+        callFor('CAcall1'),
+      );
+
+      expect(offer).toEqual({
+        offered: ['user-3'],
+        refused: [{ userId: 'user-4', reason: 'offline' }],
+      });
+      expect(offers()).toEqual([]);
+      expect(phoneRinger.ringPhones).toHaveBeenCalledExactlyOnceWith({
+        userIds: ['user-3'],
+        offeredAt: expect.any(String),
+        call: callFor('CAcall1'),
+      });
+      const offeredAt = phoneRinger.ringPhones.mock.calls[0]?.[0].offeredAt;
+      expect(new Date(offeredAt ?? '').toISOString()).toBe(offeredAt);
+      await expect(
+        service.offerCall(['user-3'], callFor('CAcall2')),
+      ).resolves.toEqual({
+        offered: [],
+        refused: [{ userId: 'user-3', reason: 'busy' }],
+      });
+    });
+
+    test('a user with a softphone and a phone gets the offer on both', async () => {
+      const { service, offers, phoneRinger } = buildService(
+        undefined,
+        new Set(['user-1']),
+      );
+
+      await service.offerCall(['user-1', 'user-2'], callFor('CAcall1'));
+
+      expect(offers()).toEqual([
+        {
+          to: ['socket-1a', 'socket-1b', 'socket-2'],
+          event: 'incoming_call',
+          payload: callFor('CAcall1'),
+        },
+      ]);
+      expect(phoneRinger.ringPhones).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ userIds: ['user-1'] }),
+      );
+    });
+
+    test('do not disturb and another call refuse a user with only a phone as they refuse anybody', async () => {
+      const { service, phoneRinger } = buildService(
+        {},
+        new Set(['user-3', 'user-4']),
+      );
+      await service.setDoNotDisturb('user-3', { doNotDisturb: true });
+      await service.occupy('CAother', ['user-4']);
+
+      await expect(
+        service.offerCall(['user-3', 'user-4'], callFor('CAcall1')),
+      ).resolves.toEqual({
+        offered: [],
+        refused: [
+          { userId: 'user-3', reason: 'dnd' },
+          { userId: 'user-4', reason: 'busy' },
+        ],
+      });
+      expect(phoneRinger.ringPhones).not.toHaveBeenCalled();
+    });
+
+    test('a second call reaches a user with only a phone by the rule it reaches a softphone by', async () => {
+      const { service, phoneRinger } = buildService({}, new Set(['user-3']));
+      await service.occupy('CAcall1', ['user-3']);
+
+      await expect(
+        service.offerCall(['user-3'], callFor('CAcall2'), {
+          waitingBehind: new Map([['user-3', 'CAcall1']]),
+        }),
+      ).resolves.toEqual({ offered: ['user-3'], refused: [] });
+      expect(phoneRinger.ringPhones).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ call: callFor('CAcall2') }),
+      );
+
+      await service.occupy('CAcall3', ['user-3']);
+      await expect(
+        service.offerCall(['user-3'], callFor('CAcall4'), {
+          waitingBehind: new Map([['user-3', 'CAcall1']]),
+        }),
+      ).resolves.toEqual({
+        offered: [],
+        refused: [{ userId: 'user-3', reason: 'busy' }],
+      });
+    });
+
+    test('asks the API once per offer, for every user offered it who has a phone', async () => {
+      const { service, phoneRinger } = buildService(
+        { 'user-1': ['socket-1a'], 'user-2': ['socket-2'] },
+        new Set(['user-1', 'user-3', 'user-4', 'user-5']),
+      );
+      await service.setDoNotDisturb('user-5', { doNotDisturb: true });
+
+      await service.offerCall(
+        ['user-1', 'user-2', 'user-3', 'user-4', 'user-5'],
+        callFor('CAcall1'),
+      );
+
+      expect(phoneRinger.ringPhones).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ userIds: ['user-1', 'user-3', 'user-4'] }),
+      );
+    });
+
+    test('does not ask the API when nobody offered the call has a phone', async () => {
+      const { service, phoneRinger, offers } = buildService();
+
+      await service.offerCall(['user-1', 'user-2'], callFor('CAcall1'));
+
+      expect(offers()).toHaveLength(1);
+      expect(phoneRinger.ringPhones).not.toHaveBeenCalled();
+    });
+
+    test('asks in several requests when more users have a phone than one may name', async () => {
+      const userIds = Array.from(
+        { length: 2 * RING_PHONES_MAX_USERS + 1 },
+        (_, index) => `user-p${index}`,
+      );
+      const { service, phoneRinger } = buildService({}, new Set(userIds));
+
+      const offer = await service.offerCall(userIds, callFor('CAcall1'));
+
+      expect(offer.offered).toEqual(userIds);
+      const batches = phoneRinger.ringPhones.mock.calls.map(
+        ([request]) => request,
+      );
+      expect(batches.map((batch) => batch.userIds)).toEqual([
+        userIds.slice(0, RING_PHONES_MAX_USERS),
+        userIds.slice(RING_PHONES_MAX_USERS, 2 * RING_PHONES_MAX_USERS),
+        userIds.slice(2 * RING_PHONES_MAX_USERS),
+      ]);
+      expect(new Set(batches.map((batch) => batch.offeredAt)).size).toBe(1);
+    });
+
+    test('an API that fails changes nothing about the offer, and is only logged', async () => {
+      const { service, phoneRinger, offers, log } = buildService(
+        undefined,
+        new Set(['user-1', 'user-3']),
+      );
+      phoneRinger.ringPhones.mockRejectedValue(new Error('API answered 503'));
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+
+      try {
+        await expect(
+          service.offerCall(['user-1', 'user-3'], callFor('CAcall1')),
+        ).resolves.toEqual({ offered: ['user-1', 'user-3'], refused: [] });
+        await settle();
+        await settle();
+
+        expect(offers()).toHaveLength(1);
+        expect(log.warn).toHaveBeenCalledWith(
+          expect.objectContaining({
+            conversationUuid: 'CAcall1',
+            userIds: ['user-1', 'user-3'],
+          }),
+          'Failed to ask the API to ring phones for an offered call',
+        );
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
+    test('a logger that throws while reporting the failure still leaves no unhandled rejection', async () => {
+      const { service, phoneRinger, log } = buildService(
+        undefined,
+        new Set(['user-3']),
+      );
+      phoneRinger.ringPhones.mockRejectedValue(new Error('API answered 503'));
+      vi.mocked(log.warn).mockImplementation(() => {
+        throw new Error('The log is gone');
+      });
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+
+      try {
+        await expect(
+          service.offerCall(['user-3'], callFor('CAcall1')),
+        ).resolves.toEqual({ offered: ['user-3'], refused: [] });
+        await settle();
+        await settle();
+
+        expect(log.warn).toHaveBeenCalledWith(
+          expect.objectContaining({ conversationUuid: 'CAcall1' }),
+          'Failed to ask the API to ring phones for an offered call',
+        );
+        expect(unhandled).not.toHaveBeenCalled();
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
+    test('an API that never answers does not hold the offer up', async () => {
+      const { service, phoneRinger, offers } = buildService(
+        undefined,
+        new Set(['user-1', 'user-3']),
+      );
+      phoneRinger.ringPhones.mockReturnValue(new Promise(() => undefined));
+
+      const offer = await Promise.race([
+        service.offerCall(['user-1', 'user-3'], callFor('CAcall1')),
+        new Promise((resolve) => setTimeout(() => resolve('stuck'), 50)),
+      ]);
+
+      expect(offer).toEqual({ offered: ['user-1', 'user-3'], refused: [] });
+      expect(offers()).toHaveLength(1);
+    });
+
+    test('remembers a user offered the call on a phone alone, to tell them when it ends', async () => {
+      const { service, presence, to } = buildService({}, new Set(['user-3']));
+
+      await service.offerCall(['user-3'], callFor('CAcall1'));
+
+      expect(presence.addCallParticipants).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        ['user-3'],
+      );
+      // Still nothing for the sockets: `to([])` would address all of them.
+      expect(to).not.toHaveBeenCalled();
+    });
+
+    test('the transfer picker and the user themselves read a user with only a phone as the offer does', async () => {
+      const { service, withPhone } = buildService({}, new Set(['user-3']));
+
+      await expect(
+        service.availabilityOf(['user-3', 'user-4']),
+      ).resolves.toEqual([
+        { userId: 'user-3', state: 'available', revision: 0 },
+        { userId: 'user-4', state: 'offline', revision: 0 },
+      ]);
+      await expect(service.ownAvailability('user-3')).resolves.toEqual({
+        availability: { userId: 'user-3', state: 'available', revision: 0 },
+        doNotDisturb: false,
+        doNotDisturbUntil: null,
+      });
+
+      withPhone.delete('user-3');
+      await expect(service.availabilityOf(['user-3'])).resolves.toEqual([
+        { userId: 'user-3', state: 'offline', revision: 0 },
+      ]);
+    });
+
+    test('a user with a phone stays free when their last softphone goes away, and keeps their time as free', async () => {
+      const sockets: Record<string, string[]> = { 'user-1': ['socket-1a'] };
+      const { service, store, clock } = buildService(
+        sockets,
+        new Set(['user-1']),
+      );
+      await service.connectionChanged('user-1');
+      const freeSince = clock.now;
+
+      clock.now += 60_000;
+      sockets['user-1'] = [];
+      await service.connectionChanged('user-1');
+
+      await expect(store.read('user-1')).resolves.toMatchObject({
+        revision: 2,
+        availableSince: freeSince,
+      });
+      await expect(service.ownAvailability('user-1')).resolves.toMatchObject({
+        availability: { state: 'available' },
+      });
+    });
+
+    test('a user with only a phone is counted free from the end of their call', async () => {
+      const { service, store, clock } = buildService({}, new Set(['user-3']));
+      await service.offerCall(['user-3'], callFor('CAcall1'));
+      await settle();
+      await expect(store.read('user-3')).resolves.toMatchObject({
+        availableSince: null,
+      });
+
+      clock.now += 60_000;
+      await service.release('CAcall1', ['user-3']);
+
+      await expect(store.read('user-3')).resolves.toMatchObject({
+        availableSince: clock.now,
+      });
+    });
+
+    test('reads who has a phone with the sockets, once for a whole offer', async () => {
+      const { service, phones } = buildService();
+
+      await service.offerCall(['user-1', 'user-2'], callFor('CAcall1'));
+      await settle();
+
+      // One for the offer, one to tell the two they are busy now.
+      expect(phones.usersWithPhone.mock.calls).toEqual([
+        [['user-1', 'user-2']],
+        [['user-1', 'user-2']],
+      ]);
     });
   });
 
@@ -642,11 +969,22 @@ describe('AvailabilityService', () => {
     });
 
     test('two sweeps at once tell the user once', async () => {
-      const { service, availabilityEvents, clock, redis, presence, to, log } =
-        buildService();
+      const {
+        service,
+        availabilityEvents,
+        clock,
+        redis,
+        presence,
+        phones,
+        phoneRinger,
+        to,
+        log,
+      } = buildService();
       const otherInstance = new AvailabilityService({
         store: new AvailabilityStore(redis),
         presence,
+        phones,
+        phoneRinger,
         io: { to } as unknown as Pick<TypedSocketServer, 'to'>,
         log,
       });

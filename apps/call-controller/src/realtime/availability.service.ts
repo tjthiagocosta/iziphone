@@ -3,30 +3,43 @@ import {
   type DoNotDisturb,
   type IncomingCall,
   type OwnAvailabilityResponse,
+  RING_PHONES_MAX_USERS,
   type UnavailableReason,
   type UserAvailability,
 } from '@repo/dto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { CallOffer, CallOfferOptions } from '../calls/index.js';
-import { decideAvailability } from './availability-rule.js';
+import {
+  type AvailabilityFacts,
+  decideAvailability,
+} from './availability-rule.js';
 import type {
   AvailabilityStore,
   StoredAvailability,
 } from './availability-store.js';
+import type { PhoneRinger } from './phone-ringer.js';
 import type { PresenceService } from './presence.service.js';
+import type { RingablePhones } from './ringable-phones.js';
 import type { TypedSocketServer } from './socket-server.js';
 
 /*
- * Who can be offered a call, and offering it: the rule applied to the
- * user's sockets, do not disturb and claims, then the claim taken at the
- * revision the rule was applied to, so that two calls deciding at once
- * cannot both take one free user. A user whose availability changed hears
- * of it on their own softphones, and on nobody else's.
+ * Who can be offered a call, and offering it: the rule applied to what can
+ * ring the user (their sockets and a phone), do not disturb and claims, then
+ * the claim taken at the revision the rule was applied to, so that two calls
+ * deciding at once cannot both take one free user. A user whose availability
+ * changed hears of it on their own softphones, and on nobody else's.
  *
  * The store is always read before the sockets. A softphone connecting or
  * going away moves the revision on once presence has changed, so a decision
  * read the other way round could pair an old connection with the revision
  * that already counts its change, and a claim taken at it would stand.
+ *
+ * Whether a user has a phone is read from a set the API rewrites every few
+ * seconds (`RINGABLE_PHONES`), and it does not move the revision. A decision
+ * can therefore act on a phone fact up to a refresh old: a phone signed out
+ * seconds ago is still offered a call, which rings nothing and runs out its
+ * ring, and one registered seconds ago is not offered it yet. That is
+ * accepted rather than tying the API's writes to the revision.
  */
 
 /**
@@ -40,21 +53,25 @@ export const CLAIM_ATTEMPTS = 5;
 export interface AvailabilityServiceDependencies {
   store: AvailabilityStore;
   presence: Pick<PresenceService, 'socketIdsOf' | 'addCallParticipants'>;
+  phones: RingablePhones;
+  /** Asks the API to ring the phones of users an offer reached. */
+  phoneRinger: PhoneRinger;
   io: Pick<TypedSocketServer, 'to'>;
   log: FastifyBaseLogger;
 }
 
 type ClaimOutcome =
-  | { state: 'available'; socketIds: string[]; added: boolean }
+  | { state: 'available'; socketIds: string[]; phone: boolean; added: boolean }
   | { state: UnavailableReason };
 
 export class AvailabilityService {
   constructor(private readonly deps: AvailabilityServiceDependencies) {}
 
   /**
-   * Offer the call to every connected softphone of those users who can take
-   * it, claiming each one first. A user the call already claims is offered
-   * it again. A user named in `waitingBehind` may be on that one call too.
+   * Offer the call to those users who can take it, claiming each one first:
+   * on every connected softphone of theirs, and by a push to their phones.
+   * A user the call already claims is offered it again. A user named in
+   * `waitingBehind` may be on that one call too.
    */
   async offerCall(
     userIds: string[],
@@ -66,13 +83,13 @@ export class AvailabilityService {
 
     const unique = [...new Set(userIds)];
     const stored = await store.readMany(unique);
-    const sockets = await presence.socketIdsOf(unique);
+    const reach = await this.reachOf(unique);
     const outcomes = await Promise.all(
       stored.map(async (user) => ({
         userId: user.userId,
         outcome: await this.claimIfAvailable(
           user,
-          sockets.get(user.userId) ?? [],
+          reach(user.userId),
           conversationUuid,
           options?.waitingBehind?.get(user.userId),
         ),
@@ -81,6 +98,7 @@ export class AvailabilityService {
 
     const offer: CallOffer = { offered: [], refused: [] };
     const socketIds: string[] = [];
+    const withPhone: string[] = [];
     const claimed: string[] = [];
     for (const { userId, outcome } of outcomes) {
       if (outcome.state !== 'available') {
@@ -89,21 +107,33 @@ export class AvailabilityService {
       }
       offer.offered.push(userId);
       socketIds.push(...outcome.socketIds);
+      if (outcome.phone) {
+        withPhone.push(userId);
+      }
       if (outcome.added) {
         claimed.push(userId);
       }
     }
 
+    // For everybody offered, socket or not: a phone that connects after the
+    // push woke it must still hear that the call ended.
+    if (offer.offered.length > 0) {
+      await presence.addCallParticipants(conversationUuid, offer.offered);
+    }
     // Checked on the sockets, not the users: `to([])` addresses every socket
     // there is, so an empty list must never get as far as the emit.
     if (socketIds.length > 0) {
-      await presence.addCallParticipants(conversationUuid, offer.offered);
       io.to(socketIds).emit('incoming_call', call);
     }
 
-    // Not waited for: the call is dialed as soon as the claims stand, and
-    // telling the claimed users they are busy now is a notice, which reads
-    // their state when it goes out and deals with its own failure.
+    // Neither is waited for: the offer stands as soon as the claims do.
+    // Telling the claimed users they are busy now is a notice, which reads
+    // their state when it goes out and deals with its own failure; a slow or
+    // failing API must never hold up or fail the ring on a softphone.
+    // `ringPhones` logs its own failures; only the logger throwing can get
+    // past it, and then there is nowhere left to report it. Swallowed so a
+    // ring nobody waits for can never become an unhandled rejection.
+    void this.ringPhones(withPhone, call).catch(() => undefined);
     void this.announceAll(claimed);
     return offer;
   }
@@ -160,19 +190,17 @@ export class AvailabilityService {
   async availabilityOf(userIds: string[]): Promise<UserAvailability[]> {
     const unique = [...new Set(userIds)];
     const stored = await this.deps.store.readMany(unique);
-    const sockets = await this.deps.presence.socketIdsOf(unique);
+    const reach = await this.reachOf(unique);
 
-    return stored.map((user) =>
-      availabilityFrom(user, sockets.get(user.userId)?.length ?? 0),
-    );
+    return stored.map((user) => availabilityFrom(user, reach(user.userId)));
   }
 
   async ownAvailability(userId: string): Promise<OwnAvailabilityResponse> {
     const stored = await this.deps.store.read(userId);
-    const sockets = await this.deps.presence.socketIdsOf([userId]);
+    const reach = await this.reachOf([userId]);
 
     return {
-      availability: availabilityFrom(stored, sockets.get(userId)?.length ?? 0),
+      availability: availabilityFrom(stored, reach(userId)),
       doNotDisturb: stored.doNotDisturb !== null,
       doNotDisturbUntil: doNotDisturbUntil(stored),
     };
@@ -243,27 +271,23 @@ export class AvailabilityService {
    */
   private async claimIfAvailable(
     firstRead: StoredAvailability,
-    firstSocketIds: string[],
+    firstReach: UserReach,
     conversationUuid: string,
     waitingBehind?: string,
   ): Promise<ClaimOutcome> {
-    const { store, presence, log } = this.deps;
+    const { store, log } = this.deps;
     const { userId } = firstRead;
     let stored = firstRead;
-    let socketIds = firstSocketIds;
+    let reach = firstReach;
 
     for (let attempt = 1; attempt <= CLAIM_ATTEMPTS; attempt += 1) {
       if (attempt > 1) {
         stored = await store.read(userId);
-        socketIds = (await presence.socketIdsOf([userId])).get(userId) ?? [];
+        reach = (await this.reachOf([userId]))(userId);
       }
 
       const state = decideAvailability(
-        {
-          sockets: socketIds.length,
-          doNotDisturb: stored.doNotDisturb !== null,
-          calls: stored.calls,
-        },
+        factsOf(stored, reach),
         conversationUuid,
         waitingBehind,
       );
@@ -277,7 +301,12 @@ export class AvailabilityService {
         stored.revision,
       );
       if (claim) {
-        return { state, socketIds, added: claim.added };
+        return {
+          state,
+          socketIds: reach.socketIds,
+          phone: reach.phone,
+          added: claim.added,
+        };
       }
     }
 
@@ -286,6 +315,72 @@ export class AvailabilityService {
       'Gave up claiming a user whose availability kept changing; taken for busy',
     );
     return { state: 'busy' };
+  }
+
+  /**
+   * What can ring each of these users now, read after the store (see the
+   * comment at the top): their connected sockets and whether they have a
+   * phone, together in one trip each.
+   */
+  private async reachOf(
+    userIds: string[],
+  ): Promise<(userId: string) => UserReach> {
+    const { presence, phones } = this.deps;
+    const [sockets, withPhone] = await Promise.all([
+      presence.socketIdsOf(userIds),
+      phones.usersWithPhone(userIds),
+    ]);
+    return (userId) => ({
+      socketIds: sockets.get(userId) ?? [],
+      phone: withPhone.has(userId),
+    });
+  }
+
+  /**
+   * Ask the API to ring the phones of these users, who were just offered
+   * the call, as many at a time as one request may name. Nothing waits for
+   * it: a failure is logged and the offer stands on the softphones, and the
+   * phone's ring simply does not come.
+   */
+  private async ringPhones(userIds: string[], call: IncomingCall) {
+    const offeredAt = new Date().toISOString();
+    const batches: string[][] = [];
+    for (
+      let start = 0;
+      start < userIds.length;
+      start += RING_PHONES_MAX_USERS
+    ) {
+      batches.push(userIds.slice(start, start + RING_PHONES_MAX_USERS));
+    }
+
+    await Promise.all(
+      batches.map(async (batch) => {
+        try {
+          const rung = await this.deps.phoneRinger.ringPhones({
+            userIds: batch,
+            offeredAt,
+            call,
+          });
+          this.deps.log.info(
+            {
+              conversationUuid: call.conversationUuid,
+              userIds: batch,
+              ...rung,
+            },
+            'Asked the API to ring phones for an offered call',
+          );
+        } catch (error) {
+          this.deps.log.warn(
+            {
+              err: error,
+              conversationUuid: call.conversationUuid,
+              userIds: batch,
+            },
+            'Failed to ask the API to ring phones for an offered call',
+          );
+        }
+      }),
+    );
   }
 
   /**
@@ -298,19 +393,20 @@ export class AvailabilityService {
       return;
     }
 
-    const { store, presence, io, log } = this.deps;
+    const { store, io, log } = this.deps;
     try {
       const stored = await store.readMany(userIds);
-      const sockets = await presence.socketIdsOf(userIds);
+      const reach = await this.reachOf(userIds);
       await Promise.all(
         stored.map(async (user) => {
-          const socketIds = sockets.get(user.userId) ?? [];
-          const availability = availabilityFrom(user, socketIds.length);
+          const userReach = reach(user.userId);
+          const availability = availabilityFrom(user, userReach);
           await store.recordEligibility(
             user.userId,
             user.revision,
             availability.state === 'available',
           );
+          const { socketIds } = userReach;
           if (socketIds.length > 0) {
             io.to(socketIds).emit('user_availability', {
               ...availability,
@@ -328,17 +424,30 @@ export class AvailabilityService {
   }
 }
 
+/** What can ring one user: the ids of their connected sockets, and a phone. */
+interface UserReach {
+  socketIds: string[];
+  phone: boolean;
+}
+
+function factsOf(
+  stored: StoredAvailability,
+  reach: UserReach,
+): AvailabilityFacts {
+  return {
+    reach: { sockets: reach.socketIds.length, phone: reach.phone },
+    doNotDisturb: stored.doNotDisturb !== null,
+    calls: stored.calls,
+  };
+}
+
 function availabilityFrom(
   stored: StoredAvailability,
-  sockets: number,
+  reach: UserReach,
 ): UserAvailability {
   return {
     userId: stored.userId,
-    state: decideAvailability({
-      sockets,
-      doNotDisturb: stored.doNotDisturb !== null,
-      calls: stored.calls,
-    }),
+    state: decideAvailability(factsOf(stored, reach)),
     revision: stored.revision,
   };
 }

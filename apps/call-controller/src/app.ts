@@ -70,6 +70,7 @@ export async function buildApp(config: ControllerConfig) {
     log: fastify.log,
     authSecret: config.authSecret,
     corsOrigins: config.corsOrigins,
+    internalApi: config.internalApi,
     // The flow is built from this realtime layer, so it is only named here;
     // no softphone can reject a call before both exist.
     onCallRejected: (conversationUuid, userId) =>
