@@ -59,6 +59,8 @@ const StatusQuerySchema = z.object({
   context: field,
 });
 
+const WaitQuerySchema = z.object({ conversationUuid: field });
+
 export type VoiceWebhookFlow = Pick<
   CallFlow,
   | 'startOutboundCall'
@@ -68,11 +70,15 @@ export type VoiceWebhookFlow = Pick<
   | 'handleTranscriptionReady'
   | 'handleConferenceEvent'
   | 'handleCallStatus'
+  | 'waitingSoundOf'
 >;
 
 export interface VoiceWebhookOptions {
   flow: VoiceWebhookFlow;
-  telephony: Pick<TelephonyService, 'buildVoicemailCompletionTwiml'>;
+  telephony: Pick<
+    TelephonyService,
+    'buildVoicemailCompletionTwiml' | 'buildWaitTwiml'
+  >;
 }
 
 export const voiceWebhookRoutes: FastifyPluginAsync<
@@ -202,6 +208,34 @@ export const voiceWebhookRoutes: FastifyPluginAsync<
     }
 
     return reply.status(204).send();
+  });
+
+  // The caller's wait in the conference, asked again at every loop: what
+  // they hear now is chosen from the call as it stands.
+  fastify.post('/webhooks/twilio/voice/wait', async (request, reply) => {
+    const query = WaitQuerySchema.safeParse(request.query);
+    const conversationUuid = query.success
+      ? query.data.conversationUuid
+      : undefined;
+    if (!conversationUuid) {
+      return reply.status(400).send({ error: 'Invalid webhook payload' });
+    }
+
+    return sendTwiml(
+      reply,
+      telephony.buildWaitTwiml(
+        conversationUuid,
+        await flow.waitingSoundOf(conversationUuid).catch((error: unknown) => {
+          // A wait URL that fails leaves the caller's conference half set
+          // up, so the music plays instead and the next pass asks again.
+          request.log.warn(
+            { err: error, conversationUuid },
+            'Could not tell what a waiting caller should hear; playing the hold music',
+          );
+          return 'music' as const;
+        }),
+      ),
+    );
   });
 
   fastify.post(

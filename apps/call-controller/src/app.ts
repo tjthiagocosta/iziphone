@@ -7,6 +7,7 @@ import {
   type ClaimRenewal,
   createCallEventPublisher,
   createTelephonyService,
+  ringbackRoutes,
   startCallCommandSubscriber,
   startClaimRenewal,
   voiceRoutes,
@@ -16,7 +17,7 @@ import type { ControllerConfig } from './config.js';
 import { healthRoutes } from './health/index.js';
 import { redisPlugin } from './infra/index.js';
 import { createRealtime } from './realtime/index.js';
-import { RoutingLookupService } from './routing/index.js';
+import { RingOrderStore, RoutingLookupService } from './routing/index.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -77,6 +78,7 @@ export async function buildApp(config: ControllerConfig) {
   const flow = new CallFlow({
     telephony,
     routing,
+    ringOrders: new RingOrderStore(fastify.redis),
     events,
     realtime,
     log: fastify.log,
@@ -111,6 +113,7 @@ export async function buildApp(config: ControllerConfig) {
     availability: realtime,
   });
   await fastify.register(voiceWebhookRoutes, { flow, telephony });
+  await fastify.register(ringbackRoutes);
 
   return fastify;
 }

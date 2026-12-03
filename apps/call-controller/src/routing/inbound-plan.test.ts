@@ -94,6 +94,65 @@ describe('planInboundCall', () => {
     });
   });
 
+  test('a round-robin department rings in turn, by the rotation of its whole member order', () => {
+    const plan = planInboundCall(
+      {
+        ...department,
+        settings: { ...settings, openHoursRoutingType: 'ROUND_ROBIN' },
+      },
+      now,
+    );
+
+    expect(plan).toEqual({
+      action: 'ring',
+      strategy: 'ROUND_ROBIN',
+      userIds: ['user-a', 'user-b', 'user-c'],
+      rotation: {
+        departmentId: 'dept-1',
+        memberOrder: ['user-a', 'user-b', 'user-c'],
+      },
+      ringDuration: 25,
+      whenNobodyIsAvailable: 'fixed-order-unavailable',
+    });
+  });
+
+  test('a round-robin entry without its department rings from the first member, as a fixed order', () => {
+    expect(
+      planInboundCall(
+        {
+          ...department,
+          departmentId: undefined,
+          settings: { ...settings, openHoursRoutingType: 'ROUND_ROBIN' },
+        },
+        now,
+      ),
+    ).toEqual({
+      action: 'ring',
+      strategy: 'FIXED_ORDER',
+      userIds: ['user-a', 'user-b', 'user-c'],
+      ringDuration: 25,
+      whenNobodyIsAvailable: 'fixed-order-unavailable',
+    });
+  });
+
+  test('a longest-idle department rings in turn, its members given in member order for ties', () => {
+    expect(
+      planInboundCall(
+        {
+          ...department,
+          settings: { ...settings, openHoursRoutingType: 'LONGEST_IDLE' },
+        },
+        now,
+      ),
+    ).toEqual({
+      action: 'ring',
+      strategy: 'LONGEST_IDLE',
+      userIds: ['user-a', 'user-b', 'user-c'],
+      ringDuration: 25,
+      whenNobodyIsAvailable: 'fixed-order-unavailable',
+    });
+  });
+
   test('a closed department goes to voicemail', () => {
     expect(
       planInboundCall({ ...department, settings: closedSettings }, now),
@@ -175,6 +234,37 @@ describe('planInboundCall', () => {
       ).toMatchObject({
         action: 'ring',
         strategy: 'FIXED_ORDER',
+        userIds: ['user-b', 'user-c'],
+      });
+    });
+
+    test('is left out of a round robin, whose rotation still runs over every member', () => {
+      expect(
+        planInboundCall(
+          {
+            ...withInactiveA,
+            settings: { ...settings, openHoursRoutingType: 'ROUND_ROBIN' },
+          },
+          now,
+        ),
+      ).toMatchObject({
+        strategy: 'ROUND_ROBIN',
+        userIds: ['user-b', 'user-c'],
+        rotation: { memberOrder: ['user-a', 'user-b', 'user-c'] },
+      });
+    });
+
+    test('is left out of a longest idle', () => {
+      expect(
+        planInboundCall(
+          {
+            ...withInactiveA,
+            settings: { ...settings, openHoursRoutingType: 'LONGEST_IDLE' },
+          },
+          now,
+        ),
+      ).toMatchObject({
+        strategy: 'LONGEST_IDLE',
         userIds: ['user-b', 'user-c'],
       });
     });

@@ -1,6 +1,9 @@
 import type { FastifyInstance } from 'fastify';
+import twilio from 'twilio';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { RingOrderStore } from '../routing/index.js';
 import { createFakeLogger } from '../test/fake-logger.js';
+import { createFakeRingOrderRedis } from '../test/fake-ring-order-redis.js';
 import { createFakeTelephony } from '../test/fake-telephony.js';
 import { createControllerRouteApp } from '../test/route-test-helpers.js';
 import { CallFlow, type CallRealtime } from './call-flow.js';
@@ -24,12 +27,14 @@ function buildFlow() {
     handleTranscriptionReady: vi.fn(async () => undefined),
     handleConferenceEvent: vi.fn(async () => undefined),
     handleCallStatus: vi.fn(async () => undefined),
+    waitingSoundOf: vi.fn(async () => 'music' as const),
   } satisfies VoiceWebhookFlow;
 }
 
 const telephony = {
   buildVoicemailCompletionTwiml: () =>
     '<Response><Say>Thank you for your message. Goodbye.</Say></Response>',
+  buildWaitTwiml: () => '<Response><Play/><Redirect/></Response>',
 };
 
 describe('voiceWebhookRoutes', () => {
@@ -342,6 +347,7 @@ describe('voiceWebhookRoutes', () => {
       const realFlow = new CallFlow({
         telephony: fake.telephony,
         routing: { lookupByPhone: vi.fn(async () => null) },
+        ringOrders: new RingOrderStore(createFakeRingOrderRedis().redis),
         events: {
           callParticipantStatus: vi.fn(async () => undefined),
           callRecordingReady: vi.fn(async () => undefined),
@@ -549,6 +555,208 @@ describe('voiceWebhookRoutes', () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('text/xml');
     expect(response.body).toContain('Thank you for your message');
+  });
+
+  describe('the caller waiting for an agent', () => {
+    const waitPath = '/webhooks/twilio/voice/wait?conversationUuid=CAcall1';
+    const waitPayload = 'CallSid=CAcall1&ConferenceSid=CFconference1';
+    const ringback =
+      '<Play>https://calls.example.com/audio/ringback.wav</Play>';
+    const holdMusic =
+      '<Play>http://com.twilio.music.classical.s3.amazonaws.com/BusyStrings.mp3</Play>';
+
+    /** An inbound department call ringing user-1, one member at a time. */
+    function ringingCall(overrides: Partial<CallState> = {}): CallState {
+      const state: CallState = {
+        version: 1,
+        conversationUuid: 'CAcall1',
+        conversationName: conversationNameFor('CAcall1'),
+        direction: 'inbound',
+        routingType: 'DEPARTMENT',
+        from: '+15555550101',
+        to: '+15555550102',
+        callerLegUuid: 'CAcall1',
+        agentLegs: {},
+        pendingAgentLegUuids: [],
+        answered: false,
+        voicemail: false,
+        ending: false,
+        createdAt: new Date().toISOString(),
+        ringStrategy: 'ROUND_ROBIN',
+        routingQueue: ['user-1', 'user-2'],
+        ringDuration: 30,
+        ...overrides,
+      };
+      recordRings(state, ['user-1'], 30, new Date());
+      return state;
+    }
+
+    /** The real flow and telephony over a fake Twilio, holding `state`. */
+    async function waitingCaller(
+      state: CallState | null,
+      config: { checkTwilioSignatures?: boolean } = {
+        checkTwilioSignatures: false,
+      },
+      prepare: (
+        fake: ReturnType<typeof createFakeTelephony>,
+      ) => void = () => {},
+    ) {
+      const fake = createFakeTelephony();
+      if (state) {
+        await fake.telephony.createCallState(state);
+      }
+      prepare(fake);
+      const realFlow = new CallFlow({
+        telephony: fake.telephony,
+        routing: { lookupByPhone: vi.fn(async () => null) },
+        ringOrders: new RingOrderStore(createFakeRingOrderRedis().redis),
+        events: {
+          callParticipantStatus: vi.fn(async () => undefined),
+          callRecordingReady: vi.fn(async () => undefined),
+          callTranscriptionReady: vi.fn(async () => undefined),
+          announceCallEnded: vi.fn(async () => undefined),
+        },
+        realtime: {
+          offerCall: vi.fn(async () => ({ offered: [], refused: [] })),
+          occupy: vi.fn(async () => undefined),
+          release: vi.fn(async () => undefined),
+          renew: vi.fn(async () => undefined),
+          trackCallParticipants: vi.fn(async () => undefined),
+          notifyTransferOutcome: vi.fn(async () => undefined),
+          notifyCallParties: vi.fn(async () => undefined),
+          withdrawOffer: vi.fn(async () => undefined),
+        },
+        log: createFakeLogger(),
+        later: vi.fn(),
+      });
+      return createControllerRouteApp(voiceWebhookRoutes, {
+        config,
+        registerOptions: { flow: realFlow, telephony: fake.telephony },
+      });
+    }
+
+    async function waitTwimlOf(state: CallState | null): Promise<string> {
+      const routes = await waitingCaller(state);
+      const response = await routes.inject({
+        method: 'POST',
+        url: waitPath,
+        headers: formHeaders,
+        payload: waitPayload,
+      });
+      await routes.close();
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['content-type']).toContain('text/xml');
+      return response.body;
+    }
+
+    test('rings while the first member is being rung', async () => {
+      const twiml = await waitTwimlOf(ringingCall());
+
+      expect(twiml).toContain(ringback);
+      expect(twiml).not.toContain(holdMusic);
+    });
+
+    test('plays the hold music once the first ring ended and the call moved on', async () => {
+      const twiml = await waitTwimlOf(ringingCall({ firstRingEnded: true }));
+
+      expect(twiml).toContain(holdMusic);
+      expect(twiml).not.toContain(ringback);
+    });
+
+    test.each([
+      ['answered', { answered: true, agentLegs: { CAagent1: 'user-1' } }],
+      ['gone to voicemail', { voicemail: true }],
+      ['ending', { ending: true }],
+    ] as const)(
+      'plays the hold music for a call already %s',
+      async (_case, overrides) => {
+        const twiml = await waitTwimlOf(ringingCall(overrides));
+
+        expect(twiml).toContain(holdMusic);
+      },
+    );
+
+    test('plays the hold music for a call it no longer knows', async () => {
+      await expect(waitTwimlOf(null)).resolves.toContain(holdMusic);
+    });
+
+    test('every answer ends by sending Twilio back to the wait route', async () => {
+      for (const state of [ringingCall(), null]) {
+        const twiml = await waitTwimlOf(state);
+
+        expect(twiml).toMatch(
+          /<Redirect method="POST">https:\/\/calls\.example\.com\/webhooks\/twilio\/voice\/wait\?conversationUuid=CAcall1<\/Redirect><\/Response>$/,
+        );
+      }
+    });
+
+    test('plays the hold music, and asks again, when the call cannot be read', async () => {
+      const routes = await waitingCaller(
+        ringingCall(),
+        { checkTwilioSignatures: false },
+        (fake) => {
+          vi.spyOn(fake.telephony, 'getCallState').mockRejectedValue(
+            new Error('Redis is down'),
+          );
+        },
+      );
+
+      const response = await routes.inject({
+        method: 'POST',
+        url: waitPath,
+        headers: formHeaders,
+        payload: waitPayload,
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain(holdMusic);
+      expect(response.body).toContain(
+        '<Redirect method="POST">https://calls.example.com/webhooks/twilio/voice/wait?conversationUuid=CAcall1</Redirect>',
+      );
+      await routes.close();
+    });
+
+    test('refuses a request that names no call', async () => {
+      const routes = await waitingCaller(ringingCall());
+
+      const response = await routes.inject({
+        method: 'POST',
+        url: '/webhooks/twilio/voice/wait',
+        headers: formHeaders,
+        payload: waitPayload,
+      });
+
+      expect(response.statusCode).toBe(400);
+      await routes.close();
+    });
+
+    test('answers only a request Twilio signed', async () => {
+      const routes = await waitingCaller(ringingCall(), {});
+      const signature = twilio.getExpectedTwilioSignature(
+        'not-a-real-twilio-token',
+        `https://calls.example.com${waitPath}`,
+        { CallSid: 'CAcall1', ConferenceSid: 'CFconference1' },
+      );
+      const send = (headers: Record<string, string>) =>
+        routes.inject({
+          method: 'POST',
+          url: waitPath,
+          headers: { ...formHeaders, ...headers },
+          payload: waitPayload,
+        });
+
+      const unsigned = await send({});
+      const forged = await send({
+        'x-twilio-signature': 'bm90LWEtc2lnbmF0dXJl',
+      });
+      const signed = await send({ 'x-twilio-signature': signature });
+
+      expect(unsigned.statusCode).toBe(403);
+      expect(forged.statusCode).toBe(403);
+      expect(signed.statusCode).toBe(200);
+      expect(signed.body).toContain(ringback);
+      await routes.close();
+    });
   });
 
   test('requires a Twilio signature unless the check is turned off, even in development', async () => {

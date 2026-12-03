@@ -48,12 +48,12 @@ them into the `/api/user`, `/api/admin` and `/internal` groups.
 `apps/call-controller/src` follows the same shape: `config.ts` validates the
 environment once at startup, `infra/` holds Redis and Twilio signature
 validation, `routing/` the cache lookup with its API fallback, business hours
-and the pure inbound call plan, `calls/` the call state in Redis, the Twilio
+and the pure inbound call plan, the ring orders and their Redis store, `calls/` the call state in Redis, the Twilio
 telephony service, the call flow the webhooks drive, the pure rules of a
 softphone's ring (`ring.ts`: no call is placed to ring a softphone, for a
 call from outside or for a transfer, an ask or an add; the offer on the
 socket is the ring), the voice and webhook
-routes and the Redis command and event bridges, `realtime/` the Socket.IO
+routes, the waiting caller's wait route and the ringback tone, and the Redis command and event bridges, `realtime/` the Socket.IO
 server, its auth, presence, availability (do not disturb and the sweep that
 turns a timed one off, the per-user call
 claims and the pure rule over them) and the call-ended broadcast, and `health/` the

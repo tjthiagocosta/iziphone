@@ -130,8 +130,9 @@ you shows it.
 Decline means "not me", never "hang up on them". On a call to a department that
 rings everybody at once, your teammates keep ringing and the caller only reaches
 voicemail once the last of you has declined or let it ring out; on a department
-that rings in a fixed order, declining passes the call to the next person
-immediately instead of making the caller wait out your ring. Declining does not
+that rings one person at a time (in a fixed order, round robin or longest
+idle), declining passes the call to the next person immediately instead of
+making the caller wait out your ring. Declining does not
 take you off the phone: the next call still rings you. See
 [Departments and routing](../admin/departments-and-routing.md#what-a-decline-does).
 

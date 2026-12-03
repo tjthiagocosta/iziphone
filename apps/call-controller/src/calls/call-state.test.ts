@@ -8,8 +8,10 @@ import {
   parseConversationName,
   participantOfLeg,
   removeLeg,
+  talkersOf,
   talkTimeOf,
   usersLetGo,
+  usersWhoStoppedTalking,
 } from './call-state.js';
 
 function buildState(overrides: Partial<CallState> = {}): CallState {
@@ -334,6 +336,107 @@ describe('usersLetGo', () => {
     const answered = buildState({ activeAgentUserId: 'user-1' });
 
     expect(usersLetGo(answered, { ...answered, held: true })).toEqual([]);
+  });
+});
+
+describe('talkersOf', () => {
+  test('names everybody whose leg joined, and not a call to answer still on its way', () => {
+    expect(talkersOf(buildState())).toEqual(['user-1']);
+  });
+
+  test('names the agent who placed a call once the number answered, not while it rings out', () => {
+    const dialing = buildState({
+      direction: 'outbound',
+      routingType: 'OUTBOUND',
+      answered: false,
+      agentLegs: { CAagent1: 'user-1' },
+      pendingAgentLegUuids: [],
+    });
+
+    expect(talkersOf(dialing)).toEqual([]);
+    expect(talkersOf({ ...dialing, answered: true })).toEqual(['user-1']);
+  });
+
+  test('names a teammate who was added once they joined, not while they ring', () => {
+    const ringing = buildState({
+      addition: {
+        id: 'add-1',
+        party: { kind: 'teammate', userId: 'user-3' },
+        addedBy: 'user-1',
+        stage: 'ringing',
+      },
+    });
+    const joined = buildState({
+      addition: {
+        id: 'add-1',
+        party: { kind: 'teammate', userId: 'user-3' },
+        addedBy: 'user-1',
+        stage: 'joined',
+        legUuid: 'CAadded3',
+        joinedAt: '2026-09-08T12:01:00.000Z',
+      },
+    });
+
+    expect(talkersOf(ringing)).toEqual(['user-1']);
+    expect(talkersOf(joined)).toEqual(['user-1', 'user-3']);
+  });
+
+  test('names nobody on a call that only rang', () => {
+    const ringing = buildState({
+      answered: false,
+      agentLegUuid: undefined,
+      agentLegs: {},
+      pendingAgentLegUuids: [],
+      rings: { 'user-1': { until: '2026-09-08T12:00:30.000Z' } },
+    });
+
+    expect(talkersOf(ringing)).toEqual([]);
+  });
+});
+
+describe('usersWhoStoppedTalking', () => {
+  test('a talking member who leaves has ended their last call', () => {
+    const talking = buildState({ pendingAgentLegUuids: [] });
+    const afterOne: CallState = {
+      ...talking,
+      agentLegs: { CAagent1: 'user-1' },
+    };
+
+    expect(usersWhoStoppedTalking(talking, afterOne)).toEqual(['user-2']);
+  });
+
+  test('the end of the call ends it for everybody talking on it', () => {
+    expect(
+      usersWhoStoppedTalking(buildState({ pendingAgentLegUuids: [] }), null),
+    ).toEqual(['user-1', 'user-2']);
+  });
+
+  test('a ring nobody answered and a call to answer that never joined end no call', () => {
+    const ringing = buildState({
+      answered: false,
+      agentLegUuid: undefined,
+      agentLegs: { CAagent2: 'user-2' },
+      pendingAgentLegUuids: ['CAagent2'],
+      rings: {
+        'user-1': { until: '2026-09-08T12:00:30.000Z' },
+        'user-2': { until: '2026-09-08T12:00:30.000Z' },
+      },
+    });
+    const declined: CallState = {
+      ...ringing,
+      rings: { 'user-2': { until: '2026-09-08T12:00:30.000Z' } },
+    };
+
+    expect(usersWhoStoppedTalking(ringing, declined)).toEqual([]);
+    expect(usersWhoStoppedTalking(ringing, null)).toEqual([]);
+  });
+
+  test('a change that keeps everybody talking ends nobody’s call', () => {
+    const answered = buildState();
+
+    expect(
+      usersWhoStoppedTalking(answered, { ...answered, held: true }),
+    ).toEqual([]);
   });
 });
 

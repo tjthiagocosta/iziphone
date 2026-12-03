@@ -119,10 +119,21 @@ export interface CallState {
    * kept for them; whoever presses meanwhile is told who is answering.
    */
   answering?: { userId: string; until: string };
-  /** Users to ring in order, for FIXED_ORDER departments. */
+  /**
+   * The users an inbound call may ring. In the order they are rung in for a
+   * department that rings one member at a time, decided when the call came
+   * in (`ring-order.ts` in routing).
+   */
   routingQueue?: string[];
   currentQueueIndex?: number;
   ringStrategy?: OpenHoursRoutingType;
+  /**
+   * The first ring of an inbound call ended with nobody answering: the whole
+   * ring of everybody at once, or the first member's of a ring in turn. The
+   * caller waiting heard a ringing tone until then, and hears hold music
+   * from then on (`waitingSoundOf`).
+   */
+  firstRingEnded?: boolean;
   /** Seconds each member rings before their ring is given up on. */
   ringDuration?: number;
   /**
@@ -298,6 +309,42 @@ export function occupantsOf(state: CallState): string[] {
   );
 
   return [...users];
+}
+
+/**
+ * The users talking on the call: once it is answered, everybody whose leg
+ * joined it and has not left, the agent who placed it, a teammate an ask
+ * brought on and one who was added. Nobody talks on a call before it is
+ * answered: not a user whose call to answer has not joined, not one who was
+ * only rung, and not the agent whose placed call is still ringing out.
+ */
+export function talkersOf(state: CallState): string[] {
+  if (!state.answered) {
+    return [];
+  }
+
+  const joined = Object.entries(state.agentLegs)
+    .filter(([legUuid]) => !state.pendingAgentLegUuids.includes(legUuid))
+    .map(([, userId]) => userId);
+  const { addition } = state;
+  const added =
+    addition?.stage === 'joined' && addition.party.kind === 'teammate'
+      ? [addition.party.userId]
+      : [];
+
+  return [...new Set([...joined, ...added])];
+}
+
+/**
+ * Who a change to the call took off it after talking on it: the users whose
+ * last call has just ended. `after` is null when the change ended the call.
+ */
+export function usersWhoStoppedTalking(
+  before: CallState,
+  after: CallState | null,
+): string[] {
+  const stillTalking = new Set(after ? talkersOf(after) : []);
+  return talkersOf(before).filter((userId) => !stillTalking.has(userId));
 }
 
 /**

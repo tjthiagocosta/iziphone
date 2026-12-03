@@ -21,6 +21,7 @@ import {
   ringsWithdrawn,
   ringTimeLeft,
   settleRingsOnAnswer,
+  waitingSoundOf,
 } from './ring.js';
 
 const start = new Date('2026-09-08T12:00:00.000Z');
@@ -330,17 +331,31 @@ describe('afterRingsEnded', () => {
     });
   });
 
-  test('a ring one at a time moves its place in the order on, in the same change', () => {
-    const state = buildState({
-      ringStrategy: 'FIXED_ORDER',
-      routingQueue: ['user-1', 'user-2'],
-      currentQueueIndex: 0,
-    });
-    recordRings(state, ['user-1'], 30, start);
-    endRings(state, ['user-1']);
+  test.each(['FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'] as const)(
+    'a ring one at a time (%s) moves its place in the order on, in the same change',
+    (ringStrategy) => {
+      const state = buildState({
+        ringStrategy,
+        routingQueue: ['user-1', 'user-2'],
+        currentQueueIndex: 0,
+      });
+      recordRings(state, ['user-1'], 30, start);
+      endRings(state, ['user-1']);
 
-    expect(afterRingsEnded(state)).toEqual({ next: 'ring-next' });
-    expect(state.currentQueueIndex).toBe(1);
+      expect(afterRingsEnded(state)).toEqual({ next: 'ring-next' });
+      expect(state.currentQueueIndex).toBe(1);
+    },
+  );
+
+  test('the first ring is over once nobody is left ringing, and not before', () => {
+    const state = ringingState({ ringStrategy: 'SIMULTANEOUS' });
+    endRings(state, ['user-1']);
+    afterRingsEnded(state);
+    expect(state.firstRingEnded).toBeUndefined();
+
+    endRings(state, ['user-2']);
+    afterRingsEnded(state);
+    expect(state.firstRingEnded).toBe(true);
   });
 
   test.each([
@@ -358,6 +373,58 @@ describe('afterRingsEnded', () => {
 
       expect(afterRingsEnded(state)).toEqual({ next: 'none' });
       expect(state.currentQueueIndex).toBe(0);
+    },
+  );
+});
+
+describe('waitingSoundOf', () => {
+  test('a caller hears ringing while the first ring is on, and before it is recorded', () => {
+    expect(waitingSoundOf(buildState({ ringStrategy: 'SIMULTANEOUS' }))).toBe(
+      'ringing',
+    );
+    expect(waitingSoundOf(ringingState({ ringStrategy: 'FIXED_ORDER' }))).toBe(
+      'ringing',
+    );
+  });
+
+  test('a caller hears ringing while somebody is answering the first ring', () => {
+    const state = ringingState({ ringStrategy: 'SIMULTANEOUS' });
+    decideAnswer(state, 'user-1', start);
+
+    expect(waitingSoundOf(state)).toBe('ringing');
+  });
+
+  test('a caller hears the hold music once the first ring ended and the call moved on', () => {
+    const state = buildState({
+      ringStrategy: 'ROUND_ROBIN',
+      routingQueue: ['user-1', 'user-2'],
+      currentQueueIndex: 0,
+    });
+    recordRings(state, ['user-1'], 30, start);
+    endRings(state, ['user-1']);
+    afterRingsEnded(state);
+    recordRings(state, ['user-2'], 30, secondsIn(30));
+
+    expect(waitingSoundOf(state)).toBe('music');
+  });
+
+  test.each([
+    ['answered', answeredState({ ringStrategy: 'SIMULTANEOUS' })],
+    [
+      'in voicemail',
+      buildState({ ringStrategy: 'SIMULTANEOUS', voicemail: true }),
+    ],
+    ['ending', buildState({ ringStrategy: 'SIMULTANEOUS', ending: true })],
+    ['one that never rang anybody', buildState()],
+    [
+      'placed by an agent',
+      buildState({ direction: 'outbound', ringStrategy: 'SIMULTANEOUS' }),
+    ],
+    ['gone', null],
+  ] satisfies [string, CallState | null][])(
+    'a call that is %s is no longer waiting for an agent: the hold music',
+    (_call, state) => {
+      expect(waitingSoundOf(state)).toBe('music');
     },
   );
 });

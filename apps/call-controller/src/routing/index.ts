@@ -8,6 +8,7 @@ export {
   type GreetingProbeOutcome,
   type InboundCallPlan,
   planInboundCall,
+  type RingPlan,
   usableGreetingUrl,
   VOICEMAIL_REASONS,
   type VoicemailGreeting,
@@ -18,6 +19,12 @@ export {
   type OutboundCallPlan,
   planOutboundCall,
 } from './outbound-plan.js';
+export {
+  longestIdleQueue,
+  ringsOneAtATime,
+  roundRobinQueue,
+} from './ring-order.js';
+export { RingOrderStore } from './ring-order-store.js';
 export {
   maskPhoneNumber,
   type RoutingLookupDependencies,

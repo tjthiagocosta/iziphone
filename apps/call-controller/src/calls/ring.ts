@@ -1,6 +1,6 @@
 import { ANSWER_GRANT } from '@repo/events';
 import { z } from 'zod';
-import type { VoicemailReason } from '../routing/index.js';
+import { ringsOneAtATime, type VoicemailReason } from '../routing/index.js';
 import type { CallState } from './call-state.js';
 
 /*
@@ -219,13 +219,15 @@ export type AfterRings =
  * Decide what follows the end of a ring, once `endRings` has taken it out.
  * A ring one at a time has its place in the order moved on here, in the
  * write that ended the ring, so that two ends never ring the same member.
+ * With nobody left ringing, the first ring is over whatever follows.
  */
 export function afterRingsEnded(draft: CallState): AfterRings {
   if (!isRingable(draft) || ringingUsersOf(draft).length > 0) {
     return { next: 'none' };
   }
 
-  if (draft.ringStrategy === 'FIXED_ORDER') {
+  draft.firstRingEnded = true;
+  if (ringsOneAtATime(draft.ringStrategy)) {
     draft.currentQueueIndex = (draft.currentQueueIndex ?? 0) + 1;
     return { next: 'ring-next' };
   }
@@ -243,6 +245,26 @@ export function ringsWithdrawn(
 ): string[] {
   const stillRinging = new Set(after ? ringingUsersOf(after) : []);
   return ringingUsersOf(before).filter((userId) => !stillRinging.has(userId));
+}
+
+/** What a caller waiting in the conference for an agent hears. */
+export type WaitingSound = 'ringing' | 'music';
+
+/**
+ * What the caller of an inbound call that rings softphones hears now while
+ * they wait: a ringing tone while the first ring is on, the hold music once
+ * it ended unanswered and the call moved on. A call that is no longer
+ * waiting for an agent (answered, in voicemail, ending, gone, or never one
+ * that rang anybody) gets the hold music: the ringing tone promises a ring.
+ */
+export function waitingSoundOf(state: CallState | null): WaitingSound {
+  const firstRingIsOn =
+    state !== null &&
+    state.direction === 'inbound' &&
+    state.ringStrategy !== undefined &&
+    isRingable(state) &&
+    !state.firstRingEnded;
+  return firstRingIsOn ? 'ringing' : 'music';
 }
 
 // The answer grant -----------------------------------------------------------

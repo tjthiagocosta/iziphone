@@ -44,7 +44,9 @@ import {
   answerRefusalMessage,
   DEFAULT_RING_SECONDS,
   parseStoredAnswerGrant,
+  type WaitingSound,
 } from './ring.js';
+import { RINGBACK_AUDIO_PATH } from './ringback.js';
 
 /*
  * Twilio and Redis for one call. Twilio is the phone network: legs are
@@ -917,10 +919,16 @@ export class TelephonyService {
 
   // TwiML --------------------------------------------------------------------
 
-  /** Put the leg answering this TwiML into the call's conference. */
+  /**
+   * Put the leg answering this TwiML into the call's conference. A caller
+   * who waits there for an agent to answer waits on the wait route, which
+   * chooses what they hear as the call goes on (`buildWaitTwiml`); anybody
+   * else waits to the hold music.
+   */
   buildConferenceTwiml(
     state: Pick<CallState, 'conversationUuid' | 'conversationName'>,
     participant: CallParticipant,
+    options: { waitsForAnAgent?: boolean } = {},
   ): string {
     const { config } = this.requireVoice();
     const response = new twilio.twiml.VoiceResponse();
@@ -931,8 +939,12 @@ export class TelephonyService {
         startConferenceOnEnter: true,
         endConferenceOnExit: false,
         beep: 'false',
-        waitUrl: config.holdAudioUrl,
-        waitMethod: 'GET',
+        ...(options.waitsForAnAgent
+          ? {
+              waitUrl: this.waitWebhookUrl(state.conversationUuid),
+              waitMethod: 'POST',
+            }
+          : { waitUrl: config.holdAudioUrl, waitMethod: 'GET' }),
         statusCallback: this.statusWebhookUrl(state.conversationUuid, {
           source: 'conference',
         }),
@@ -947,6 +959,30 @@ export class TelephonyService {
         recordingStatusCallbackEvent: [...RECORDING_STATUS_EVENTS],
       },
       state.conversationName,
+    );
+
+    return response.toString();
+  }
+
+  /**
+   * What the caller waiting in the conference hears next: one ring cadence
+   * or one play of the hold music, then back to the wait route to be asked
+   * again. Twilio plays a wait document once and then leaves the caller in
+   * silence, never fetching it again, so every one ends with the redirect
+   * that makes it a loop; it stops when the conference starts.
+   */
+  buildWaitTwiml(conversationUuid: string, sound: WaitingSound): string {
+    const { config } = this.requireVoice();
+    const response = new twilio.twiml.VoiceResponse();
+
+    response.play(
+      sound === 'ringing'
+        ? `${config.webhookBaseUrl}${RINGBACK_AUDIO_PATH}`
+        : config.holdAudioUrl,
+    );
+    response.redirect(
+      { method: 'POST' },
+      this.waitWebhookUrl(conversationUuid),
     );
 
     return response.toString();
@@ -1229,6 +1265,10 @@ export class TelephonyService {
       conversationUuid,
       ...params,
     });
+  }
+
+  private waitWebhookUrl(conversationUuid: string): string {
+    return this.webhookUrl('/webhooks/twilio/voice/wait', { conversationUuid });
   }
 
   private webhookUrl(path: string, params: Record<string, string>): string {

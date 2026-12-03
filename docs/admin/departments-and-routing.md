@@ -113,17 +113,51 @@ The **Routing** tab decides what happens to a call:
 | **Ring all agents simultaneously** | Every available member rings at once; the first to answer takes the call. |
 | **Ring agents in order** (fixed order) | One member at a time, in the order you set, starting with the first member on every call. |
 | **Round robin** | One member at a time, in the order you set, but each call starts with the member after the one the previous call started with, so the first ring takes turns. |
-| **Longest idle** | One member at a time, starting with whoever has been free the longest since their last call. The order you set is not used. |
+| **Longest idle** | One member at a time, starting with whoever has gone the longest since the end of the last call they talked on. The order you set only breaks ties. |
 
 Fixed order and round robin share one member order: **View and edit order**,
 under the chosen option, sets it, and changing it applies to both. Longest
-idle does not offer it.
+idle does not offer it, but still uses the order last saved to break ties.
 
 In the three one-at-a-time orders, each available member is rung once per
 call, for the ring duration, and a member who is on a call, in do not disturb
 or offline is skipped (see below). When the last of them has not answered, the
 call follows the department's fallback: the caller goes to voicemail, as they
 do when nobody answers a ring of all members at once.
+
+**Round robin** keeps its place per department. The first call after the
+order is set starts with the first member, the next call with the second, and
+so on, wrapping round to the first after the last. The turn runs over the
+whole member order: a member who cannot be rung (inactive, offline, busy or in
+do not disturb) is passed over to the next one down, but still uses up their
+turn, so the call after starts with the member after them as usual. Adding or
+removing a member, or saving a new order, starts the turns again from the
+first member. Switching a member active or inactive does not. Two calls that
+arrive at the same moment take different turns.
+
+**Longest idle** looks at the members who can be rung when the call arrives
+and rings first whoever's last call ended the longest ago. A call counts when
+the member talked on it: one they answered, placed and somebody answered, or
+were transferred or added to. A ring they let run out or declined does not
+count, nor does a call they placed that nobody answered, nor the time they
+spent offline or in do not disturb. A member with no call on
+record counts as idle the longest. Members who tie, such as two who have never
+taken a call, are rung in the member order.
+
+Both are kept by the call controller in Redis, like do not disturb. Restarting
+Redis with its data cleared starts round robin again from the first member and
+forgets every member's last call, so for a while longest idle rings in the
+member order. The reasons are in
+[0041. Ring orders, and ringing before the hold music](../decisions/0041-ring-orders-and-ringing-before-the-hold-music.md).
+
+### What the caller hears
+
+While the first member or members are being rung, the caller hears a ringing
+tone. If that ring ends unanswered and the call moves on to the next member,
+the caller hears the hold music until somebody answers or the call goes to
+voicemail. This is the same in every ring order and for a call to a user's
+own number. A call forwarded to an external number keeps its hold music
+throughout.
 
 ### Call waiting
 
@@ -137,7 +171,9 @@ choosing one hides the switch but keeps its value, so choosing ring everyone
 again brings it back as it was. Changing it is in the audit log like the
 other routing settings.
 
-Call waiting rings as a second call once the call controller supports it; until then the setting is stored and shown, and a call that finds every member busy goes to voicemail as described below.
+Call waiting rings as a second call once the call controller supports it;
+until then the setting is stored and shown, and a call that finds every
+member busy goes to voicemail as described below.
 
 ### Who is rung
 
@@ -152,8 +188,8 @@ A call rings only the members who can take it. A member is left out when:
 
 With **all members at once**, everybody else rings. With **fixed order**,
 **round robin** or **longest idle**, the call skips to the next member without
-ringing the one left out. If nobody can
-take it, the caller goes to voicemail at once, as if nobody had answered.
+ringing the one left out. If nobody can take it, the caller goes to voicemail
+at once, as if nobody had answered.
 Nothing holds the caller in a queue, and a busy member is never sent a second
 call.
 
@@ -174,8 +210,9 @@ Declining means "stop ringing me". It never hangs up on the caller:
   keeps ringing. The caller goes to voicemail only once every member who was
   rung has declined or let it ring out.
 - **Fixed order, round robin and longest idle**: the decline moves the call
-  on to the next member straight away, without waiting out the ring duration. After the last member the caller
-  goes to voicemail, exactly as an unanswered ring does.
+  on to the next member straight away, without waiting out the ring duration.
+  After the last member the caller goes to voicemail, exactly as an unanswered
+  ring does.
 
 Declining changes nothing about the member's availability: they are still rung by
 the next call. To stop calls altogether they switch on do not disturb. A decline

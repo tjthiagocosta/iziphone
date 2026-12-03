@@ -271,11 +271,13 @@ it rings and when each ring runs out (`rings`), and each of them is sent the
 offer over the socket as `incoming_call` with `ring: 'offer'`; the softphone
 shows the card and plays a ring it generates itself
 (`apps/web/src/lib/telephony/ringtone.ts`). Ringing everybody at once and a
-user's own line are one ring for everyone; a fixed order is the same ring,
-one member a turn. A member who presses Answer asks the controller for the
-call (`POST /api/voice/offers/:conversationUuid/answer`, always a 200): the
-first to ask gets a single-use grant, kept in Redis for ten seconds
-(`voice:answer-grant:*`), and the call is kept for them for six; anybody else
+user's own line are one ring for everyone; fixed order, round robin and
+longest idle are the same ring, one member a turn, over a queue fixed when
+the call arrives (`routingQueue`). A member who presses Answer asks the
+controller for the call (`POST /api/voice/offers/:conversationUuid/answer`,
+always a 200): the first to ask gets a single-use grant, kept in Redis for
+ten seconds (`voice:answer-grant:*`), and the call is kept for them for six;
+anybody else
 is told `being-answered` and by whom, or `gone` when the call no longer rings
 them. The softphone then places a call through Twilio carrying the grant
 alone, as it does to dial out, and the voice webhook takes the grant back and
@@ -295,6 +297,35 @@ that connects in the middle of one or missed a withdrawal while its socket
 was down. The decisions are pure functions in
 `apps/call-controller/src/calls/ring.ts`. See
 [0035](../decisions/0035-an-inbound-call-rings-by-its-offer.md).
+
+**The ring orders and what the caller hears.** The queue of a one-at-a-time
+ring is decided once, before the call's state is written, by pure functions
+in `apps/call-controller/src/routing/ring-order.ts`, over two kinds of Redis
+key kept by `routing/ring-order-store.ts` (prefixes in `@repo/events`, no
+TTL). Round robin takes the department's turn from
+`ring-order:rotation:<departmentId>`, which holds where the next call starts
+and a fingerprint of the member order it counts over; a different order
+starts again from the first member, and the turn is taken with a
+compare-and-set, so two calls arriving together take different turns.
+Longest idle reads `ring-order:last-call-end:<userId>` for each member it may
+ring; `CallFlow.changeCall` writes it, on Redis's clock, for every user a
+change takes off an answered call they were talking on
+(`usersWhoStoppedTalking` in `call-state.ts`). When either cannot be read,
+the call rings the member order from the first member. An inbound call that
+rings softphones waits in its
+conference on the controller's own wait route
+(`POST /webhooks/twilio/voice/wait`, signed like every webhook) instead of
+the hold music. Its TwiML is one `<Play>` and a `<Redirect>` back to itself,
+so Twilio asks again after each play: the ringback tone while the first ring
+is on, the hold music once it ended unanswered (`firstRingEnded`;
+`waitingSoundOf` in `ring.ts`), and the hold music when the call cannot be
+read. The switch to music waits for the end of a ringback play, at most one
+six-second cadence, and each pass of the hold track is one round trip to the
+route. The tone is a WAV the controller makes once
+and serves at `GET /audio/ringback.wav`, public and outside the signature
+check, like any file a `<Play>` fetches (it is the same for everyone and
+says nothing about a call). See
+[0041](../decisions/0041-ring-orders-and-ringing-before-the-hold-music.md).
 
 **A teammate is rung by the offer too.** A blind transfer, an ask and an
 added teammate ring the teammate the same way, on a call that is already

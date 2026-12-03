@@ -1053,6 +1053,58 @@ describe('TelephonyService', () => {
     expect(twiml).toContain('record="record-from-start"');
   });
 
+  describe('what a caller hears while they wait', () => {
+    const waitUrl =
+      'https://calls.example.com/webhooks/twilio/voice/wait?conversationUuid=CAcall1';
+    const holdMusic =
+      'http://com.twilio.music.classical.s3.amazonaws.com/BusyStrings.mp3';
+
+    test('a caller waiting for an agent waits to the wait route, which this service answers', () => {
+      const { telephony } = createFakeTelephony();
+
+      const twiml = telephony.buildConferenceTwiml(
+        inboundState(),
+        { participantType: 'caller', participantId: '+15555550101' },
+        { waitsForAnAgent: true },
+      );
+
+      expect(twiml).toContain(`waitUrl="${waitUrl}"`);
+      expect(twiml).toContain('waitMethod="POST"');
+      expect(twiml).not.toContain(holdMusic);
+    });
+
+    test('anybody else waits to the hold music, as before', () => {
+      const { telephony } = createFakeTelephony();
+
+      const twiml = telephony.buildConferenceTwiml(inboundState(), {
+        participantType: 'caller',
+        participantId: '+15555550101',
+      });
+
+      expect(twiml).toContain(`waitUrl="${holdMusic}"`);
+      expect(twiml).toContain('waitMethod="GET"');
+    });
+
+    test.each([
+      ['ringing', 'https://calls.example.com/audio/ringback.wav'],
+      ['music', holdMusic],
+    ] as const)(
+      '%s plays its sound once, then asks the wait route again',
+      (sound, audio) => {
+        const { telephony } = createFakeTelephony();
+
+        const twiml = telephony.buildWaitTwiml('CAcall1', sound);
+
+        expect(twiml).toBe(
+          '<?xml version="1.0" encoding="UTF-8"?><Response>' +
+            `<Play>${audio}</Play>` +
+            `<Redirect method="POST">${waitUrl}</Redirect>` +
+            '</Response>',
+        );
+      },
+    );
+  });
+
   test('voicemail TwiML greets, records and labels the recording with its reason', async () => {
     const { telephony } = createFakeTelephony();
 

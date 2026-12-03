@@ -8,8 +8,10 @@ import {
   TELEPHONY,
 } from '@repo/events';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { RingOrderStore } from '../routing/index.js';
 import { e164 } from '../test/e164.js';
 import { createFakeLogger } from '../test/fake-logger.js';
+import { createFakeRingOrderRedis } from '../test/fake-ring-order-redis.js';
 import {
   type CallStateWriteRun,
   createFakeTelephony,
@@ -215,9 +217,12 @@ function buildFlow(
   // The checks the flow set for later, which no test waits for: a test moves
   // the clock and asks for the rings that are due.
   const later = vi.fn<(delayMs: number, work: () => void) => void>();
+  const ringOrderRedis = createFakeRingOrderRedis();
+  const ringOrders = new RingOrderStore(ringOrderRedis.redis);
   const flow = new CallFlow({
     telephony: fake.telephony,
     routing,
+    ringOrders,
     events: publisher,
     realtime,
     log,
@@ -236,6 +241,9 @@ function buildFlow(
     occupyElsewhere,
     lapseClaims,
     log,
+    ringOrders,
+    /** Redis's clock, as the ring orders read it. */
+    ringOrderClock: ringOrderRedis.clock,
     ...fake,
   };
 }
@@ -5978,6 +5986,443 @@ describe('CallFlow', () => {
       expect(events.callEnded).toHaveBeenCalledWith(
         expect.objectContaining({ status: 'failed' }),
       );
+    });
+  });
+
+  describe('ring orders', () => {
+    const members = ['user-1', 'user-2', 'user-3'];
+
+    /** A three-member department that rings one member at a time. */
+    function oneAtATime(
+      openHoursRoutingType: 'FIXED_ORDER' | 'ROUND_ROBIN' | 'LONGEST_IDLE',
+    ): CachedRouting {
+      return {
+        ...department,
+        userIds: members,
+        orderedUsers: members.map((userId, order) => ({ userId, order })),
+        settings: { ...settings, openHoursRoutingType },
+      };
+    }
+
+    /** A caller rings the department, on its own call. */
+    const rings = (flow: CallFlow, conversationUuid: string) =>
+      flow.acceptInboundCall({
+        callSid: conversationUuid,
+        from: caller,
+        to: businessNumber,
+      });
+
+    /** The caller of a call gives up, or hangs up on whoever answered. */
+    const callerHangsUp = (flow: CallFlow, conversationUuid: string) =>
+      flow.handleConferenceEvent({
+        conversationUuid,
+        event: 'participant-leave',
+        legUuid: conversationUuid,
+        participantLabel: 'caller|%2B15555550101|nonce',
+      });
+
+    /** Who the call rings now. */
+    const ringing = async (
+      { telephony }: Pick<FlowContext, 'telephony'>,
+      conversationUuid = 'CAcall1',
+    ) =>
+      Object.keys(
+        (await telephony.getCallState(conversationUuid))?.rings ?? {},
+      );
+
+    test('round robin starts each call one member further on, wrapping round', async () => {
+      const context = buildFlow({
+        routing: oneAtATime('ROUND_ROBIN'),
+        online: members,
+      });
+      const firstRung: string[][] = [];
+
+      for (const call of ['CAcall1', 'CAcall2', 'CAcall3', 'CAcall4']) {
+        await rings(context.flow, call);
+        firstRung.push(await ringing(context, call));
+        await callerHangsUp(context.flow, call);
+      }
+
+      expect(firstRung).toEqual([
+        ['user-1'],
+        ['user-2'],
+        ['user-3'],
+        ['user-1'],
+      ]);
+    });
+
+    test('round robin goes on down the order from where the call started, wrapping round', async () => {
+      const context = buildFlow({
+        routing: oneAtATime('ROUND_ROBIN'),
+        online: members,
+      });
+      await rings(context.flow, 'CAcall0');
+      await callerHangsUp(context.flow, 'CAcall0');
+      await rings(context.flow, 'CAcall1');
+      const rungInTurn = [await ringing(context)];
+
+      await ringsRunOut(context.flow);
+      rungInTurn.push(await ringing(context));
+      await context.flow.declineOfferedCall('CAcall1', 'user-3');
+      rungInTurn.push(await ringing(context));
+
+      expect(rungInTurn).toEqual([['user-2'], ['user-3'], ['user-1']]);
+      expect(context.twilio.redirects()).toHaveLength(0);
+    });
+
+    test('round robin passes over a member who cannot be rung, and still moves the start on', async () => {
+      const context = buildFlow({
+        routing: oneAtATime('ROUND_ROBIN'),
+        online: members,
+      });
+      context.occupyElsewhere('user-1');
+
+      await rings(context.flow, 'CAcall1');
+      const first = await ringing(context, 'CAcall1');
+      await callerHangsUp(context.flow, 'CAcall1');
+      context.lapseClaims();
+      await rings(context.flow, 'CAcall2');
+
+      expect(first).toEqual(['user-2']);
+      // user-1 is free again, but the second call's turn starts at user-2:
+      // the first call took user-1's turn whether or not it could ring them.
+      await expect(ringing(context, 'CAcall2')).resolves.toEqual(['user-2']);
+    });
+
+    test('longest idle rings first whoever ended their last call the longest ago', async () => {
+      holdTheClock();
+      const context = buildFlow({
+        routing: oneAtATime('LONGEST_IDLE'),
+        online: members,
+      });
+      const firstRung: string[][] = [];
+      /** The call rings, the member it rings first answers, and it ends. */
+      const answeredAndEnded = async (call: string) => {
+        await rings(context.flow, call);
+        const [first] = await ringing(context, call);
+        if (!first) throw new Error(`${call} rang nobody`);
+        firstRung.push([first]);
+        await answers(context, first, call);
+        context.ringOrderClock.now += 60_000;
+        await callerHangsUp(context.flow, call);
+      };
+
+      // Nobody has ended a call yet: the member order breaks the tie.
+      await answeredAndEnded('CAcall1');
+      // user-1 has; the others, idle the longest, keep the member order.
+      await answeredAndEnded('CAcall2');
+      await answeredAndEnded('CAcall3');
+      // Everybody has: user-1 ended theirs first.
+      await answeredAndEnded('CAcall4');
+
+      expect(firstRung).toEqual([
+        ['user-1'],
+        ['user-2'],
+        ['user-3'],
+        ['user-1'],
+      ]);
+      const ends = await context.ringOrders.lastCallEnds(members);
+      expect((ends.get('user-2') ?? 0) < (ends.get('user-3') ?? 0)).toBe(true);
+      expect((ends.get('user-3') ?? 0) < (ends.get('user-1') ?? 0)).toBe(true);
+    });
+
+    test('a ring nobody answered and a decline are not a call ended: idleness is from talking', async () => {
+      const context = buildFlow({
+        routing: oneAtATime('LONGEST_IDLE'),
+        online: members,
+      });
+      await rings(context.flow, 'CAcall1');
+      await ringsRunOut(context.flow);
+      await context.flow.declineOfferedCall('CAcall1', 'user-2');
+      await callerHangsUp(context.flow, 'CAcall1');
+
+      await expect(context.ringOrders.lastCallEnds(members)).resolves.toEqual(
+        new Map(),
+      );
+    });
+
+    test('a member who talked on a call they placed is idle from when it ended', async () => {
+      const { flow, ringOrders, ringOrderClock } = await answeredOutboundCall();
+      ringOrderClock.now += 90_000;
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAagent1',
+        legUuid: 'CAagent1',
+        status: 'completed',
+      });
+
+      await expect(ringOrders.lastCallEnds(['user-1'])).resolves.toEqual(
+        new Map([['user-1', ringOrderClock.now]]),
+      );
+    });
+
+    test('round robin rings from the first member when its turn cannot be taken', async () => {
+      const context = buildFlow({
+        routing: oneAtATime('ROUND_ROBIN'),
+        online: members,
+      });
+      await rings(context.flow, 'CAcall0');
+      await callerHangsUp(context.flow, 'CAcall0');
+      vi.spyOn(context.ringOrders, 'takeRoundRobinStart').mockRejectedValue(
+        new Error('Could not take a round-robin turn'),
+      );
+
+      const twiml = await rings(context.flow, 'CAcall1');
+
+      expect(twiml).toContain('<Conference');
+      await expect(ringing(context)).resolves.toEqual(['user-1']);
+      await ringsRunOut(context.flow);
+      await expect(ringing(context)).resolves.toEqual(['user-2']);
+      expect(context.log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationUuid: 'CAcall1',
+          strategy: 'ROUND_ROBIN',
+        }),
+        'Could not read the ring order; ringing the member order from the first member',
+      );
+    });
+
+    test('longest idle rings in the member order when the last calls cannot be read', async () => {
+      const context = buildFlow({
+        routing: oneAtATime('LONGEST_IDLE'),
+        online: members,
+      });
+      // Read, user-1 would ring last.
+      await context.ringOrders.recordCallEnds(['user-1']);
+      vi.spyOn(context.ringOrders, 'lastCallEnds').mockRejectedValue(
+        new Error('Unexpected reply to the last call ends'),
+      );
+
+      const twiml = await rings(context.flow, 'CAcall1');
+
+      expect(twiml).toContain('<Conference');
+      await expect(ringing(context)).resolves.toEqual(['user-1']);
+      expect(context.log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationUuid: 'CAcall1',
+          strategy: 'LONGEST_IDLE',
+        }),
+        'Could not read the ring order; ringing the member order from the first member',
+      );
+    });
+
+    test('a last call end that cannot be recorded is only warned about, and the call still lets everybody go', async () => {
+      const context = await transferringCall();
+      const { flow, realtime, claimsOf, log, ringOrders } = context;
+      vi.spyOn(ringOrders, 'recordCallEnds').mockRejectedValue(
+        new Error('Redis is down'),
+      );
+
+      await callerHangsUp(flow, 'CAcall1');
+
+      expect(ringOrders.recordCallEnds).toHaveBeenCalledWith(['user-1']);
+      expect(log.warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationUuid: 'CAcall1',
+          userIds: ['user-1'],
+        }),
+        'Failed to record when users last ended a call',
+      );
+      // The ring of the teammate the call was handed to is withdrawn, and
+      // nobody is kept on a call that is over.
+      expect(realtime.withdrawOffer).toHaveBeenCalledWith(
+        ['user-2'],
+        'CAcall1',
+      );
+      expect(claimsOf('user-1')).toEqual([]);
+      expect(claimsOf('user-2')).toEqual([]);
+      await expect(
+        context.telephony.getCallState('CAcall1'),
+      ).resolves.toBeNull();
+    });
+
+    test('a call a member placed that nobody answered is not a call they talked on', async () => {
+      const { flow, ringOrders, telephony } = buildFlow();
+      await dialOut(flow);
+      await settle();
+
+      await flow.handleCallStatus({
+        conversationUuid: 'CAagent1',
+        legUuid: 'CAagent1',
+        status: 'completed',
+      });
+
+      await expect(telephony.getCallState('CAagent1')).resolves.toBeNull();
+      await expect(ringOrders.lastCallEnds(['user-1'])).resolves.toEqual(
+        new Map(),
+      );
+    });
+
+    test.each(['ROUND_ROBIN', 'LONGEST_IDLE'] as const)(
+      '%s moves on when a member does not answer or declines, ringing each member once',
+      async (order) => {
+        const context = buildFlow({
+          routing: oneAtATime(order),
+          online: members,
+        });
+        await rings(context.flow, 'CAcall1');
+        const rungInTurn = [await ringing(context)];
+
+        await ringsRunOut(context.flow);
+        rungInTurn.push(await ringing(context));
+        const [second] = rungInTurn[1] ?? [];
+        if (!second) throw new Error('The call did not move on');
+        await context.flow.declineOfferedCall('CAcall1', second);
+        rungInTurn.push(await ringing(context));
+
+        expect(rungInTurn).toEqual([['user-1'], ['user-2'], ['user-3']]);
+        expect(context.realtime.withdrawOffer).toHaveBeenCalledTimes(2);
+        expect(context.twilio.redirects()).toHaveLength(0);
+      },
+    );
+
+    test.each(['FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'] as const)(
+      '%s with nobody left to ring sends the caller to voicemail as one missed call',
+      async (order) => {
+        const context = buildFlow({
+          routing: oneAtATime(order),
+          online: members,
+        });
+        await rings(context.flow, 'CAcall1');
+
+        await ringsRunOut(context.flow);
+        await ringsRunOut(context.flow);
+        expect(context.twilio.redirects()).toHaveLength(0);
+        await ringsRunOut(context.flow);
+
+        expect(context.twilio.redirects()).toEqual([
+          expect.objectContaining({
+            legUuid: 'CAcall1',
+            params: { twiml: expect.stringContaining('<Record') },
+          }),
+        ]);
+        expect(context.events.callMissed).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ reason: 'voicemail' }),
+        );
+      },
+    );
+
+    test.each(['FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'] as const)(
+      '%s with nobody who can be rung answers with the same words at once',
+      async (order) => {
+        const context = buildFlow({ routing: oneAtATime(order), online: [] });
+
+        const twiml = await rings(context.flow, 'CAcall1');
+
+        expect(twiml).toContain('<Record');
+        expect(context.realtime.offerCall).toHaveBeenCalled();
+        expect(context.events.callMissed).toHaveBeenCalledOnce();
+      },
+    );
+
+    test('every one-at-a-time order answers nobody being available with the same words', async () => {
+      const said = await Promise.all(
+        (['FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'] as const).map(
+          async (order) => {
+            const context = buildFlow({
+              routing: oneAtATime(order),
+              online: [],
+            });
+            const twiml = await rings(context.flow, 'CAcall1');
+            return /<Say[^>]*>([^<]*)<\/Say>/.exec(twiml)?.[1];
+          },
+        ),
+      );
+
+      expect(said[0]).toBeDefined();
+      expect(new Set(said).size).toBe(1);
+    });
+  });
+
+  describe('what the caller hears while the call rings', () => {
+    const waitRoute =
+      'waitUrl="https://calls.example.com/webhooks/twilio/voice/wait?conversationUuid=CAcall1"';
+
+    test.each([
+      ['everybody at once', department],
+      [
+        'one member at a time',
+        {
+          ...department,
+          settings: { ...settings, openHoursRoutingType: 'ROUND_ROBIN' },
+        } satisfies CachedRouting,
+      ],
+      ['a member’s own number', directLine],
+    ])(
+      'a call that rings %s waits on the wait route',
+      async (_ring, routing) => {
+        const { flow } = buildFlow({ routing });
+
+        const twiml = await flow.acceptInboundCall({
+          callSid: 'CAcall1',
+          from: caller,
+          to: businessNumber,
+        });
+
+        expect(twiml).toContain(waitRoute);
+        expect(twiml).toContain('waitMethod="POST"');
+      },
+    );
+
+    test('rings until the first ring ends, then plays the hold music while the call moves on', async () => {
+      const { flow } = buildFlow({
+        routing: {
+          ...department,
+          settings: { ...settings, openHoursRoutingType: 'FIXED_ORDER' },
+        },
+      });
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+      const heard = [await flow.waitingSoundOf('CAcall1')];
+
+      await ringsRunOut(flow);
+      heard.push(await flow.waitingSoundOf('CAcall1'));
+
+      expect(heard).toEqual(['ringing', 'music']);
+    });
+
+    test('a decline that ends the first ring turns the ringing into music too', async () => {
+      const { flow } = buildFlow();
+      await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+
+      await flow.declineOfferedCall('CAcall1', 'user-1');
+      await expect(flow.waitingSoundOf('CAcall1')).resolves.toBe('ringing');
+      await flow.declineOfferedCall('CAcall1', 'user-2');
+
+      await expect(flow.waitingSoundOf('CAcall1')).resolves.toBe('music');
+    });
+
+    test('a call forwarded outside waits to the hold music, as before', async () => {
+      const { flow } = buildFlow({
+        routing: {
+          ...department,
+          settings: {
+            ...settings,
+            is24Hours: false,
+            closedHoursRoutingType: 'EXTERNAL_NUMBER',
+            closedHoursExternalNumber: '+15555550150',
+          },
+        },
+      });
+
+      const twiml = await flow.acceptInboundCall({
+        callSid: 'CAcall1',
+        from: caller,
+        to: businessNumber,
+      });
+      await settle();
+
+      expect(twiml).toContain(
+        'waitUrl="http://com.twilio.music.classical.s3.amazonaws.com/BusyStrings.mp3"',
+      );
+      expect(twiml).not.toContain('voice/wait');
     });
   });
 

@@ -14,6 +14,7 @@ export {
 } from './call-flow.js';
 export type { CallState, LegMetadata } from './call-state.js';
 export { type ClaimRenewal, startClaimRenewal } from './claim-renewal.js';
+export { ringbackRoutes } from './ringback.routes.js';
 export {
   createTelephonyService,
   TelephonyService,

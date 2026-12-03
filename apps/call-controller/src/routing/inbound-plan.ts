@@ -4,6 +4,7 @@ import {
   type BusinessHoursStatus,
   checkBusinessHours,
 } from './business-hours.js';
+import { ringsOneAtATime } from './ring-order.js';
 
 /*
  * Why a caller ended up in voicemail. The call controller passes the reason
@@ -100,17 +101,34 @@ export function chooseVoicemailGreeting(
 export type InboundCallPlan =
   | { action: 'voicemail'; reason: 'closed-hours' }
   | { action: 'forward'; phoneNumber: string; ringDuration: number }
+  | RingPlan;
+
+/** Ring the members of the called number's routing. */
+export type RingPlan = {
+  action: 'ring';
+  /**
+   * The members the call may ring, in member order: everybody at once, or
+   * in turn. Round robin and longest idle ring them in an order of their
+   * own (`ring-order.ts`).
+   */
+  userIds: string[];
+  ringDuration: number | undefined;
+  whenNobodyIsAvailable: Extract<
+    VoicemailReason,
+    'user-unavailable' | 'fixed-order-unavailable' | 'no-agents'
+  >;
+} & (
+  | { strategy: Exclude<OpenHoursRoutingType, 'ROUND_ROBIN'> }
   | {
-      action: 'ring';
-      strategy: OpenHoursRoutingType;
-      /** In ring order for FIXED_ORDER; order is irrelevant otherwise. */
-      userIds: string[];
-      ringDuration: number | undefined;
-      whenNobodyIsAvailable: Extract<
-        VoicemailReason,
-        'user-unavailable' | 'fixed-order-unavailable' | 'no-agents'
-      >;
-    };
+      strategy: 'ROUND_ROBIN';
+      /**
+       * The department whose rotation the call takes a turn of, and the
+       * whole member order the rotation runs over, inactive members too, so
+       * that switching one inactive does not move it.
+       */
+      rotation: { departmentId: string; memberOrder: string[] };
+    }
+);
 
 /**
  * Decide what to do with a call to a routed number. Pure: the same routing
@@ -161,20 +179,35 @@ export function planInboundCall(
   const ringable = (userIds: readonly string[]): string[] =>
     rung ? userIds.filter((userId) => rung.has(userId)) : [...userIds];
 
-  if (settings?.openHoursRoutingType === 'FIXED_ORDER') {
+  const strategy = settings?.openHoursRoutingType;
+  if (settings && ringsOneAtATime(strategy)) {
     const ordered = routing.orderedUsers
       ? [...routing.orderedUsers]
           .sort((left, right) => left.order - right.order)
           .map((user) => user.userId)
       : routing.userIds;
-
-    return {
+    const inTurn = {
       action: 'ring',
-      strategy: 'FIXED_ORDER',
       userIds: ringable(ordered),
       ringDuration: settings.ringDuration,
       whenNobodyIsAvailable: 'fixed-order-unavailable',
-    };
+    } as const;
+
+    if (strategy === 'ROUND_ROBIN') {
+      // Without its department there is no rotation to take a turn of, so
+      // the call starts with the first member, as a fixed order does.
+      return routing.departmentId
+        ? {
+            ...inTurn,
+            strategy,
+            rotation: {
+              departmentId: routing.departmentId,
+              memberOrder: ordered,
+            },
+          }
+        : { ...inTurn, strategy: 'FIXED_ORDER' };
+    }
+    return { ...inTurn, strategy };
   }
 
   return {

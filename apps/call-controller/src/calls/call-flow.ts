@@ -21,9 +21,14 @@ import {
 import type { FastifyBaseLogger } from 'fastify';
 import {
   type InboundCallPlan,
+  longestIdleQueue,
   maskPhoneNumber,
   planInboundCall,
+  type RingOrderStore,
+  type RingPlan,
   type RoutingLookupService,
+  ringsOneAtATime,
+  roundRobinQueue,
   usableGreetingUrl,
   type VoicemailReason,
 } from '../routing/index.js';
@@ -67,6 +72,7 @@ import {
   removeLeg,
   talkTimeOf,
   usersLetGo,
+  usersWhoStoppedTalking,
 } from './call-state.js';
 import {
   admitOutboundCall,
@@ -99,6 +105,8 @@ import {
   ringsWithdrawn,
   ringTimeLeft,
   settleRingsOnAnswer,
+  type WaitingSound,
+  waitingSoundOf,
 } from './ring.js';
 import type {
   CallStateChange,
@@ -224,6 +232,14 @@ export type CallFlowTelephony = Pick<
 export interface CallFlowDependencies {
   telephony: CallFlowTelephony;
   routing: Pick<RoutingLookupService, 'lookupByPhone'>;
+  /**
+   * The rotation a round-robin department takes turns in, and when each
+   * user's last call ended, which a longest-idle department rings by.
+   */
+  ringOrders: Pick<
+    RingOrderStore,
+    'takeRoundRobinStart' | 'lastCallEnds' | 'recordCallEnds'
+  >;
   events: CallEventPublisher;
   realtime: CallRealtime;
   log: FastifyBaseLogger;
@@ -584,6 +600,16 @@ export class CallFlow {
   }
 
   /**
+   * What the caller of this call, waiting in its conference for an agent,
+   * should hear now. Twilio asks again at every loop of the wait.
+   */
+  async waitingSoundOf(conversationUuid: string): Promise<WaitingSound> {
+    return waitingSoundOf(
+      await this.deps.telephony.getCallState(conversationUuid),
+    );
+  }
+
+  /**
    * End every ring whose time is up, on every call still going, and move
    * each call on as its routing says. The timer set when a ring starts does
    * this for one call at its deadline; this is the pass that finds a
@@ -660,6 +686,10 @@ export class CallFlow {
     }
 
     const plan = planInboundCall(routed);
+    const ringQueue =
+      plan.action === 'ring'
+        ? await this.ringQueueOf(callSid, plan)
+        : undefined;
     const configuredGreeting = routed.settings?.voicemailGreetingUrl;
     const voicemailGreetingUrl = usableGreetingUrl(configuredGreeting);
     if (configuredGreeting && !voicemailGreetingUrl) {
@@ -684,7 +714,7 @@ export class CallFlow {
         departmentName: routed.departmentName,
         targetUserId: routed.userId,
         targetUserName: routed.userName,
-        routingQueue: plan.action === 'ring' ? plan.userIds : undefined,
+        routingQueue: ringQueue,
         currentQueueIndex: 0,
         ringStrategy: plan.action === 'ring' ? plan.strategy : undefined,
         ringDuration: routed.settings?.ringDuration,
@@ -720,13 +750,14 @@ export class CallFlow {
         // Busy and do-not-disturb members are left out like offline ones,
         // so a line whose people are all taken answers with its fallback
         // at once rather than ringing anybody.
-        const ringing =
-          plan.strategy === 'FIXED_ORDER'
-            ? await this.ringNextInOrder(callSid)
-            : (await this.ringAllAtOnce(state, plan.userIds)).length > 0;
+        const ringing = ringsOneAtATime(plan.strategy)
+          ? await this.ringNextInOrder(callSid)
+          : (await this.ringAllAtOnce(state, ringQueue ?? [])).length > 0;
 
         return ringing
-          ? telephony.buildConferenceTwiml(state, caller)
+          ? telephony.buildConferenceTwiml(state, caller, {
+              waitsForAnAgent: true,
+            })
           : this.voicemailInsteadOfRinging(state, plan.whenNobodyIsAvailable);
       }
     }
@@ -2274,6 +2305,49 @@ export class CallFlow {
   // Ringing ------------------------------------------------------------------
 
   /**
+   * The users an inbound call rings, in the order it rings them when it
+   * rings one at a time. A round-robin call takes its department's next
+   * turn here, so every call that reaches the ring moves the rotation on,
+   * whoever answers and whether anybody does; a longest-idle call orders
+   * its members by their last call once, now, for the whole call. When the
+   * order cannot be read, the call rings the member order from the first
+   * member, as a fixed order would: a caller rung in the wrong order is
+   * better off than one who reaches the voice fallback.
+   */
+  private async ringQueueOf(
+    conversationUuid: string,
+    plan: RingPlan,
+  ): Promise<string[]> {
+    const { ringOrders, log } = this.deps;
+
+    try {
+      switch (plan.strategy) {
+        case 'ROUND_ROBIN': {
+          const { departmentId, memberOrder } = plan.rotation;
+          return roundRobinQueue(
+            memberOrder,
+            plan.userIds,
+            await ringOrders.takeRoundRobinStart(departmentId, memberOrder),
+          );
+        }
+        case 'LONGEST_IDLE':
+          return longestIdleQueue(
+            plan.userIds,
+            await ringOrders.lastCallEnds(plan.userIds),
+          );
+        default:
+          return plan.userIds;
+      }
+    } catch (error) {
+      log.warn(
+        { err: error, conversationUuid, strategy: plan.strategy },
+        'Could not read the ring order; ringing the member order from the first member',
+      );
+      return plan.userIds;
+    }
+  }
+
+  /**
    * Ring everybody who can take the call. Resolves to the users whose ring
    * the call recorded: nobody, when it ended while they were being offered
    * it.
@@ -2833,7 +2907,9 @@ export class CallFlow {
    * Change the call's state, with the events that report the change, then
    * tell the softphones of an end it wrote and let go of whoever the change
    * stopped occupying, so a user is free for another call the moment this
-   * one no longer needs them rather than when the claim runs out.
+   * one no longer needs them rather than when the claim runs out. Whoever
+   * the change took off the call after talking on it has just ended their
+   * last call, which is what a longest-idle department rings by.
    */
   private async changeCall<R>(
     conversationUuid: string,
@@ -2853,6 +2929,10 @@ export class CallFlow {
       }
     }
     if (update.after !== update.before) {
+      await this.recordCallEnds(
+        conversationUuid,
+        usersWhoStoppedTalking(update.before, update.after),
+      );
       await this.letGo(
         conversationUuid,
         usersLetGo(update.before, update.after),
@@ -2875,6 +2955,27 @@ export class CallFlow {
       this.deps.log.warn(
         { err: error, conversationUuid: event.conversationUuid },
         'Failed to announce the end of a call to the softphones',
+      );
+    }
+  }
+
+  private async recordCallEnds(
+    conversationUuid: string,
+    userIds: string[],
+  ): Promise<void> {
+    if (userIds.length === 0) {
+      return;
+    }
+
+    try {
+      await this.deps.ringOrders.recordCallEnds(userIds);
+    } catch (error) {
+      // Not retried: the call is over for them either way. A lost end only
+      // leaves an older one on record, so a longest-idle department rings
+      // them a little sooner than it should until their next call ends.
+      this.deps.log.warn(
+        { err: error, conversationUuid, userIds },
+        'Failed to record when users last ended a call',
       );
     }
   }
