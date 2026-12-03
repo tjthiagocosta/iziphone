@@ -132,6 +132,51 @@ describe('AvailabilityService', () => {
       ).resolves.toEqual({ offered: ['user-1'], refused: [] });
     });
 
+    test('offers a second call to a user on the one call it may wait behind', async () => {
+      const { service, offers } = buildService();
+      await service.occupy('CAcall1', ['user-1']);
+
+      const offer = await service.offerCall(['user-1'], callFor('CAcall2'), {
+        waitingBehind: new Map([['user-1', 'CAcall1']]),
+      });
+
+      expect(offer).toEqual({ offered: ['user-1'], refused: [] });
+      expect(offers()).toEqual([
+        expect.objectContaining({ payload: callFor('CAcall2') }),
+      ]);
+    });
+
+    test('a call to wait behind counts only for the user it is named for', async () => {
+      const { service } = buildService();
+      await service.occupy('CAcall1', ['user-1', 'user-2']);
+
+      await expect(
+        service.offerCall(['user-1', 'user-2'], callFor('CAcall2'), {
+          waitingBehind: new Map([['user-1', 'CAcall1']]),
+        }),
+      ).resolves.toEqual({
+        offered: ['user-1'],
+        refused: [{ userId: 'user-2', reason: 'busy' }],
+      });
+    });
+
+    test('a user claimed by another call between the read and the claim is not offered a third', async () => {
+      const { service, store, beforeNextClaim } = buildService();
+      await service.occupy('CAcall1', ['user-1']);
+      beforeNextClaim(async () => {
+        await store.claim('user-1', 'CAcall3', null);
+      });
+
+      await expect(
+        service.offerCall(['user-1'], callFor('CAcall2'), {
+          waitingBehind: new Map([['user-1', 'CAcall1']]),
+        }),
+      ).resolves.toEqual({
+        offered: [],
+        refused: [{ userId: 'user-1', reason: 'busy' }],
+      });
+    });
+
     test('of two calls reaching for one free user at once, only one gets them', async () => {
       const { service } = buildService();
 

@@ -154,6 +154,13 @@ export interface CallState {
   /** The other party is on hold, by the hold button or by a pending transfer. */
   held?: boolean;
   /**
+   * The agent on the call set it aside to talk on another: everybody they
+   * talk to here is on hold (`held` too), and their own leg stays, muted, so
+   * that the other call is not heard or recorded here. Only Resume brings
+   * the call back. See `call-waiting.ts`.
+   */
+  hostAside?: true;
+  /**
    * The teammate a transfer is for. Set for as long as it is undecided:
    * while their ring is in `rings`, and, asked first, while they talk.
    */

@@ -7,7 +7,7 @@ import {
   type UserAvailability,
 } from '@repo/dto';
 import type { FastifyBaseLogger } from 'fastify';
-import type { CallOffer } from '../calls/index.js';
+import type { CallOffer, CallOfferOptions } from '../calls/index.js';
 import { decideAvailability } from './availability-rule.js';
 import type {
   AvailabilityStore,
@@ -54,9 +54,13 @@ export class AvailabilityService {
   /**
    * Offer the call to every connected softphone of those users who can take
    * it, claiming each one first. A user the call already claims is offered
-   * it again.
+   * it again. A user named in `waitingBehind` may be on that one call too.
    */
-  async offerCall(userIds: string[], call: IncomingCall): Promise<CallOffer> {
+  async offerCall(
+    userIds: string[],
+    call: IncomingCall,
+    options?: CallOfferOptions,
+  ): Promise<CallOffer> {
     const { store, presence, io } = this.deps;
     const { conversationUuid } = call;
 
@@ -70,6 +74,7 @@ export class AvailabilityService {
           user,
           sockets.get(user.userId) ?? [],
           conversationUuid,
+          options?.waitingBehind?.get(user.userId),
         ),
       })),
     );
@@ -240,6 +245,7 @@ export class AvailabilityService {
     firstRead: StoredAvailability,
     firstSocketIds: string[],
     conversationUuid: string,
+    waitingBehind?: string,
   ): Promise<ClaimOutcome> {
     const { store, presence, log } = this.deps;
     const { userId } = firstRead;
@@ -259,6 +265,7 @@ export class AvailabilityService {
           calls: stored.calls,
         },
         conversationUuid,
+        waitingBehind,
       );
       if (state !== 'available') {
         return { state };

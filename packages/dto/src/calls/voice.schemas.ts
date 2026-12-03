@@ -56,11 +56,27 @@ export const OutboundGrantRefusalSchema = z.enum([
 ]);
 
 /**
+ * Why an answer while on another call was refused. `on-call-elsewhere`: the
+ * call the user is on is in another window, which did not name it.
+ * `cannot-hold`: that call cannot be set aside now (a transfer or an add is
+ * under way, or nobody on it can be held). `two-calls`: the user already has
+ * a call set aside. `provider-error`: setting the call aside failed, and it
+ * is as it was.
+ */
+export const AnswerOfferRefusalSchema = z.enum([
+  'on-call-elsewhere',
+  'cannot-hold',
+  'two-calls',
+  'provider-error',
+]);
+
+/**
  * What pressing Answer on an offered call comes to. `granted`: the call is
  * held for this user for a few seconds and the softphone joins it by placing
  * a call with the grant. `being-answered`: somebody pressed first and is
  * joining; if they do not make it the call is there to answer again.
  * `gone`: the offer is over (answered, timed out, the caller left).
+ * `refused`: the user is on another call that could not be set aside.
  */
 export const AnswerOfferResponseSchema = z.discriminatedUnion('outcome', [
   z.object({
@@ -75,7 +91,35 @@ export const AnswerOfferResponseSchema = z.discriminatedUnion('outcome', [
     answeringUserId: z.string(),
   }),
   z.object({ outcome: z.literal('gone') }),
+  z.object({
+    outcome: z.literal('refused'),
+    reason: AnswerOfferRefusalSchema,
+  }),
 ]);
+
+/**
+ * The body of an answer. `setAside` names the user's own leg on the call
+ * they are on in this window; the controller holds that call while they take
+ * this one. Without it, an answer while on a call is refused.
+ */
+export const AnswerOfferSchema = z.object({
+  setAside: z.string().min(1).optional(),
+});
+
+/**
+ * The body of a resume. `setAside` names the user's own leg on the call they
+ * are talking on, which is set aside before the call resumed comes back.
+ */
+export const ResumeCallSchema = z.object({
+  setAside: z.string().min(1).optional(),
+});
+
+/** The call is back; `setAside` is the other call's id when it was held. */
+export const VoiceResumeResponseSchema = z.object({
+  success: z.literal(true),
+  conversationUuid: z.string(),
+  setAside: z.string().optional(),
+});
 
 /** The calls ringing for the user right now, oldest first. */
 export const RingingOffersResponseSchema = z.object({
@@ -195,6 +239,16 @@ export const CallControlRefusalSchema = z.enum([
   'number-is-line',
   /** Nobody added to the call is there to remove. */
   'no-party',
+  /** The call is set aside while the agent is on another; Resume first. */
+  'call-set-aside',
+  /** Resume is for a call the agent set aside, and this one is not. */
+  'not-set-aside',
+  /** The agent's other call is in another window, which did not name it. */
+  'on-call-elsewhere',
+  /** The agent's other call cannot be set aside now. */
+  'cannot-hold',
+  /** The agent is on more than one other call. */
+  'two-calls',
 ]);
 
 /** Most teammates one availability request may ask about. */
@@ -292,6 +346,10 @@ export type OutboundGrantRequest = z.infer<typeof OutboundGrantRequestSchema>;
 export type OutboundGrantResponse = z.infer<typeof OutboundGrantResponseSchema>;
 export type OutboundGrantRefusal = z.infer<typeof OutboundGrantRefusalSchema>;
 export type AnswerOfferResponse = z.infer<typeof AnswerOfferResponseSchema>;
+export type AnswerOfferRefusal = z.infer<typeof AnswerOfferRefusalSchema>;
+export type AnswerOffer = z.infer<typeof AnswerOfferSchema>;
+export type ResumeCall = z.infer<typeof ResumeCallSchema>;
+export type VoiceResumeResponse = z.infer<typeof VoiceResumeResponseSchema>;
 export type RingingOffersResponse = z.infer<typeof RingingOffersResponseSchema>;
 export type VoiceHangupResponse = z.infer<typeof VoiceHangupResponseSchema>;
 export type HoldCall = z.infer<typeof HoldCallSchema>;

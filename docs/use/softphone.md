@@ -51,8 +51,9 @@ Your teammates see only that you are in do not disturb, never until when.
 ## When you are busy
 
 While you are on a call, nobody else can reach you: you are not sent a second
-call. A call to your own number goes to your voicemail without ringing, and a
-department call rings the teammates who are free. This starts as soon as you
+call, unless call waiting (below) is on. A call to your own number goes to
+your voicemail without ringing, and a department call rings the teammates who
+are free. This starts as soon as you
 dial out or start ringing for a call, and lasts until that call is over. It
 includes the time the call is on hold, and the time you are handing it to a
 teammate.
@@ -68,7 +69,20 @@ whether a department's calls ring you while you are busy is the department's
 own call waiting setting, which an administrator sets. Do not disturb still
 holds back every call.
 
-Call waiting rings you as a second call once the call controller supports it; until then the setting is stored and shown, and a call to your own number while you are busy goes to your voicemail as described above.
+A second call rings you only while you are on exactly one call that you can
+put on hold: you are the one talking on it, and no transfer, ask or add of
+someone still ringing is going on. You are never rung for a third call.
+Answering the second call holds the first: its other party hears hold music,
+and the first call does not hear you, or record you, while you talk on the
+second. Declining stops your ring only, as for any call. You can switch back
+to the first call at any time, which holds the second the same way; if the
+first cannot come back, you stay talking on the second. When the
+call you are talking on ends, the other stays on hold until you bring it back;
+it never comes back by itself. Both calls stay in the window you answered in:
+another window of yours cannot answer a second call. While a call is on hold
+this way, it can only be brought back or ended.
+
+The softphone shows the second call once its part lands; until then the second call rings unseen while you are on the first, appears if the first ends while it still rings, and otherwise goes to your voicemail when its ring runs out.
 
 ## Placing a call
 
@@ -306,3 +320,4 @@ ringing before you answer, the card goes away.
 
 - [Voicemail and recordings](voicemail-and-recordings.md)
 - [Departments and routing](../admin/departments-and-routing.md) — what decides who a call rings
+- [0040. A second call waits behind the first](../decisions/0040-a-second-call-waits-behind-the-first.md) — call waiting

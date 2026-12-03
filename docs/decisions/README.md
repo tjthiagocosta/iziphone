@@ -52,6 +52,7 @@ would otherwise ask "why not the obvious way?".
 | [0037](0037-a-number-can-leave-iziphone-and-stay-on-the-account.md) | A number can leave iziphone and stay on the Twilio account | 2026-12-03 |
 | [0038](0038-a-call-names-an-outside-number-that-was-added-to-it.md) | A call names an outside number that was added to it | 2026-12-03 |
 | [0039](0039-a-teammate-is-rung-by-the-offer-too.md) | A teammate is rung by the offer too | 2026-12-03 |
+| [0040](0040-a-second-call-waits-behind-the-first.md) | A second call waits behind the first | 2026-12-03 |
 | [0041](0041-ring-orders-and-ringing-before-the-hold-music.md) | Ring orders, and ringing before the hold music | 2026-12-03 |
 | [0042](0042-do-not-disturb-for-a-while.md) | Do not disturb for a while | 2026-12-03 |
 | [0043](0043-a-member-can-be-left-out-of-a-departments-ring.md) | A member can be left out of a department's ring | 2026-12-03 |

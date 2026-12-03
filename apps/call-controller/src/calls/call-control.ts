@@ -53,6 +53,12 @@ export const REFUSAL_MESSAGES: Record<CallControlRefusal, string> = {
   'number-on-call': 'That number is already on this call',
   'number-is-line': 'A call cannot add the line it is on',
   'no-party': 'Nobody added to this call is there to remove',
+  'call-set-aside':
+    'This call is on hold while you are on another; resume it first',
+  'not-set-aside': 'This call is not waiting to be resumed',
+  'on-call-elsewhere': 'You are on a call in another window',
+  'cannot-hold': 'Your other call cannot be put on hold right now',
+  'two-calls': 'You are already on two calls',
 };
 
 /**
@@ -92,7 +98,7 @@ export function holdableLegsOf(state: CallState): string[] {
  * another call, the leg of an agent who already handed the call over and the
  * leg of a teammate added to the call all fail.
  */
-function isHost(
+export function isHost(
   state: CallState,
   leg: LegMetadata,
   request: CallControlRequest,
@@ -129,6 +135,11 @@ function refuseUnlessOnConnectedCall(
     holdableLegsOf(state).length === 0
   ) {
     return 'not-connected';
+  }
+
+  // Only Resume brings back a call the agent set aside for another.
+  if (state.hostAside) {
+    return 'call-set-aside';
   }
 
   return null;
@@ -277,6 +288,9 @@ export function refuseRemoveParty(
   }
   if (state.ending) {
     return 'not-connected';
+  }
+  if (state.hostAside) {
+    return 'call-set-aside';
   }
   return state.addition ? null : 'no-party';
 }

@@ -218,3 +218,19 @@ export function planInboundCall(
     whenNobodyIsAvailable: 'no-agents',
   };
 }
+
+/**
+ * Whether a call to this number that finds nobody free may ring the people
+ * it rings who are on a call, as a second call. A user's own number follows
+ * their own setting; a department's only when it rings everyone at once, so
+ * a one-at-a-time order never rings anybody who is busy. Absent reads as off.
+ */
+export function allowsCallWaiting(routing: CachedRouting): boolean {
+  if (routing.type === 'USER') {
+    return routing.userCallWaiting === true;
+  }
+  return (
+    routing.settings?.openHoursRoutingType === 'SIMULTANEOUS' &&
+    routing.settings.callWaiting === true
+  );
+}

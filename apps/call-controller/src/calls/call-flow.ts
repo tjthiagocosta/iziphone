@@ -20,6 +20,7 @@ import {
 } from '@repo/events';
 import type { FastifyBaseLogger } from 'fastify';
 import {
+  allowsCallWaiting,
   type InboundCallPlan,
   longestIdleQueue,
   maskPhoneNumber,
@@ -74,6 +75,14 @@ import {
   usersLetGo,
   usersWhoStoppedTalking,
 } from './call-state.js';
+import {
+  callsUserIsOn,
+  markAside,
+  planAnswerBeside,
+  planResume,
+  refuseResume,
+  waitingBehindFor,
+} from './call-waiting.js';
 import {
   admitOutboundCall,
   decideOutboundGrant,
@@ -166,6 +175,15 @@ export interface CallOffer {
   refused: Array<{ userId: string; reason: UnavailableReason }>;
 }
 
+/**
+ * How an offer may reach a user who is on a call. `waitingBehind` maps a
+ * user to the one call they may stay on while this one rings them as a
+ * second call; the flow names only calls the user can set aside.
+ */
+export interface CallOfferOptions {
+  waitingBehind?: ReadonlyMap<string, string>;
+}
+
 /** What the flow needs from the realtime layer, without depending on it. */
 export interface CallRealtime {
   /**
@@ -174,7 +192,11 @@ export interface CallRealtime {
    * released or runs out, no other call is offered to them. A user this call
    * already claims can be offered it again.
    */
-  offerCall(userIds: string[], call: IncomingCall): Promise<CallOffer>;
+  offerCall(
+    userIds: string[],
+    call: IncomingCall,
+    options?: CallOfferOptions,
+  ): Promise<CallOffer>;
   /**
    * Claim users for this call whatever their availability, for a call they
    * placed themselves: busy or on do not disturb, an agent may still dial.
@@ -219,6 +241,7 @@ export type CallFlowTelephony = Pick<
   | 'takeAnswerGrant'
   | 'hangupConversation'
   | 'holdConversation'
+  | 'muteHost'
   | 'safeHangup'
   | 'fetchLegStatus'
   | 'redirectLegToVoicemail'
@@ -489,9 +512,19 @@ export class CallFlow {
   async answerOffer(
     conversationUuid: string,
     userId: string,
+    setAsideLeg?: string,
   ): Promise<AnswerOfferResponse> {
     const { telephony, log } = this.deps;
     const now = new Date();
+
+    const beside = planAnswerBeside(
+      userId,
+      await this.callsOn(userId, conversationUuid),
+      setAsideLeg,
+    );
+    if (beside.kind === 'refuse') {
+      return { outcome: 'refused', reason: beside.reason };
+    }
 
     const update = await this.changeCall(conversationUuid, (draft) => ({
       result: decideAnswer(draft, userId, now),
@@ -504,10 +537,21 @@ export class CallFlow {
     // Their ring now lasts as long as the call is kept for them, which may
     // be past the check its first deadline was given.
     this.checkRingsAt(conversationUuid, new Date(decision.until), now);
+    // Before the grant: the softphone joins this call the moment it has
+    // one, and nobody on the other may hear it.
+    if (beside.kind === 'set-aside' && !beside.already) {
+      const refusal = await this.setCallAside(beside.call, userId);
+      if (refusal) {
+        await this.stopKeepingFor(conversationUuid, userId);
+        return { outcome: 'refused', reason: refusal };
+      }
+    }
+    // Stamped now, not when Answer was pressed: setting the other call
+    // aside may have taken a few round trips the grant should not pay for.
     const grant = await telephony.issueAnswerGrant({
       conversationUuid,
       userId,
-      createdAt: now.toISOString(),
+      createdAt: new Date().toISOString(),
     });
     log.info(
       { conversationUuid, userId },
@@ -752,7 +796,9 @@ export class CallFlow {
         // at once rather than ringing anybody.
         const ringing = ringsOneAtATime(plan.strategy)
           ? await this.ringNextInOrder(callSid)
-          : (await this.ringAllAtOnce(state, ringQueue ?? [])).length > 0;
+          : (await this.ringAllAtOnce(state, ringQueue ?? [])).length > 0 ||
+            (allowsCallWaiting(routed) &&
+              (await this.ringBehindCalls(state, ringQueue ?? [])).length > 0);
 
         return ringing
           ? telephony.buildConferenceTwiml(state, caller, {
@@ -1151,6 +1197,59 @@ export class CallFlow {
     await telephony.hangupConversation(conversationUuid);
 
     return update.after;
+  }
+
+  /**
+   * The agent brings back a call they set aside to take another. The call
+   * they are talking on, which this window names (`setAsideLeg`), is set
+   * aside first, so Resume swaps the two; a call already set aside stays so.
+   * Resolves with the call set aside, if one was. A Resume that cannot
+   * bring the call back leaves the agent where they were: the other call
+   * the swap set aside is taken back, as far as Twilio allows.
+   */
+  async resumeCall(
+    request: CallControlRequest,
+    setAsideLeg?: string,
+  ): Promise<CallControlResult<{ setAside?: string }>> {
+    const call = await this.loadControlledCall(request);
+    if (!call.ok) {
+      return call;
+    }
+
+    const refusal = refuseResume(call.state, call.leg, request);
+    if (refusal) {
+      return { ok: false, refusal };
+    }
+
+    const { conversationUuid } = call.state;
+    const plan = planResume(
+      request.userId,
+      await this.callsOn(request.userId, conversationUuid),
+      setAsideLeg,
+    );
+    if (plan.kind === 'refuse') {
+      return { ok: false, refusal: plan.reason };
+    }
+
+    let setAside: CallState | undefined;
+    if (plan.kind === 'set-aside' && !plan.already) {
+      const failure = await this.setCallAside(plan.call, request.userId);
+      if (failure) {
+        return { ok: false, refusal: failure };
+      }
+      setAside = plan.call;
+    }
+
+    const failure = await this.bringCallBack(call.state, request.userId);
+    if (failure) {
+      if (setAside) {
+        await this.takeBackSetAside(setAside, request.userId);
+      }
+      return { ok: false, refusal: failure };
+    }
+    return setAside
+      ? { ok: true, conversationUuid, setAside: setAside.conversationUuid }
+      : { ok: true, conversationUuid };
   }
 
   /** The agent on the call holds the other party, or brings them back. */
@@ -2300,6 +2399,262 @@ export class CallFlow {
         await this.tellParties(update.before, update.after, plan.reason);
         return;
     }
+  }
+
+  // A second call -----------------------------------------------------------
+
+  /**
+   * Every call going on now, as its state reads: what a second call is
+   * decided on, since only the calls know who can set theirs aside.
+   */
+  private async liveCallStates(): Promise<CallState[]> {
+    const { telephony } = this.deps;
+    const states = await Promise.all(
+      (await telephony.liveCallIds()).map((conversationUuid) =>
+        telephony.getCallState(conversationUuid),
+      ),
+    );
+    return states.filter((state): state is CallState => state !== null);
+  }
+
+  /** The calls besides `except` that the user is on now. */
+  private async callsOn(userId: string, except: string): Promise<CallState[]> {
+    return callsUserIsOn(userId, await this.liveCallStates(), except);
+  }
+
+  /**
+   * Ring, as a second call, those of these users who are on a call they
+   * could set aside, for a call that found none of them free and whose
+   * number lets it. Resolves to the users whose ring the call recorded.
+   */
+  private async ringBehindCalls(
+    state: CallState,
+    userIds: string[],
+  ): Promise<string[]> {
+    const waitingBehind = waitingBehindFor(
+      userIds,
+      await this.liveCallStates(),
+      state.conversationUuid,
+    );
+    if (waitingBehind.size === 0) {
+      return [];
+    }
+    const offer = await this.deps.realtime.offerCall(
+      [...waitingBehind.keys()],
+      ringOfferOf(state),
+      { waitingBehind },
+    );
+    return this.startRings(state, offer.offered);
+  }
+
+  /**
+   * Set the call aside for the agent to talk on another: everybody they
+   * talk to on it is held, then their own leg muted, then it is recorded.
+   * Resolves to why it could not be, with the call as it was, or to null
+   * once it is aside, or once it is over and there is nothing to set aside.
+   */
+  private async setCallAside(
+    state: CallState,
+    userId: string,
+  ): Promise<'cannot-hold' | 'provider-error' | null> {
+    const { conversationUuid } = state;
+    const { telephony, log } = this.deps;
+
+    let held: boolean | null | 'parties-changed';
+    try {
+      held = await this.setHold(conversationUuid, true, userId, {
+        additionId: state.addition?.id ?? null,
+      });
+    } catch (error) {
+      log.warn(
+        { err: error, conversationUuid },
+        'Failed to hold a call to set it aside',
+      );
+      return 'provider-error';
+    }
+    if (held === 'parties-changed') {
+      return 'cannot-hold';
+    }
+    if (held === null) {
+      return null;
+    }
+
+    let muted: boolean | null = false;
+    try {
+      muted = held ? await telephony.muteHost(conversationUuid, true) : false;
+    } catch (error) {
+      log.warn(
+        { err: error, conversationUuid },
+        "Failed to mute the agent's leg on a call being set aside",
+      );
+    }
+    if (muted === null) {
+      return null;
+    }
+    if (!muted) {
+      await this.undoSetAside(state, userId);
+      return 'provider-error';
+    }
+
+    // Decided again on the call as it is now: a transfer or an add taken
+    // while Twilio was busy would otherwise find its agent gone.
+    let marked: CallStateUpdate<boolean> | null;
+    try {
+      marked = await this.changeCall(conversationUuid, (draft) => ({
+        result: markAside(draft, userId, true),
+      }));
+    } catch (error) {
+      // Unrecorded, the call could never be resumed, so what Twilio
+      // applied is taken back and the agent refused as for Twilio itself.
+      // The write may have landed before the error reached us, so the
+      // mark is cleared too.
+      log.warn(
+        { err: error, conversationUuid },
+        'Failed to record a call set aside',
+      );
+      await this.takeBackSetAside(state, userId);
+      return 'provider-error';
+    }
+    if (marked && !marked.result) {
+      await this.undoSetAside(state, userId);
+      return 'cannot-hold';
+    }
+    return null;
+  }
+
+  /**
+   * Take back what setting the call aside applied, as far as it went: the
+   * agent's leg unmuted, and everybody resumed unless the call was on hold
+   * before or a transfer now holds it. Each is tried whether or not the
+   * other worked, and a failure is only logged: the agent is refused either
+   * way, and the call is left as close to how it was as Twilio allows.
+   */
+  private async undoSetAside(state: CallState, userId: string): Promise<void> {
+    const { conversationUuid } = state;
+    const { telephony, log } = this.deps;
+
+    try {
+      await telephony.muteHost(conversationUuid, false);
+    } catch (error) {
+      log.error(
+        { err: error, conversationUuid },
+        "Failed to unmute the agent's leg on a call that could not be set aside",
+      );
+    }
+    if (state.held) {
+      return;
+    }
+    try {
+      const latest = await telephony.getCallState(conversationUuid);
+      if (latest && !latest.pendingTransferToUserId) {
+        await this.setHold(conversationUuid, false, userId);
+      }
+    } catch (error) {
+      log.error(
+        { err: error, conversationUuid },
+        'Failed to take back the hold of a call that could not be set aside',
+      );
+    }
+  }
+
+  /**
+   * Take back a set-aside that went through, for a swap that could not
+   * finish: what Twilio applied is undone, then the mark cleared. The mark
+   * goes last so that, if the write fails, a Resume on the call still
+   * finds it aside and brings it back.
+   */
+  private async takeBackSetAside(
+    state: CallState,
+    userId: string,
+  ): Promise<void> {
+    const { conversationUuid } = state;
+    await this.undoSetAside(state, userId);
+    try {
+      await this.changeCall(conversationUuid, (draft) => ({
+        result: markAside(draft, userId, false),
+      }));
+    } catch (error) {
+      this.deps.log.error(
+        { err: error, conversationUuid },
+        'Failed to record that a call is no longer set aside',
+      );
+    }
+  }
+
+  /**
+   * Bring back a call the agent set aside: their leg unmuted, then everybody
+   * they talk to resumed, then it is recorded. Resolves to why it could not
+   * be, with the call still aside, or to null once it is back.
+   */
+  private async bringCallBack(
+    state: CallState,
+    userId: string,
+  ): Promise<'call-gone' | 'provider-error' | null> {
+    const { conversationUuid } = state;
+    const { telephony, log } = this.deps;
+
+    try {
+      const muted = await telephony.muteHost(conversationUuid, false);
+      if (muted === null) {
+        return 'call-gone';
+      }
+      if (muted) {
+        return 'provider-error';
+      }
+    } catch (error) {
+      log.warn(
+        { err: error, conversationUuid },
+        "Failed to unmute the agent's leg on a call set aside",
+      );
+      return 'provider-error';
+    }
+
+    let held: boolean | null | 'parties-changed' = true;
+    try {
+      held = await this.setHold(conversationUuid, false, userId);
+    } catch (error) {
+      log.warn(
+        { err: error, conversationUuid },
+        'Failed to resume a call set aside',
+      );
+    }
+    if (held === null) {
+      return 'call-gone';
+    }
+    if (held !== false) {
+      // Nobody hears the agent here, so their leg is muted again rather
+      // than have this call record the other one.
+      await telephony
+        .muteHost(conversationUuid, true)
+        .catch((error: unknown) => {
+          log.error(
+            { err: error, conversationUuid },
+            "Failed to mute the agent's leg again on a call that stayed aside",
+          );
+        });
+      return 'provider-error';
+    }
+
+    await this.changeCall(conversationUuid, (draft) => ({
+      result: markAside(draft, userId, false),
+    }));
+    return null;
+  }
+
+  /**
+   * The call is no longer kept for the user who pressed Answer and was
+   * refused: the next to press gets it.
+   */
+  private async stopKeepingFor(
+    conversationUuid: string,
+    userId: string,
+  ): Promise<void> {
+    await this.changeCall(conversationUuid, (draft) => {
+      if (draft.answering?.userId === userId) {
+        draft.answering = undefined;
+      }
+      return { result: undefined };
+    });
   }
 
   // Ringing ------------------------------------------------------------------

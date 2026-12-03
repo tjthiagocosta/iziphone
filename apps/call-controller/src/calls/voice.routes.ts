@@ -1,6 +1,7 @@
 import {
   AddCallPartySchema,
   type AnswerOfferResponse,
+  AnswerOfferSchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   type AvailabilityLookupResponse,
@@ -14,6 +15,7 @@ import {
   OutboundGrantRequestSchema,
   type OutboundGrantResponse,
   type OwnAvailabilityResponse,
+  ResumeCallSchema,
   type RingingOffersResponse,
   type Role,
   TransferCallSchema,
@@ -22,6 +24,7 @@ import {
   type VoiceCallPartyResponse,
   type VoiceHangupResponse,
   type VoiceHoldResponse,
+  type VoiceResumeResponse,
   type VoiceTokenResponse,
   type VoiceTransferCancelResponse,
   type VoiceTransferCompleteResponse,
@@ -38,8 +41,10 @@ import type { TelephonyService } from './telephony.service.js';
 /*
  * What the softphone calls directly: a Twilio access token to register the
  * browser, the grant to place an outbound call on, the calls ringing the
- * user and the grant to answer one on, and the controls an agent
- * has over a call they are on: hang up, hold, transfer (blind, or asking
+ * user and the grant to answer one on (setting aside the call the agent is
+ * on, when there is one), and the controls an agent
+ * has over a call they are on: hang up, hold, resume a call set aside,
+ * transfer (blind, or asking
  * the teammate first and then handing the call over or taking it back), add
  * a third person or take them off again, and read back who is on the call;
  * and who can take
@@ -86,6 +91,7 @@ export interface VoiceRouteOptions {
     | 'answerOffer'
     | 'ringingOffersOf'
     | 'holdCall'
+    | 'resumeCall'
     | 'transferCall'
     | 'cancelTransfer'
     | 'completeAskedTransfer'
@@ -124,6 +130,11 @@ const REFUSAL_STATUS: Record<CallControlRefusal, number> = {
   'number-on-call': 409,
   'number-is-line': 409,
   'no-party': 409,
+  'call-set-aside': 409,
+  'not-set-aside': 409,
+  'on-call-elsewhere': 409,
+  'cannot-hold': 409,
+  'two-calls': 409,
 };
 
 export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
@@ -229,12 +240,21 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
   fastify.post<{ Params: { conversationUuid: string } }>(
     '/api/voice/offers/:conversationUuid/answer',
     { preHandler: requireAuth },
-    async (request) => {
+    async (request, reply) => {
       const user = requireUser(request);
+
+      const body = AnswerOfferSchema.safeParse(request.body ?? {});
+      if (!body.success) {
+        return reply.status(400).send({
+          error: 'Bad Request',
+          message: 'setAside must name a call leg',
+        });
+      }
 
       return (await flow.answerOffer(
         request.params.conversationUuid,
         user.id,
+        body.data.setAside,
       )) satisfies AnswerOfferResponse;
     },
   );
@@ -321,6 +341,46 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         conversationUuid: result.conversationUuid,
         held: result.held,
       } satisfies VoiceHoldResponse;
+    },
+  );
+
+  fastify.post<{ Params: { legUuid: string } }>(
+    '/api/voice/calls/:legUuid/resume',
+    { preHandler: requireAuth },
+    async (request, reply) => {
+      const user = requireUser(request);
+      const { legUuid } = request.params;
+
+      const body = ResumeCallSchema.safeParse(request.body ?? {});
+      if (!body.success) {
+        return reply.status(400).send({
+          error: 'Bad Request',
+          message: 'setAside must name a call leg',
+        });
+      }
+
+      const result = await flow.resumeCall(
+        { userId: user.id, legUuid },
+        body.data.setAside,
+      );
+      if (!result.ok) {
+        return refuse(reply, result.refusal);
+      }
+
+      request.log.info(
+        {
+          userId: user.id,
+          conversationUuid: result.conversationUuid,
+          setAside: result.setAside,
+        },
+        'Resumed a call set aside',
+      );
+
+      return {
+        success: true,
+        conversationUuid: result.conversationUuid,
+        ...(result.setAside ? { setAside: result.setAside } : {}),
+      } satisfies VoiceResumeResponse;
     },
   );
 

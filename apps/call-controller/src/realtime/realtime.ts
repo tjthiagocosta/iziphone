@@ -9,7 +9,7 @@ import type {
 } from '@repo/dto';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Redis } from 'ioredis';
-import type { CallOffer } from '../calls/index.js';
+import type { CallOffer, CallOfferOptions } from '../calls/index.js';
 import { AvailabilityService } from './availability.service.js';
 import { AvailabilityStore } from './availability-store.js';
 import {
@@ -40,7 +40,11 @@ export interface Realtime {
    * Offer a call to those of these users who can take it, claiming each one
    * for it first; resolves to who was offered it and why the others were not.
    */
-  offerCall(userIds: string[], call: IncomingCall): Promise<CallOffer>;
+  offerCall(
+    userIds: string[],
+    call: IncomingCall,
+    options?: CallOfferOptions,
+  ): Promise<CallOffer>;
   /** Claim users for a call they placed, whatever their availability. */
   occupy(conversationUuid: string, userIds: string[]): Promise<void>;
   /** Let go of users a call no longer occupies. */
@@ -122,7 +126,8 @@ export function createRealtime(deps: RealtimeDependencies): Realtime {
   });
 
   return {
-    offerCall: (userIds, call) => availability.offerCall(userIds, call),
+    offerCall: (userIds, call, options) =>
+      availability.offerCall(userIds, call, options),
     occupy: (conversationUuid, userIds) =>
       availability.occupy(conversationUuid, userIds),
     release: (conversationUuid, userIds) =>

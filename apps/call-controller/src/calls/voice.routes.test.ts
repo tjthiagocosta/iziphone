@@ -9,6 +9,7 @@ import {
   type OwnAvailabilityResponse,
   RingingOffersResponseSchema,
   type UserAvailability,
+  VoiceResumeResponseSchema,
   VoiceTransferCompleteResponseSchema,
 } from '@repo/dto';
 import { signJWT } from '@repo/events';
@@ -74,6 +75,13 @@ function buildFlow() {
     })),
     holdCall: vi.fn<() => Promise<CallControlResult<{ held: boolean }>>>(
       async () => ({ ok: true, conversationUuid: 'CAcall1', held: true }),
+    ),
+    resumeCall: vi.fn<() => Promise<CallControlResult<{ setAside?: string }>>>(
+      async () => ({
+        ok: true,
+        conversationUuid: 'CAcall1',
+        setAside: 'CAcall2',
+      }),
     ),
     transferCall: vi.fn<
       () => Promise<CallControlResult<{ targetUserId: string }>>
@@ -413,6 +421,7 @@ describe('voiceRoutes', () => {
       expect(flow.answerOffer).toHaveBeenCalledExactlyOnceWith(
         'CAcall1',
         'user-1',
+        undefined,
       );
     });
 
@@ -422,6 +431,7 @@ describe('voiceRoutes', () => {
       expect(flow.answerOffer).toHaveBeenCalledExactlyOnceWith(
         'CAcall1',
         'user-1',
+        undefined,
       );
     });
 
@@ -441,6 +451,38 @@ describe('voiceRoutes', () => {
         );
       },
     );
+
+    test('passes on the leg of the call the window sets aside', async () => {
+      await answer({ authorization }, { setAside: 'CAleg1' });
+
+      expect(flow.answerOffer).toHaveBeenCalledExactlyOnceWith(
+        'CAcall1',
+        'user-1',
+        'CAleg1',
+      );
+    });
+
+    test('answers 400 to a call to set aside that names nothing', async () => {
+      const response = await answer({ authorization }, { setAside: '' });
+
+      expect(response.statusCode).toBe(400);
+      expect(flow.answerOffer).not.toHaveBeenCalled();
+    });
+
+    test('answers 200 with a refusal to answer behind another call', async () => {
+      flow.answerOffer.mockResolvedValue({
+        outcome: 'refused',
+        reason: 'on-call-elsewhere',
+      });
+
+      const response = await answer();
+
+      expect(response.statusCode).toBe(200);
+      expect(AnswerOfferResponseSchema.parse(response.json())).toEqual({
+        outcome: 'refused',
+        reason: 'on-call-elsewhere',
+      });
+    });
   });
 
   describe('POST /api/voice/calls/:legUuid/hangup', () => {
@@ -650,6 +692,77 @@ describe('voiceRoutes', () => {
       flow.holdCall.mockResolvedValue({ ok: false, refusal });
 
       const response = await hold({ hold: true });
+
+      expect(response.statusCode).toBe(status);
+      expect(response.json()).toEqual({
+        error: 'Refused',
+        message,
+        code: refusal,
+      });
+    });
+  });
+
+  describe('POST /api/voice/calls/:legUuid/resume', () => {
+    const resume = (payload?: Record<string, unknown>) =>
+      app.inject({
+        method: 'POST',
+        url: '/api/voice/calls/CAleg1/resume',
+        headers: { authorization },
+        ...(payload ? { payload } : {}),
+      });
+
+    test('brings the call back for the caller of the request, setting aside the call the window names', async () => {
+      const response = await resume({ setAside: 'CAleg2' });
+
+      expect(response.statusCode).toBe(200);
+      expect(VoiceResumeResponseSchema.parse(response.json())).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+        setAside: 'CAcall2',
+      });
+      expect(flow.resumeCall).toHaveBeenCalledExactlyOnceWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        'CAleg2',
+      );
+    });
+
+    test('takes no body when there is no other call to set aside', async () => {
+      flow.resumeCall.mockResolvedValue({
+        ok: true,
+        conversationUuid: 'CAcall1',
+      });
+
+      const response = await resume();
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toEqual({
+        success: true,
+        conversationUuid: 'CAcall1',
+      });
+      expect(flow.resumeCall).toHaveBeenCalledWith(
+        { userId: 'user-1', legUuid: 'CAleg1' },
+        undefined,
+      );
+    });
+
+    test('answers 400 to a call to set aside that is not a leg', async () => {
+      const response = await resume({ setAside: 42 });
+
+      expect(response.statusCode).toBe(400);
+      expect(flow.resumeCall).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['not-on-call', 403, 'Only the agent on the call can do that'],
+      ['not-set-aside', 409, 'This call is not waiting to be resumed'],
+      ['on-call-elsewhere', 409, 'You are on a call in another window'],
+      ['cannot-hold', 409, 'Your other call cannot be put on hold right now'],
+      ['two-calls', 409, 'You are already on two calls'],
+      ['provider-error', 502, 'The phone provider did not accept the request'],
+    ] as const)('refuses with %s as %i', async (refusal, status, message) => {
+      flow.resumeCall.mockResolvedValue({ ok: false, refusal });
+
+      const response = await resume();
 
       expect(response.statusCode).toBe(status);
       expect(response.json()).toEqual({

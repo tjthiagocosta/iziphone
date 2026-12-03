@@ -225,8 +225,8 @@ own `STATUS_UNKNOWN_AFTER_MS` because they deploy separately. See
 
 Hold, transfer and adding a party are not commands. The softphone asks the
 call controller for them directly (`POST /api/voice/calls/:legUuid/hold`,
-`/transfer`, `/transfer/cancel`, `/transfer/complete`, `/party` and
-`/party/remove`, with the realtime JWT), because only the controller can
+`/resume`, `/transfer`, `/transfer/cancel`, `/transfer/complete`, `/party`
+and `/party/remove`, with the realtime JWT), because only the controller can
 check the request against the live call and answer with what happened. How a
 transfer ended reaches the softphones as the `call_transfer_outcome` socket
 event. Who is on a call the host added somebody to reaches the host's and an
@@ -342,6 +342,24 @@ ring that runs out is a transfer or add with no answer. `ring.ts` says what
 a ring on a call is for (`ringPurposeOf`). The controller never asks Twilio
 to call a softphone. See
 [0039](../decisions/0039-a-teammate-is-rung-by-the-offer-too.md).
+
+**A second call waits behind the first.** With call waiting on (a user's own
+for their number, a department's for ringing everyone at once;
+`allowsCallWaiting` in `routing/inbound-plan.ts`), a call that rang nobody
+free rings, as a second call, those on exactly one call they could set aside.
+The flow finds them from the live calls' state (`waitingBehindFor` in
+`calls/call-waiting.ts`) and passes `waitingBehind` to the offer, whose claim
+then lets that one call stand (`decideAvailability`). The second call is
+answered with a call of its own, as any offer is, so every call keeps its own
+Twilio call and conference. The softphone answers it with a second,
+unregistered `Device` once its part lands. Answering it names the agent's own
+leg on the first (`setAside` in the answer's body), and before the grant the
+controller holds everybody the agent talks to there and mutes the agent's leg
+there (`muteHost`), recording `hostAside` on the call's state; the answer is
+`refused` with a reason when it cannot. `POST /api/voice/calls/:legUuid/resume`
+brings a call set aside back, setting the other aside first when the window
+names it, and taking that back when the call cannot return. See
+[0040](../decisions/0040-a-second-call-waits-behind-the-first.md).
 
 **Realtime to the browser.** The call controller runs Socket.IO with the Redis
 adapter, so it can scale horizontally. Users authenticate to the socket with a

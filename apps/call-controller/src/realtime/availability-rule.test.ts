@@ -42,6 +42,31 @@ describe('decideAvailability', () => {
       'busy',
     );
   });
+
+  test('the one call a second call may wait behind leaves the user available for it', () => {
+    expect(decideAvailability({ ...free, calls: ['CA1'] }, 'CA2', 'CA1')).toBe(
+      'available',
+    );
+    expect(
+      decideAvailability({ ...free, calls: ['CA1', 'CA2'] }, 'CA2', 'CA1'),
+    ).toBe('available');
+  });
+
+  test('a user on two calls is never offered a third', () => {
+    expect(
+      decideAvailability({ ...free, calls: ['CA1', 'CA3'] }, 'CA2', 'CA1'),
+    ).toBe('busy');
+  });
+
+  test('a call to wait behind does not get past do not disturb', () => {
+    expect(
+      decideAvailability(
+        { sockets: 1, doNotDisturb: true, calls: ['CA1'] },
+        'CA2',
+        'CA1',
+      ),
+    ).toBe('dnd');
+  });
 });
 
 describe('doNotDisturbInForce', () => {

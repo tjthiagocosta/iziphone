@@ -46,10 +46,15 @@ export interface AvailabilityFacts {
  * `forCall` is the call being offered: its own claim does not make the user
  * busy for it, which is what lets a fixed-order ring or a repeated offer come
  * back to somebody it already holds.
+ *
+ * `waitingBehind` is the one call the user may stay on while `forCall` rings
+ * them as a second call, which the caller checked they can set aside. Any
+ * other claim still makes them busy, so nobody is ever offered a third call.
  */
 export function decideAvailability(
   facts: AvailabilityFacts,
   forCall?: string,
+  waitingBehind?: string,
 ): AvailabilityState {
   if (facts.sockets === 0) {
     return 'offline';
@@ -57,5 +62,7 @@ export function decideAvailability(
   if (facts.doNotDisturb) {
     return 'dnd';
   }
-  return facts.calls.some((call) => call !== forCall) ? 'busy' : 'available';
+  return facts.calls.some((call) => call !== forCall && call !== waitingBehind)
+    ? 'busy'
+    : 'available';
 }

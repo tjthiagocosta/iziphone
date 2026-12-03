@@ -784,6 +784,44 @@ export class TelephonyService {
     }
   }
 
+  /**
+   * Mute or unmute the agent's own leg on the call, for while they talk on
+   * another: muted, they only listen, so the other call is neither heard nor
+   * recorded here. Resolves to whether the leg is muted now, as Twilio
+   * answered, or to null when the agent's leg or the conference is gone.
+   * Rejects when Twilio refused.
+   */
+  async muteHost(
+    conversationUuid: string,
+    muted: boolean,
+  ): Promise<boolean | null> {
+    const state = await this.getCallState(conversationUuid);
+    const legUuid = state?.agentLegUuid;
+    if (!state || !legUuid) {
+      return null;
+    }
+
+    const conferenceSid = await this.findConferenceSid(state);
+    if (!conferenceSid) {
+      return null;
+    }
+
+    const { client } = this.requireVoice();
+    try {
+      const participant = await client
+        .conferences(conferenceSid)
+        .participants(legUuid)
+        .update({ muted });
+      return typeof participant.muted === 'boolean' ? participant.muted : muted;
+    } catch (error) {
+      // Twilio only manages participants who are still in the conference.
+      if (responseStatus(error) === 404) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
   private async holdLeg(
     conferenceSid: string,
     legUuid: string,

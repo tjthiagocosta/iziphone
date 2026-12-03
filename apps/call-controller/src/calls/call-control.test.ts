@@ -601,6 +601,16 @@ describe('with a party added to the call', () => {
         ),
       ).toBe('not-connected');
     });
+
+    test('refuses a call the agent set aside for another', () => {
+      expect(
+        refuseRemoveParty(
+          connectedCall({ addition: joined, hostAside: true }),
+          agentLeg(),
+          request,
+        ),
+      ).toBe('call-set-aside');
+    });
   });
 
   test('a hold is refused while the party rings and allowed once they are on the call', () => {

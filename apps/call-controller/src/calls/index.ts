@@ -10,6 +10,7 @@ export {
   CallFlow,
   type CallFlowDependencies,
   type CallOffer,
+  type CallOfferOptions,
   type CallRealtime,
 } from './call-flow.js';
 export type { CallState, LegMetadata } from './call-state.js';

@@ -171,9 +171,15 @@ choosing one hides the switch but keeps its value, so choosing ring everyone
 again brings it back as it was. Changing it is in the audit log like the
 other routing settings.
 
-Call waiting rings as a second call once the call controller supports it;
-until then the setting is stored and shown, and a call that finds every
-member busy goes to voicemail as described below.
+A member is rung as a second call only while they are on exactly one call
+they can put on hold: they are the one talking on it, and no transfer, ask or
+add of someone still ringing is going on. A member on two calls is never rung.
+Whether anybody is free is decided when the call comes in: a member who
+finishes a call while the busy members ring is not rung for it. A member who
+answers holds their first call, and switches between the two themselves (see
+[the softphone](../use/softphone.md#call-waiting)).
+
+The softphone shows the second call once its part lands; until then a member on a call does not see it ring, and the caller goes to voicemail when nobody answers within the ring duration.
 
 ### Who is rung
 
@@ -190,12 +196,13 @@ With **all members at once**, everybody else rings. With **fixed order**,
 **round robin** or **longest idle**, the call skips to the next member without
 ringing the one left out. If nobody can take it, the caller goes to voicemail
 at once, as if nobody had answered.
-Nothing holds the caller in a queue, and a busy member is never sent a second
-call.
+Nothing holds the caller in a queue, and a busy member is sent a second call
+only with [call waiting](#call-waiting) on.
 
 A call to a user's own number follows the same rule. If they are busy or in do
 not disturb, the caller goes straight to their voicemail and is told the person
-is unavailable, with no ring and no busy tone.
+is unavailable, with no ring and no busy tone, unless the user turned their own
+call waiting on and is busy on one call they can put on hold.
 
 Do not disturb is kept by the call controller in Redis, not with the user's
 settings. It stays on until the user switches it off, but restarting Redis with
@@ -236,3 +243,4 @@ directly. The snapshot's lifetime is 24 hours by default
 - [Voicemail greeting](voicemail-greeting.md)
 - [0001. Two services, one database](../decisions/0001-two-services-one-database.md) — why routing is cached
 - [0012. Call availability belongs to the controller](../decisions/0012-call-availability-belongs-to-the-controller.md) — who counts as busy, and why
+- [0040. A second call waits behind the first](../decisions/0040-a-second-call-waits-behind-the-first.md) — when a busy member is rung anyway

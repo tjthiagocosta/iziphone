@@ -1,6 +1,7 @@
 import type { CachedRouting, CachedRoutingSettings } from '@repo/events';
 import { describe, expect, test } from 'vitest';
 import {
+  allowsCallWaiting,
   chooseVoicemailGreeting,
   type GreetingProbeOutcome,
   planInboundCall,
@@ -423,5 +424,68 @@ describe('chooseVoicemailGreeting', () => {
         text: voicemailGreeting('closed-hours'),
       });
     }
+  });
+});
+
+describe('allowsCallWaiting', () => {
+  const directLine: CachedRouting = {
+    type: 'USER',
+    userId: 'user-1',
+    userName: 'Alex Example',
+    userIds: ['user-1'],
+    cachedAt: '2026-09-08T12:00:00.000Z',
+  };
+
+  test("a user's own number follows the user's own setting", () => {
+    expect(allowsCallWaiting({ ...directLine, userCallWaiting: true })).toBe(
+      true,
+    );
+    expect(allowsCallWaiting({ ...directLine, userCallWaiting: false })).toBe(
+      false,
+    );
+  });
+
+  test('is off when the setting is absent', () => {
+    expect(allowsCallWaiting(directLine)).toBe(false);
+    expect(allowsCallWaiting(department)).toBe(false);
+    expect(allowsCallWaiting({ ...department, settings: undefined })).toBe(
+      false,
+    );
+  });
+
+  test('a department that rings everyone at once follows its setting', () => {
+    expect(
+      allowsCallWaiting({
+        ...department,
+        settings: { ...settings, callWaiting: true },
+      }),
+    ).toBe(true);
+    expect(
+      allowsCallWaiting({
+        ...department,
+        settings: { ...settings, callWaiting: false },
+      }),
+    ).toBe(false);
+  });
+
+  test.each(['FIXED_ORDER', 'ROUND_ROBIN', 'LONGEST_IDLE'] as const)(
+    'a department that rings by %s never rings a busy member',
+    (openHoursRoutingType) => {
+      expect(
+        allowsCallWaiting({
+          ...department,
+          settings: { ...settings, openHoursRoutingType, callWaiting: true },
+        }),
+      ).toBe(false);
+    },
+  );
+
+  test("a department's setting does not reach a user's own number", () => {
+    expect(
+      allowsCallWaiting({
+        ...directLine,
+        settings: { ...settings, callWaiting: true },
+      }),
+    ).toBe(false);
   });
 });

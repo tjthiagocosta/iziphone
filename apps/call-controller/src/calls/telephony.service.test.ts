@@ -897,6 +897,62 @@ describe('TelephonyService', () => {
     expect(twilio.participantUpdates).toEqual([]);
   });
 
+  test("mutes and unmutes the agent's own leg, and touches nobody else", async () => {
+    const { telephony, twilio } = createFakeTelephony();
+    await telephony.createCallState(
+      inboundState({ answered: true, agentLegUuid: 'CAagent1' }),
+    );
+
+    await expect(telephony.muteHost('CAcall1', true)).resolves.toBe(true);
+    await expect(telephony.muteHost('CAcall1', false)).resolves.toBe(false);
+
+    expect(twilio.participantUpdates).toEqual([
+      {
+        conferenceSid: 'CFconference1',
+        legUuid: 'CAagent1',
+        params: { muted: true },
+      },
+      {
+        conferenceSid: 'CFconference1',
+        legUuid: 'CAagent1',
+        params: { muted: false },
+      },
+    ]);
+  });
+
+  test('a mute answers null when the call, the agent or the conference is gone, and throws what else Twilio refuses', async () => {
+    const { telephony, twilio } = createFakeTelephony();
+
+    await expect(telephony.muteHost('CAcall1', true)).resolves.toBe(null);
+
+    await telephony.createCallState(inboundState({ answered: true }));
+    await expect(telephony.muteHost('CAcall1', true)).resolves.toBe(null);
+
+    await telephony.updateCallState('CAcall1', (draft) => {
+      draft.agentLegUuid = 'CAagent1';
+      return { result: undefined };
+    });
+    twilio.failHoldOf('CAagent1', { status: 404 });
+    await expect(telephony.muteHost('CAcall1', true)).resolves.toBe(null);
+
+    twilio.failHoldOf('CAagent1', { status: 500 });
+    await expect(telephony.muteHost('CAcall1', true)).rejects.toMatchObject({
+      status: 500,
+    });
+    expect(twilio.participantUpdates).toEqual([]);
+  });
+
+  test('a mute answers null when the conference of the call is already over', async () => {
+    const { telephony, twilio } = createFakeTelephony();
+    await telephony.createCallState(
+      inboundState({ answered: true, agentLegUuid: 'CAagent1' }),
+    );
+    twilio.endConference();
+
+    await expect(telephony.muteHost('CAcall1', true)).resolves.toBe(null);
+    expect(twilio.participantUpdates).toEqual([]);
+  });
+
   test('refusal TwiML tells the agent why the call was not placed and hangs up', () => {
     const { telephony } = createFakeTelephony();
 

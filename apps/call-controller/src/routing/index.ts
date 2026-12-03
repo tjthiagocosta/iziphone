@@ -4,6 +4,7 @@ export {
 } from './business-hours.js';
 export { probeGreetingUrl } from './greeting-probe.js';
 export {
+  allowsCallWaiting,
   chooseVoicemailGreeting,
   type GreetingProbeOutcome,
   type InboundCallPlan,

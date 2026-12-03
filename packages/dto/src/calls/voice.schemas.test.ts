@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest';
 import {
   AddCallPartySchema,
   AnswerOfferResponseSchema,
+  AnswerOfferSchema,
   AVAILABILITY_LOOKUP_MAX_USERS,
   AvailabilityLookupQuerySchema,
   CallControlRefusalSchema,
@@ -13,11 +14,13 @@ import {
   OutboundGrantRequestSchema,
   OutboundGrantResponseSchema,
   OwnAvailabilityResponseSchema,
+  ResumeCallSchema,
   RingingOffersResponseSchema,
   TransferCallSchema,
   VoiceCallPartyResponseSchema,
   VoiceHangupResponseSchema,
   VoiceHoldResponseSchema,
+  VoiceResumeResponseSchema,
   VoiceTokenResponseSchema,
   VoiceTransferCancelResponseSchema,
   VoiceTransferCompleteResponseSchema,
@@ -182,6 +185,34 @@ describe('answering an offered call', () => {
     expect(
       AnswerOfferResponseSchema.safeParse({ outcome: 'refused' }).success,
     ).toBe(false);
+  });
+
+  test('an answer refused while on another call says why, from a closed set', () => {
+    for (const reason of [
+      'on-call-elsewhere',
+      'cannot-hold',
+      'two-calls',
+      'provider-error',
+    ]) {
+      expect(
+        AnswerOfferResponseSchema.parse({ outcome: 'refused', reason }),
+      ).toEqual({ outcome: 'refused', reason });
+    }
+    expect(
+      AnswerOfferResponseSchema.safeParse({
+        outcome: 'refused',
+        reason: 'busy',
+      }).success,
+    ).toBe(false);
+  });
+
+  test('an answer may name the leg of the call the window sets aside, and only a leg', () => {
+    expect(AnswerOfferSchema.parse({})).toEqual({});
+    expect(AnswerOfferSchema.parse({ setAside: 'CAleg1' })).toEqual({
+      setAside: 'CAleg1',
+    });
+    expect(AnswerOfferSchema.safeParse({ setAside: '' }).success).toBe(false);
+    expect(AnswerOfferSchema.safeParse({ setAside: 1 }).success).toBe(false);
   });
 
   test('the calls ringing a user are read back as the offers they were sent', () => {
@@ -490,5 +521,43 @@ describe('availability', () => {
         doNotDisturb: true,
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('resuming a call set aside', () => {
+  test('the request may name the leg of the call to set aside in its place', () => {
+    expect(ResumeCallSchema.parse({})).toEqual({});
+    expect(ResumeCallSchema.parse({ setAside: 'CAleg2' })).toEqual({
+      setAside: 'CAleg2',
+    });
+    expect(ResumeCallSchema.safeParse({ setAside: '' }).success).toBe(false);
+  });
+
+  test('the response names the call set aside, when there was one', () => {
+    const swapped = {
+      success: true,
+      conversationUuid: 'CAcall1',
+      setAside: 'CAcall2',
+    };
+
+    expect(VoiceResumeResponseSchema.parse(swapped)).toEqual(swapped);
+    expect(
+      VoiceResumeResponseSchema.parse({
+        success: true,
+        conversationUuid: 'CAcall1',
+      }),
+    ).toEqual({ success: true, conversationUuid: 'CAcall1' });
+  });
+
+  test('a call set aside has refusals of its own', () => {
+    for (const code of [
+      'call-set-aside',
+      'not-set-aside',
+      'on-call-elsewhere',
+      'cannot-hold',
+      'two-calls',
+    ]) {
+      expect(CallControlRefusalSchema.safeParse(code).success).toBe(true);
+    }
   });
 });
