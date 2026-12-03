@@ -261,7 +261,10 @@ function answerAsSignedInAgent(api: FakeApi): void {
   );
   api.answer(
     'GET /api/auth/jwt-token',
-    ok(AuthTokenResponseSchema, { token: 'realtime-token' }),
+    ok(AuthTokenResponseSchema, {
+      token: 'realtime-token',
+      expiresInSeconds: 600,
+    }),
   );
   api.answer('GET /api/user/departments', departmentsLoaded);
   api.answer(

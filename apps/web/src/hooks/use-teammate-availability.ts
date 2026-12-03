@@ -41,14 +41,11 @@ export function useTeammateAvailability({
     }
 
     let isCurrent = true;
-    // One token serves every read while the list is open, which is minutes
-    // at most against the token's hour; a failed read drops it, in case it
-    // was the token that failed.
-    let token: Promise<string> | null = null;
     const ids = idList.split(',');
+    // A fresh token for every read: a list can stay open for longer than a
+    // token lasts.
     const read = () => {
-      token ??= getRealtimeToken();
-      token
+      getRealtimeToken()
         .then((realtimeToken) => fetchAvailability(realtimeToken, ids))
         .then(
           (users) => {
@@ -63,7 +60,6 @@ export function useTeammateAvailability({
             // it, so an unknown teammate stays pickable rather than wrongly
             // shown as away.
             console.error('Failed to read teammates availability', error);
-            token = null;
             if (isCurrent) {
               setAvailability(new Map());
             }

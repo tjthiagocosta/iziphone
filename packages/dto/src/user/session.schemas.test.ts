@@ -1,8 +1,30 @@
 import { describe, expect, test } from 'vitest';
 import {
   AuthMeResponseSchema,
+  AuthTokenResponseSchema,
   SessionListResponseSchema,
 } from './session.schemas.js';
+
+describe('AuthTokenResponseSchema', () => {
+  test('accepts a token with how long it is good for', () => {
+    expect(
+      AuthTokenResponseSchema.parse({
+        token: 'a-realtime-token',
+        expiresInSeconds: 600,
+      }),
+    ).toEqual({ token: 'a-realtime-token', expiresInSeconds: 600 });
+  });
+
+  test.each([
+    ['no lifetime', { token: 'a-realtime-token' }],
+    [
+      'a lifetime of nothing',
+      { token: 'a-realtime-token', expiresInSeconds: 0 },
+    ],
+  ])('rejects a token with %s', (_name, answer) => {
+    expect(AuthTokenResponseSchema.safeParse(answer).success).toBe(false);
+  });
+});
 
 describe('AuthMeResponseSchema', () => {
   test('accepts the user the API answers with', () => {

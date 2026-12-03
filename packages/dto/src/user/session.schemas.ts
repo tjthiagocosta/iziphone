@@ -18,9 +18,14 @@ export const AuthMeResponseSchema = z.object({
   user: AuthenticatedUserSchema,
 });
 
-/** The short-lived token that authenticates the realtime socket. */
+/**
+ * The short-lived token that authenticates to the call controller, with how
+ * many seconds from now it is good for: a duration rather than an instant, so
+ * that a client whose clock is wrong still renews it in time.
+ */
 export const AuthTokenResponseSchema = z.object({
   token: z.string(),
+  expiresInSeconds: z.number().int().positive(),
 });
 
 /** One of the user's own sign-ins, as `GET /api/sessions` lists them. */

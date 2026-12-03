@@ -1,6 +1,8 @@
 'use client';
 
 import {
+  AuthRefreshedSchema,
+  type AuthTokenResponse,
   type CallEnded,
   CallEndedSchema,
   CallOfferWithdrawnSchema,
@@ -23,13 +25,18 @@ import { fetchRingingOffers } from '@/lib/api/call-controller';
 import { CALL_CONTROLLER_URL } from '@/lib/api/client';
 import { withdrawsOffer } from '@/lib/telephony/call-roster';
 import { offerAfterReadBack } from '@/lib/telephony/incoming-offer';
+import {
+  nextTokenRefreshInMs,
+  type TokenRefreshOutcome,
+} from '@/lib/telephony/token-refresh';
 
 type CallSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
 export interface CallSocketOptions {
   /** Absent while signed out; the socket is then closed. */
   userId: string | undefined;
-  getRealtimeToken: () => Promise<string>;
+  /** A fresh realtime token, with how many seconds it is good for. */
+  getRealtimeToken: () => Promise<AuthTokenResponse>;
   /** How a transfer this user started, or was rung for, turned out. */
   onTransferOutcome?: (outcome: CallTransferOutcome) => void;
   /** Who is on a call this user hosts, was added to, or was being added to. */
@@ -60,17 +67,16 @@ export interface CallSocketState {
   clearIncomingCall: (offer: IncomingCall) => void;
 }
 
-/** The realtime token lives an hour; a long-lived socket renews it before then. */
-const TOKEN_REFRESH_MS = 45 * 60 * 1000;
-
-/** Backoff for retrying a handshake the controller rejected. */
+/** Backoff for retrying a handshake the controller rejected, or a drop it made. */
 const RETRY_MIN_MS = 1000;
 const RETRY_MAX_MS = 30_000;
 
 /**
  * The socket the call controller uses to offer calls to this user. It carries
- * a fresh realtime token on every connection attempt, so a reconnect after
- * the token expired needs no special handling.
+ * a fresh realtime token on every connection attempt, and renews it while
+ * connected (`lib/telephony/token-refresh`): the controller drops a socket
+ * whose token runs out, and the socket then connects again on a fresh one as
+ * after any other drop.
  */
 export function useCallSocket({
   userId,
@@ -133,12 +139,23 @@ export function useCallSocket({
 
     let retryDelay = RETRY_MIN_MS;
     let retryTimer: number | null = null;
+    // How long the token of the latest handshake is good for.
+    let handshakeTokenLifetime: number | null = null;
+    let refreshTimer: number | null = null;
+    // Moves on every connect and drop, so that a token fetched for a socket
+    // that has since dropped, or come back, is not sent.
+    let connection = 0;
+    // How long the token sent in the renewal awaiting its answer is good for.
+    let pendingRefreshLifetime: number | null = null;
 
     const socket: CallSocket = io(CALL_CONTROLLER_URL, {
       transports: ['websocket', 'polling'],
       auth: (provide) => {
         getRealtimeTokenRef.current().then(
-          (token) => provide({ token }),
+          ({ token, expiresInSeconds }) => {
+            handshakeTokenLifetime = expiresInSeconds;
+            provide({ token });
+          },
           // Without a token the controller rejects the handshake, which
           // schedules a retry below; the API may be back by then.
           () => provide({}),
@@ -146,8 +163,79 @@ export function useCallSocket({
       },
     });
 
+    // Asks again later, after a handshake the controller refused or a drop
+    // it made itself: Socket.IO reconnects by itself only after other drops.
+    function reconnectLater(): void {
+      if (retryTimer !== null) {
+        return;
+      }
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        socket.connect();
+      }, retryDelay);
+      retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+    }
+
+    function stopRefreshing(): void {
+      if (refreshTimer !== null) {
+        window.clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      pendingRefreshLifetime = null;
+    }
+
+    function scheduleRefresh(outcome: TokenRefreshOutcome): void {
+      stopRefreshing();
+      const forConnection = connection;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = null;
+        getRealtimeTokenRef.current().then(
+          ({ token, expiresInSeconds }) => {
+            if (forConnection !== connection) {
+              return;
+            }
+            pendingRefreshLifetime = expiresInSeconds;
+            socket.emit('auth:refresh', { token });
+          },
+          (error: unknown) => {
+            if (forConnection !== connection) {
+              return;
+            }
+            console.warn(
+              `Could not renew the call controller's token: ${error instanceof Error ? error.message : 'no reason given'}`,
+            );
+            scheduleRefresh({ renewed: false });
+          },
+        );
+      }, nextTokenRefreshInMs(outcome));
+    }
+
+    socket.on('auth:refreshed', (data) => {
+      const expiresInSeconds = pendingRefreshLifetime;
+      if (expiresInSeconds === null) {
+        return;
+      }
+      const parsed = AuthRefreshedSchema.safeParse(data);
+      const renewed = parsed.success && parsed.data.success;
+      if (!renewed) {
+        console.warn(
+          `The call controller refused the renewed token: ${(parsed.success && parsed.data.error) || 'no reason given'}`,
+        );
+      }
+      scheduleRefresh(
+        renewed ? { renewed: true, expiresInSeconds } : { renewed: false },
+      );
+    });
+
     socket.on('connect', () => {
+      connection += 1;
       retryDelay = RETRY_MIN_MS;
+      if (handshakeTokenLifetime !== null) {
+        scheduleRefresh({
+          renewed: true,
+          expiresInSeconds: handshakeTokenLifetime,
+        });
+      }
       setIsConnected(true);
       socket.emit('register_user', {
         deviceInfo: { userAgent: navigator.userAgent.slice(0, 512) },
@@ -163,7 +251,7 @@ export function useCallSocket({
       const changesBefore = offerChanges.current;
       getRealtimeTokenRef
         .current()
-        .then(fetchRingingOffers)
+        .then(({ token }) => fetchRingingOffers(token))
         .then(
           (ringing) => {
             // The socket said something newer, or the user acted, meanwhile.
@@ -186,8 +274,15 @@ export function useCallSocket({
         );
     }
 
-    socket.on('disconnect', () => {
+    socket.on('disconnect', (reason) => {
+      connection += 1;
+      stopRefreshing();
       setIsConnected(false);
+      // The controller drops a socket whose token ran out, and every socket
+      // when it shuts down; Socket.IO takes either for final.
+      if (reason === 'io server disconnect') {
+        reconnectLater();
+      }
     });
 
     socket.on('connect_error', (error) => {
@@ -197,11 +292,7 @@ export function useCallSocket({
         return;
       }
       console.error(`Call controller refused the socket: ${error.message}`);
-      retryTimer = window.setTimeout(() => {
-        retryTimer = null;
-        socket.connect();
-      }, retryDelay);
-      retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+      reconnectLater();
     });
 
     socket.on('incoming_call', (data) => {
@@ -299,21 +390,11 @@ export function useCallSocket({
       console.error(`Call controller reported an error: ${data.message}`);
     });
 
-    const refreshTimer = window.setInterval(() => {
-      if (!socket.connected) {
-        return;
-      }
-      getRealtimeTokenRef.current().then(
-        (token) => socket.emit('auth:refresh', { token }),
-        // The next reconnect fetches a token anyway.
-        () => undefined,
-      );
-    }, TOKEN_REFRESH_MS);
-
     socketRef.current = socket;
 
     return () => {
-      window.clearInterval(refreshTimer);
+      connection += 1;
+      stopRefreshing();
       if (retryTimer !== null) {
         window.clearTimeout(retryTimer);
       }

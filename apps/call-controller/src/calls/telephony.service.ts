@@ -270,6 +270,29 @@ export function createTelephonyService(deps: {
   });
 }
 
+/**
+ * Whether a 404 is the API's own answer that the user does not exist, as
+ * `/internal/users/:id/telephony` words it. A 404 from anything else on the
+ * way (a wrong URL, a proxy, a moved prefix) says nothing about the user.
+ */
+async function saysUserNotFound(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.json();
+    return (
+      typeof body === 'object' &&
+      body !== null &&
+      'error' in body &&
+      body.error === 'User not found'
+    );
+  } catch {
+    // Not JSON, so not the API's answer about the user.
+    return false;
+  }
+}
+
+/** What became of telling the API a user's telephony identity. */
+export type TelephonyIdentitySync = 'recorded' | 'user-unknown' | 'failed';
+
 export class TelephonyService {
   constructor(private readonly deps: TelephonyDependencies) {}
 
@@ -311,10 +334,11 @@ export class TelephonyService {
 
   /**
    * Tell the API which Twilio client identity a user answers to. The identity
-   * is the user id, so this is idempotent; failure only costs the API a
-   * stale column, never the call.
+   * is the user id, so this is idempotent. Answers `user-unknown` when the API
+   * says there is no such user, and `failed` when it could not be told (the
+   * API down, slow or failing), which costs it only a stale column.
    */
-  async ensureUser(userId: string): Promise<void> {
+  async ensureUser(userId: string): Promise<TelephonyIdentitySync> {
     try {
       const response = await fetch(
         `${this.deps.internalApi.url}/internal/users/${encodeURIComponent(userId)}/telephony`,
@@ -328,14 +352,23 @@ export class TelephonyService {
           signal: AbortSignal.timeout(INTERNAL_API_TIMEOUT_MS),
         },
       );
+      if (response.status === 404 && (await saysUserNotFound(response))) {
+        this.deps.log.warn(
+          { userId },
+          'The API knows no user by this telephony identity',
+        );
+        return 'user-unknown';
+      }
       if (!response.ok) {
         throw new Error(`API answered ${response.status}`);
       }
+      return 'recorded';
     } catch (error) {
       this.deps.log.warn(
         { err: error, userId },
         'Failed to record the telephony identity with the API',
       );
+      return 'failed';
     }
   }
 

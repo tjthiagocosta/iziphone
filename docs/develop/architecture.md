@@ -388,7 +388,17 @@ names it, and taking that back when the call cannot return. See
 
 **Realtime to the browser.** The call controller runs Socket.IO with the Redis
 adapter, so it can scale horizontally. Users authenticate to the socket with a
-short-lived JWT issued by the API. Each user's sockets are tracked in Redis
+realtime token, a JWT the API issues from the session that lasts ten minutes.
+Socket.IO checks it once, at the handshake, so the controller also drops the
+socket when the token runs out (`realtime/socket-auth.ts`), through the same
+disconnect as any other; a fresh token for the same user over `auth:refresh`
+moves that moment, and one for anybody else is refused. The softphone renews
+halfway through the token's life and every 30 s after a failed renewal
+(`lib/telephony/token-refresh.ts`), and connects again on a fresh token when
+the controller drops it. That is how a sign-out or a deleted user in the API
+reaches an open socket; see [Security](security.md#the-credentials-a-browser-holds)
+and [0047](../decisions/0047-the-realtime-token-is-short-and-its-expiry-is-enforced.md).
+Each user's sockets are tracked in Redis
 (`presence:sockets:*`) so an inbound call can ring every tab and device that
 user has open, and so a message arriving on a line reaches everybody who works
 it.

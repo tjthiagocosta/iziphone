@@ -1,6 +1,6 @@
 'use client';
 
-import type { AuthenticatedUser } from '@repo/dto';
+import type { AuthenticatedUser, AuthTokenResponse } from '@repo/dto';
 import { useRouter } from 'next/navigation';
 import {
   createContext,
@@ -11,7 +11,11 @@ import {
   useRef,
   useState,
 } from 'react';
-import { fetchCurrentUser, fetchRealtimeToken } from '@/lib/api/auth';
+import {
+  fetchCurrentUser,
+  fetchRealtimeToken,
+  fetchRealtimeTokenWithLifetime,
+} from '@/lib/api/auth';
 import { onSessionExpired } from '@/lib/api/client';
 import { keepAsking } from '@/lib/api/retry';
 import { authClient } from '@/lib/auth-client';
@@ -48,6 +52,8 @@ export interface AuthContextValue {
   reloadSession: () => Promise<AuthUser | null>;
   /** A fresh token for the call controller; it authenticates the socket and the voice routes. */
   getRealtimeToken: () => Promise<string>;
+  /** The same, with how many seconds it is good for, for the socket that renews it. */
+  getRealtimeTokenWithLifetime: () => Promise<AuthTokenResponse>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -207,6 +213,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     signOut,
     reloadSession,
     getRealtimeToken: fetchRealtimeToken,
+    getRealtimeTokenWithLifetime: fetchRealtimeTokenWithLifetime,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

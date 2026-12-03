@@ -1,6 +1,7 @@
 import {
   type AuthenticatedUser,
   AuthMeResponseSchema,
+  type AuthTokenResponse,
   AuthTokenResponseSchema,
   ForgotPasswordResultSchema,
   SessionListResponseSchema,
@@ -27,14 +28,17 @@ export async function fetchCurrentUser(): Promise<AuthenticatedUser | null> {
 }
 
 /**
- * A fresh short-lived token for the call controller. It authenticates the
- * realtime socket and the voice routes; fetch it when needed rather than
- * caching it, since it expires within the hour.
+ * A fresh short-lived token for the call controller, with how many seconds
+ * it is good for. It authenticates the realtime socket and the voice routes;
+ * fetch it when needed rather than caching it, since it lasts minutes.
  */
+export function fetchRealtimeTokenWithLifetime(): Promise<AuthTokenResponse> {
+  return requestApi('/api/auth/jwt-token', { schema: AuthTokenResponseSchema });
+}
+
+/** A fresh realtime token, for a use that ends long before the token does. */
 export async function fetchRealtimeToken(): Promise<string> {
-  const { token } = await requestApi('/api/auth/jwt-token', {
-    schema: AuthTokenResponseSchema,
-  });
+  const { token } = await fetchRealtimeTokenWithLifetime();
   return token;
 }
 

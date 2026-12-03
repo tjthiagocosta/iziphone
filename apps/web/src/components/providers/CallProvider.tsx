@@ -230,7 +230,12 @@ const CallContext = createContext<CallContextValue | null>(null);
  * `lastMessageActivity`.
  */
 export function CallProvider({ children }: { children: ReactNode }) {
-  const { user, getRealtimeToken, isLoading: isSessionLoading } = useAuth();
+  const {
+    user,
+    getRealtimeToken,
+    getRealtimeTokenWithLifetime,
+    isLoading: isSessionLoading,
+  } = useAuth();
   const telephony = useTelephonyClient({
     identity: user?.id,
     getRealtimeToken,
@@ -244,7 +249,7 @@ export function CallProvider({ children }: { children: ReactNode }) {
   const [callOffer, setCallOffer] = useState<IncomingCall | null>(null);
   const socket = useCallSocket({
     userId: user?.id,
-    getRealtimeToken,
+    getRealtimeToken: getRealtimeTokenWithLifetime,
     onTransferOutcome: telephony.applyTransferOutcome,
     // Only the offer names the conversation of a call answered from it.
     onCallParties: (roster) => telephony.applyCallParties(roster, callOffer),

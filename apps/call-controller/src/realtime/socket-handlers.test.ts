@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events';
+import { REALTIME_TOKEN_TTL_SECONDS } from '@repo/events';
 import type { Redis } from 'ioredis';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createFakeLogger } from '../test/fake-logger.js';
@@ -10,6 +11,7 @@ import { registerSocketHandlers } from './socket-handlers.js';
 import type { TypedSocket, TypedSocketServer } from './socket-server.js';
 
 const log = createFakeLogger();
+const TOKEN_LIFE_MS = REALTIME_TOKEN_TTL_SECONDS * 1000;
 
 /** The handlers on a server nobody has connected to yet. */
 function start(deps: ReturnType<typeof buildDeps>) {
@@ -28,25 +30,29 @@ function start(deps: ReturnType<typeof buildDeps>) {
 
   return {
     open(socketId: string) {
-      const handlers = new Map<string, (data: unknown) => Promise<void>>();
+      const handlers = new Map<string, ((data: unknown) => Promise<void>)[]>();
+      const send = async (event: string, data: unknown) => {
+        await Promise.all(
+          (handlers.get(event) ?? []).map((handler) => handler(data)),
+        );
+      };
       const socket = {
         id: socketId,
-        data: { userId: 'user-1' },
+        data: { userId: 'user-1', tokenExpiresAt: Date.now() + TOKEN_LIFE_MS },
         emit: vi.fn(),
         on: vi.fn(
           (event: string, handler: (data: unknown) => Promise<void>) => {
-            handlers.set(event, handler);
+            handlers.set(event, [...(handlers.get(event) ?? []), handler]);
           },
         ),
+        // The server's own disconnect reaches every listener, as in Socket.IO.
+        disconnect: vi.fn((_close?: boolean) => {
+          void send('disconnect', 'server namespace disconnect');
+        }),
       };
       onConnection?.(socket as unknown as TypedSocket);
 
-      return {
-        socket,
-        async send(event: string, data: unknown) {
-          await handlers.get(event)?.(data);
-        },
-      };
+      return { socket, send };
     },
   };
 }
@@ -371,6 +377,39 @@ describe('registerSocketHandlers', () => {
       message: 'Invalid call payload',
       code: 'CALL_REJECT_FAILED',
     });
+  });
+
+  test('a socket whose token runs out is dropped, and leaves as any disconnected socket does', async () => {
+    const deps = buildDeps();
+    const { socket, send } = connect(deps);
+    await send('register_user', {});
+
+    await vi.advanceTimersByTimeAsync(TOKEN_LIFE_MS - 1);
+    expect(socket.disconnect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(socket.disconnect).toHaveBeenCalledExactlyOnceWith(true);
+    expect(deps.presence.unregisterSocket).toHaveBeenCalledWith(
+      'user-1',
+      'socket-1',
+    );
+    expect(deps.onConnectionChanged.mock.calls).toEqual([
+      ['user-1'],
+      ['user-1'],
+    ]);
+    const registrations = deps.presence.registerSocket.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(3 * SOCKET_HEARTBEAT_MS);
+    expect(deps.presence.registerSocket).toHaveBeenCalledTimes(registrations);
+  });
+
+  test('a socket that disconnected leaves no timer behind', async () => {
+    const deps = buildDeps();
+    const { send } = connect(deps);
+    await send('register_user', {});
+
+    await send('disconnect', 'transport close');
+
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   test('unregisters the socket that disconnected', async () => {

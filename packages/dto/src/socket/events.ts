@@ -49,4 +49,10 @@ export interface SocketData {
   email: string;
   role: Role;
   connectedAt: string;
+  /**
+   * When the realtime token the socket last proved itself with runs out, in
+   * milliseconds since the epoch. The controller drops the socket then,
+   * unless a refresh moved it.
+   */
+  tokenExpiresAt: number;
 }

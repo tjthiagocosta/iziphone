@@ -1,4 +1,5 @@
-import { signJWT } from '@repo/events';
+import type { AuthTokenResponse } from '@repo/dto';
+import { REALTIME_TOKEN_TTL_SECONDS, signJWT } from '@repo/events';
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import { authRateLimit } from '../infra/index.js';
 import { authenticatedUser } from './plugin.js';
@@ -143,13 +144,17 @@ export const authRoutes: FastifyPluginAsync = async (fastify) => {
     async (request) => {
       const user = authenticatedUser(request);
 
-      // Short-lived on purpose: it only authenticates the realtime socket.
+      // Short-lived on purpose: the call controller never reads the session,
+      // so a sign-out or a removed user reaches it when this runs out.
       const token = await signJWT(
         { sub: user.id, email: user.email, role: user.role },
         config.authSecret,
       );
 
-      return { token };
+      return {
+        token,
+        expiresInSeconds: REALTIME_TOKEN_TTL_SECONDS,
+      } satisfies AuthTokenResponse;
     },
   );
 

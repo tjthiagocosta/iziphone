@@ -16,6 +16,7 @@ import {
 import { signJWT } from '@repo/events';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createFakeTelephony } from '../test/fake-telephony.js';
 import {
   createControllerRouteApp,
   testControllerConfig,
@@ -27,6 +28,7 @@ import type {
   OutboundGrantResult,
 } from './call-flow.js';
 import type { LegMetadata } from './call-state.js';
+import type { TelephonyIdentitySync } from './telephony.service.js';
 import { voiceRoutes } from './voice.routes.js';
 
 /** A call user-1 hosts while asking user-2 first, who has answered. */
@@ -44,7 +46,9 @@ const roster: CallParties = {
 function buildTelephony() {
   return {
     isConfigured: vi.fn(() => true),
-    ensureUser: vi.fn(async () => undefined),
+    ensureUser: vi.fn<() => Promise<TelephonyIdentitySync>>(
+      async () => 'recorded',
+    ),
     generateClientJwt: vi.fn(() => 'client-jwt'),
     getLegMetadata: vi.fn<() => Promise<LegMetadata | null>>(async () => null),
     safeHangup: vi.fn(async () => undefined),
@@ -241,6 +245,86 @@ describe('voiceRoutes', () => {
       });
       expect(telephony.ensureUser).toHaveBeenCalledWith('user-1');
       expect(telephony.generateClientJwt).toHaveBeenCalledWith('user-1');
+    });
+
+    describe('as the API answers about the user', () => {
+      const fetchMock = vi.fn<typeof fetch>();
+      let withTelephony: FastifyInstance;
+
+      beforeEach(async () => {
+        vi.stubGlobal('fetch', fetchMock);
+        withTelephony = await createControllerRouteApp(voiceRoutes, {
+          registerOptions: {
+            telephony: createFakeTelephony().telephony,
+            flow,
+            availability,
+          },
+        });
+      });
+
+      afterEach(async () => {
+        await withTelephony.close();
+      });
+
+      const askForTheToken = () =>
+        withTelephony.inject({
+          method: 'GET',
+          url: '/api/voice/jwt',
+          headers: { authorization },
+        });
+
+      test('refuses with 403 when the API has no such user', async () => {
+        fetchMock.mockResolvedValue(
+          new Response(JSON.stringify({ error: 'User not found' }), {
+            status: 404,
+          }),
+        );
+
+        const response = await askForTheToken();
+
+        expect(response.statusCode).toBe(403);
+      });
+
+      test.each([
+        ['records the user', () => new Response('{}', { status: 200 })],
+        ['fails', () => new Response(null, { status: 500 })],
+        ['is unavailable', () => new Response(null, { status: 503 })],
+        [
+          'is not what answered: a 404 for an unknown route',
+          () =>
+            new Response(
+              JSON.stringify({
+                message:
+                  'Route POST:/internal/users/user-1/telephony not found',
+                error: 'Not Found',
+                statusCode: 404,
+              }),
+              { status: 404 },
+            ),
+        ],
+        [
+          'is not what answered: a 404 that is not JSON',
+          () => new Response('<html>Not Found</html>', { status: 404 }),
+        ],
+      ])('issues the token when the API %s', async (_name, answer) => {
+        fetchMock.mockImplementation(async () => answer());
+
+        const response = await askForTheToken();
+
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toMatchObject({
+          identity: 'user-1',
+          jwt: expect.any(String),
+        });
+      });
+
+      test('issues the token when the API cannot be reached', async () => {
+        fetchMock.mockRejectedValue(new TypeError('fetch failed'));
+
+        const response = await askForTheToken();
+
+        expect(response.statusCode).toBe(200);
+      });
     });
 
     test('answers 503 while Twilio is not configured', async () => {

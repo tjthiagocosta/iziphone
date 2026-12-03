@@ -176,7 +176,15 @@ export const voiceRoutes: FastifyPluginAsync<VoiceRouteOptions> = async (
         return reply.status(503).send({ error: 'Voice is not configured' });
       }
 
-      await telephony.ensureUser(user.id);
+      // The realtime token outlives a user removed meanwhile by minutes at
+      // most; this refuses them a phone in that window. An API that cannot
+      // say does not: a softphone must not go dark because the API blinked.
+      if ((await telephony.ensureUser(user.id)) === 'user-unknown') {
+        return reply.status(403).send({
+          error: 'Forbidden',
+          message: 'No such user',
+        });
+      }
       const jwt = telephony.generateClientJwt(user.id);
 
       request.log.info({ userId: user.id }, 'Issued a Twilio client token');

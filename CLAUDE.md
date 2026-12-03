@@ -58,7 +58,7 @@ softphone's ring (`ring.ts`: no call is placed to ring a softphone, for a
 call from outside or for a transfer, an ask or an add; the offer on the
 socket is the ring), the voice and webhook
 routes, the waiting caller's wait route and the ringback tone, and the Redis command and event bridges, `realtime/` the Socket.IO
-server, its auth, presence, availability (do not disturb and the sweep that
+server, its auth (a socket is dropped when its token runs out), presence, availability (do not disturb and the sweep that
 turns a timed one off, the per-user call
 claims and the pure rule over them) and the call-ended broadcast, and `health/` the
 health routes. `calls` never imports `realtime`; `app.ts` passes it in behind
@@ -75,7 +75,8 @@ mapping and response validation with the `@repo/dto` schemas; `auth.ts`,
 `user.ts`, `admin.ts` and `call-controller.ts` are the endpoint functions),
 `lib/telephony` holds the pure `TelephonySession` state machine the Twilio
 Device hook drives, the rules for the incoming call card and the ring the
-page plays for a call that rings by its offer, `lib/inbox` and `lib/conversation` the merging, paging
+page plays for a call that rings by its offer, and when the socket renews its
+realtime token, `lib/inbox` and `lib/conversation` the merging, paging
 and grouping rules the inbox and the thread are built from, `lib/call` the
 words for who handled a call and which way it went, `lib/messaging`
 whether a message can be sent here, what a failure means and how an

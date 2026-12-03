@@ -694,7 +694,7 @@ describe('TelephonyService', () => {
   test('records the telephony identity with the API', async () => {
     const { telephony } = createFakeTelephony();
 
-    await telephony.ensureUser('user-1');
+    await expect(telephony.ensureUser('user-1')).resolves.toBe('recorded');
 
     expect(fetchMock).toHaveBeenCalledWith(
       'http://localhost:3001/internal/users/user-1/telephony',
@@ -707,6 +707,66 @@ describe('TelephonyService', () => {
       }),
     );
   });
+
+  test('says so when the API knows no such user', async () => {
+    const { telephony } = createFakeTelephony();
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ error: 'User not found' }), {
+        status: 404,
+      }),
+    );
+
+    await expect(telephony.ensureUser('user-gone')).resolves.toBe(
+      'user-unknown',
+    );
+  });
+
+  test.each([
+    [
+      'a server error',
+      () => fetchMock.mockResolvedValue(new Response(null, { status: 503 })),
+    ],
+    [
+      'no answer',
+      () => fetchMock.mockRejectedValue(new TypeError('fetch failed')),
+    ],
+    [
+      'a timeout',
+      () =>
+        fetchMock.mockRejectedValue(
+          new DOMException('The operation timed out.', 'TimeoutError'),
+        ),
+    ],
+    [
+      'a 404 for a route it does not have',
+      () =>
+        fetchMock.mockResolvedValue(
+          new Response(
+            JSON.stringify({
+              message: 'Route POST:/internal/users/user-1/telephony not found',
+              error: 'Not Found',
+              statusCode: 404,
+            }),
+            { status: 404 },
+          ),
+        ),
+    ],
+    [
+      'a 404 that is not JSON',
+      () =>
+        fetchMock.mockResolvedValue(
+          new Response('<html>Not Found</html>', { status: 404 }),
+        ),
+    ],
+  ])(
+    'takes %s from the API for a failure, not for a missing user',
+    async (_name, apiFails) => {
+      const { telephony } = createFakeTelephony();
+      apiFails();
+
+      await expect(telephony.ensureUser('user-1')).resolves.toBe('failed');
+    },
+  );
 
   test('dials the number being added from the line the call is on, and leaves the state to the flow', async () => {
     const { telephony, twilio } = createFakeTelephony();

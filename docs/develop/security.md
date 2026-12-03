@@ -3,7 +3,8 @@
 For developers, and for anyone who has found a vulnerability. Covers how the
 API decides who a request is from, the rule that keeps other sites from
 changing things through a signed-in browser, where form bodies are accepted,
-how the device push tokens the API keeps are handled, and where to report a
+the three credentials a signed-in client holds and how long each lasts, how
+the device push tokens the API keeps are handled, and where to report a
 problem.
 
 ## Reporting a security issue
@@ -94,6 +95,52 @@ parsed fields. Every other route answers a form body with **415**. A new
 webhook route Twilio posts to registers the parser in its own plugin, beside
 the signature check.
 
+## The three credentials
+
+A signed-in client holds three credentials. Only the first is checked
+against the database; the call controller never reads sessions, so the other
+two are what it trusts, and their lifetimes bound how long access taken away
+in the API still works there.
+
+| Credential | Issued by | Lasts | Alone, it can |
+| --- | --- | --- | --- |
+| **Session** (the cookie, or the header) | The API, at sign-in | As configured in `apps/api/src/auth/better-auth.ts` (seven days, renewed while in use, at the time of writing) | Everything the user may do in the API, including asking for the next credential |
+| **Realtime token** (`GET /api/auth/jwt-token`) | The API, from a session | 10 minutes | Open a socket to the call controller and use its voice routes as that user: read and answer the calls ringing them, ask for a grant to place a call, control a call they are on, read and set availability, and ask for a Twilio token |
+| **Twilio access token** (`GET /api/voice/jwt` on the controller) | The controller, from a realtime token | 1 hour | Register the browser's Voice device and place a call into the controller's TwiML app. It receives no calls, and a call it places does nothing without a single-use grant, which only a live realtime token can get |
+
+The realtime token is an HS256 JWT signed with a key derived from
+`BETTER_AUTH_SECRET` (HKDF-SHA256 with a fixed label), not with the secret
+itself, and names the API as its issuer and the controller as its audience;
+`@repo/events` signs and verifies it for both services, and refuses one that
+is expired, names anybody else, or was signed any other way. The API answers
+it with `expiresInSeconds`, a duration rather than an instant, so a browser
+whose clock is wrong still renews it in time.
+
+**When access is withdrawn** (a sign-out, a revoked session, a deleted user):
+
+- The API refuses the session at once, so no new realtime token is issued.
+  The browser that signed out or lost its session is signed out of the app
+  at its next request.
+- A socket already open lasts until its token runs out, ten minutes at most:
+  the controller drops a socket at its token's expiry, and only a fresh token
+  for the same user moves that moment (`auth:refresh`; a token for anybody
+  else is refused). The softphone renews halfway through the token's life,
+  and every 30 seconds after a renewal that failed.
+- A voice route refuses the token from its expiry on, so no new grant, and so
+  no new call, can be had after ten minutes.
+- `/api/voice/jwt` answers 403 for a user the API says does not exist (its
+  `/internal/users/:id/telephony` answers 404), so a deleted user gets no
+  Twilio token even within those ten minutes. Only the API's own answer
+  counts: a 404 without its `User not found` body, such as one from a wrong
+  URL or a proxy, is taken for a failure to ask. If the API cannot be asked
+  (down, slow, a 5xx), the token is issued anyway: the softphone must not go
+  dark because the API blinked.
+- A call already in progress is not cut: it is carried by Twilio, not by the
+  socket or either token.
+
+The reasons, and what was considered instead, are in
+[decision 0047](../decisions/0047-the-realtime-token-is-short-and-its-expiry-is-enforced.md).
+
 ## Device push tokens
 
 The API keeps a push token for each phone the app is signed in on (see
@@ -110,4 +157,5 @@ of a token leaking through a log, an answer or an error is a security issue.
 - [Contributing](contributing.md)
 - [Devices](devices.md)
 - [Deploying](../operate/deploy.md) — the settings a deployment is expected to get right
+- [Architecture](architecture.md)
 - [Environment variables](../operate/environment.md) — `CORS_ORIGIN`

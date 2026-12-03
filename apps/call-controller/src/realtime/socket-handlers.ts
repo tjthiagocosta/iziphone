@@ -5,7 +5,7 @@ import {
   type PresenceService,
   SOCKET_HEARTBEAT_MS,
 } from './presence.service.js';
-import { registerTokenRefresh } from './socket-auth.js';
+import { enforceTokenLifetime } from './socket-auth.js';
 import type { TypedSocketServer } from './socket-server.js';
 
 export interface SocketHandlerDependencies {
@@ -44,7 +44,7 @@ export function registerSocketHandlers(
     const log = deps.log.child({ userId, socketId: socket.id });
 
     log.info('Socket connected');
-    registerTokenRefresh(socket, deps.authSecret);
+    enforceTokenLifetime(socket, deps.authSecret, log);
 
     let registered = false;
     let closed = false;

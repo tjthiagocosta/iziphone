@@ -1,5 +1,6 @@
+import { AuthTokenResponseSchema } from '@repo/dto';
+import { verifyJWT } from '@repo/events';
 import type { FastifyInstance } from 'fastify';
-import * as jose from 'jose';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createApiRouteApp,
@@ -136,7 +137,7 @@ describe('authRoutes', () => {
     },
   );
 
-  test('issues a socket token signed with the auth secret', async () => {
+  test('issues a realtime token for the session’s user, and says how long it is good for', async () => {
     const response = await app.inject({
       method: 'GET',
       url: '/api/auth/jwt-token',
@@ -144,15 +145,16 @@ describe('authRoutes', () => {
 
     expect(response.statusCode).toBe(200);
 
-    const body = response.json() as { token: string };
-    const verified = await jose.jwtVerify(
-      body.token,
-      new TextEncoder().encode(testApiConfig.authSecret),
-    );
+    const body = AuthTokenResponseSchema.parse(response.json());
+    const verified = await verifyJWT(body.token, testApiConfig.authSecret);
 
-    expect(verified.payload.sub).toBe('user-1');
-    expect(verified.payload.email).toBe('agent@example.com');
-    expect(verified.payload.role).toBe('ADMIN');
+    expect(verified).toMatchObject({
+      sub: 'user-1',
+      email: 'agent@example.com',
+      role: 'ADMIN',
+    });
+    expect(body.expiresInSeconds).toBe(10 * 60);
+    expect(verified.exp - verified.iat).toBe(body.expiresInSeconds);
   });
 
   test('returns the authenticated user', async () => {

@@ -37,7 +37,9 @@ sessions from the app.
 
 Deleting a user ends their sessions, removes the password they could return
 with and discards any outstanding link. Restoring them issues a fresh invite,
-since there is no password left to come back to.
+since there is no password left to come back to. A softphone they still have
+open stops taking and placing calls within ten minutes, as does one whose
+session was revoked; a call already in progress runs to its end.
 
 Their numbers go back to the reserved pool. The text conversations on those
 numbers stay attached to the deleted user and do not pass to whoever is given

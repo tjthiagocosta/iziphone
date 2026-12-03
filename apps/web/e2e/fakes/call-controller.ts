@@ -9,7 +9,7 @@
 
 import { createServer, type Server as HttpServer } from 'node:http';
 import type { ClientToServerEvents, ServerToClientEvents } from '@repo/dto';
-import { Server } from 'socket.io';
+import { Server, type Socket } from 'socket.io';
 import { CALL_CONTROLLER_PORT, WEB_URL } from '../addresses';
 
 const SOFTPHONE_CONNECTS_WITHIN_MS = 5_000;
@@ -76,12 +76,28 @@ export class FakeCallController {
   /**
    * Cuts every softphone's connection as a network drop would, and waits
    * for them to come back by themselves, as Socket.IO clients do after a
-   * drop (unlike after `reset`, which the server asks for).
+   * drop.
    */
   async dropConnections(): Promise<void> {
+    await this.dropAndAwaitReturn((socket) => socket.conn.close());
+  }
+
+  /**
+   * Disconnects every softphone the way the controller does when a socket's
+   * token runs out, or when it shuts down, and waits for them to come back.
+   * Socket.IO clients take a disconnect the server asked for as final, so
+   * coming back is the page's own doing.
+   */
+  async disconnectAsTokensRunOut(): Promise<void> {
+    await this.dropAndAwaitReturn((socket) => socket.disconnect(true));
+  }
+
+  private async dropAndAwaitReturn(
+    drop: (socket: Socket<ClientToServerEvents, ServerToClientEvents>) => void,
+  ): Promise<void> {
     const dropped = [...this.io.of('/').sockets.values()];
     for (const socket of dropped) {
-      socket.conn.close();
+      drop(socket);
     }
     const giveUpAt = Date.now() + SOFTPHONE_CONNECTS_WITHIN_MS;
     const isBack = () =>
@@ -94,6 +110,11 @@ export class FakeCallController {
       }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
+  }
+
+  /** How many times the softphones sent `event` since the last `reset`. */
+  timesReceived(event: string): number {
+    return this.received.filter((received) => received.event === event).length;
   }
 
   /** Drops the sockets and the record a previous test left behind. */
