@@ -1,3 +1,4 @@
+import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, test } from 'vitest';
 import { ApiConfigError, loadApiConfig } from './config.js';
 
@@ -35,6 +36,7 @@ describe('loadApiConfig', () => {
       callControllerPublicUrl: null,
       operatorVoiceFallbackUrl: null,
       mail: null,
+      push: null,
       storage: {
         endpoint: null,
         region: 'us-east-1',
@@ -346,5 +348,92 @@ describe('loadApiConfig', () => {
     expect(() =>
       loadApiConfig({ ...requiredEnv, DEPARTMENT_CACHE_TTL_SECONDS: '0' }),
     ).toThrowError(/DEPARTMENT_CACHE_TTL_SECONDS/);
+  });
+
+  describe('the push key', () => {
+    // Made for the test and thrown away: no real key appears anywhere.
+    const pushKey = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      .privateKey.export({ format: 'pem', type: 'pkcs8' })
+      .toString();
+    const pushEnv = {
+      APNS_KEY: pushKey,
+      APNS_KEY_ID: 'KEY0000001',
+      APNS_TEAM_ID: 'TEAM000001',
+    };
+
+    test('reads all three', () => {
+      const config = loadApiConfig({ ...requiredEnv, ...pushEnv });
+
+      expect(config.push).toEqual({
+        key: pushKey,
+        keyId: 'KEY0000001',
+        teamId: 'TEAM000001',
+      });
+    });
+
+    test('is not configured when none is set, and the API still starts', () => {
+      expect(loadApiConfig(requiredEnv).push).toBeNull();
+    });
+
+    test('reads a key whose newlines are the two characters \\n', () => {
+      const config = loadApiConfig({
+        ...requiredEnv,
+        ...pushEnv,
+        APNS_KEY: pushKey.trim().replaceAll('\n', '\\n'),
+      });
+
+      expect(config.push?.key).toBe(pushKey);
+      expect(createPrivateKey(config.push?.key ?? '').asymmetricKeyType).toBe(
+        'ec',
+      );
+    });
+
+    test.each([
+      ['APNS_KEY'],
+      ['APNS_KEY_ID'],
+      ['APNS_TEAM_ID'],
+      ['APNS_KEY', 'APNS_KEY_ID'],
+      ['APNS_KEY', 'APNS_TEAM_ID'],
+      ['APNS_KEY_ID', 'APNS_TEAM_ID'],
+    ])('refuses to start without %s, naming what is missing', (...missing) => {
+      const env: Record<string, string> = { ...requiredEnv, ...pushEnv };
+      for (const name of missing) delete env[name];
+
+      expect(() => loadApiConfig(env)).toThrowError(
+        new ApiConfigError([
+          `APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID must be set together; missing ${missing.join(', ')}`,
+        ]),
+      );
+    });
+
+    test('refuses a key that is not a P-256 private key, without printing it', () => {
+      const rsaKey = generateKeyPairSync('rsa', { modulusLength: 2048 })
+        .privateKey.export({ format: 'pem', type: 'pkcs8' })
+        .toString();
+
+      for (const notAKey of ['not-a-real-key-value', rsaKey]) {
+        let message = '';
+        try {
+          loadApiConfig({ ...requiredEnv, ...pushEnv, APNS_KEY: notAKey });
+        } catch (error) {
+          message = error instanceof Error ? error.message : String(error);
+        }
+
+        expect(message).toContain(
+          'APNS_KEY: is not an EC P-256 private key in PEM form',
+        );
+        expect(message).not.toContain(notAKey);
+        expect(message).not.toContain('PRIVATE KEY');
+      }
+    });
+
+    test.each([
+      ['APNS_KEY_ID', 'short'],
+      ['APNS_TEAM_ID', 'not-ten-chars!'],
+    ])('refuses a %s that is not ten letters and digits', (name, value) => {
+      expect(() =>
+        loadApiConfig({ ...requiredEnv, ...pushEnv, [name]: value }),
+      ).toThrowError(new RegExp(`${name}: must be`));
+    });
   });
 });

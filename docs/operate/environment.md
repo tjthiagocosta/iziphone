@@ -21,6 +21,9 @@ every variable with local defaults.
 | `TRUST_PROXY` | api | Whom to believe about `X-Forwarded-For` when deciding a client's address. `false` (the default), `true`, or the proxies' addresses or CIDR ranges. See [Deploying](deploy.md) |
 | `SMTP_URL` | api | Optional. Where to send mail, as `smtp://user:pass@host:587` or `smtps://…`. Set it together with `EMAIL_FROM` |
 | `EMAIL_FROM` | api | Optional. The `From` header, e.g. `Phone system <no-reply@example.com>`. Without these two the API sends no mail and the admin console shows every link to copy |
+| `APNS_KEY` | api | Optional. The company's push key: the text of the `.p8` file, with real line breaks or `\n` in their place. Set it together with `APNS_KEY_ID` and `APNS_TEAM_ID`. See [Call push](call-push.md) |
+| `APNS_KEY_ID` | api | Optional. The push key's 10-character Key ID |
+| `APNS_TEAM_ID` | api | Optional. The 10-character Team ID of the developer account the key belongs to. Without these three no phone is rung for a call, and `/api/server-info` does not list `call-push` |
 | `NEXT_PUBLIC_API_URL` | web | API URL the browser calls |
 | `NEXT_PUBLIC_CALL_CONTROLLER_URL` | web | Call controller URL for Socket.IO and voice tokens |
 | `WEBHOOK_BASE_URL` | api, call-controller | Public HTTPS base URL of the call controller that Twilio can reach |
@@ -50,7 +53,8 @@ No variable of their own feeds them:
 - The web app's `/.well-known/iziphone` answers `apiUrl` with
   `NEXT_PUBLIC_API_URL`, the address the web app was built to call.
 - The API's `/api/server-info` answers `callControllerUrl` with
-  `WEBHOOK_BASE_URL`, or `null` when it is unset.
+  `WEBHOOK_BASE_URL`, or `null` when it is unset, and lists `call-push` in
+  `features` when the three `APNS_*` variables are set.
 
 A stack that serves phones must have `WEBHOOK_BASE_URL` set on the API, to the
 call controller's public address. Unset, the answer is `null` and a phone app
@@ -63,4 +67,5 @@ be an address a phone can reach, not only Twilio.
 - [Object storage](object-storage.md) — which `STORAGE_*` values each provider wants
 - [Twilio configuration](twilio.md) — where the `TWILIO_*` values come from
 - [Email](email.md) — the optional SMTP pair
+- [Call push](call-push.md) — the optional push key that rings phones
 - [Deploying](deploy.md) — `TRUST_PROXY` and the reverse proxy

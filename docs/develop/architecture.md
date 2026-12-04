@@ -80,6 +80,15 @@ Redis (keys under `routing:phone:*`). Inbound webhooks resolve the destination
 from that cache. If a key is missing, the controller falls back to an HTTP call
 to the API's internal routes.
 
+**A phone is rung by a push the API sends.** A phone with the app signed in
+is woken for a call by a push through Apple's push service, sent with the
+company's own push key (`APNS_*`). Only the API holds the key and the
+devices' push tokens: the controller asks it to ring a user's phones
+(`POST /internal/phones/ring`), and reads which users have a phone that can be
+rung from a Redis set the API rewrites every 15 seconds (`phones:ringable`).
+See [Devices](devices.md#how-a-phone-is-rung) and
+[0051](../decisions/0051-a-stack-rings-its-own-phones-with-its-companys-push-key.md).
+
 **Call events flow through a Redis stream.** The call controller appends every
 call lifecycle event to one stream, `telephony:call-events`, with its channel
 and its payload, and trims what is older than seven days as it appends. The

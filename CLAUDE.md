@@ -35,7 +35,11 @@ packages/events       Redis channels, event schemas, cache types, JWT verify
 `apps/api/src` is organized by feature, not by layer: `auth/`, `calls/`,
 `departments/`, `users/`, `phone-numbers/`, `messaging/`, `devices/` (the
 phone each session is signed in on and its push tokens, under
-`/api/user/devices`), `routing/` (the
+`/api/user/devices`; the ring the call controller asks for at
+`/internal/phones/ring`, and the Redis set of users with a phone that can be
+rung), `push/` (the `PushSender` behind `fastify.pushSender`: the company's
+push key and one HTTP/2 connection per push environment, or a sender that
+reports "not configured"), `routing/` (the
 cache the call controller reads and the `/internal` routing lookups), `admin/`
 (audit log, service errors, dashboard stats), `health/`, `server-info/` (the
 public `/api/server-info`: the API version, its rule, and the feature names a

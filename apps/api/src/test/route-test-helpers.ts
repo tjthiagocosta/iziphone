@@ -10,6 +10,7 @@ import { type ApiConfig, loadApiConfig } from '../config.js';
 import { apiErrorHandler } from '../infra/index.js';
 import { InMemoryMailer, type Mailer } from '../mail/index.js';
 import { InMemoryMediaStore, type MediaStore } from '../media-store/index.js';
+import { NotConfiguredPushSender, type PushSender } from '../push/index.js';
 import { type PartialFake, partialFake } from './partial-fake.js';
 
 export const defaultAuthUser: AuthUser = {
@@ -47,6 +48,8 @@ interface CreateApiRouteAppOptions {
   mediaStore?: Partial<MediaStore>;
   /** Defaults to an in-memory mailer, whose `sent` array the test can read. */
   mailer?: Mailer;
+  /** Defaults to a stack with no push key, which rings no phone. */
+  pushSender?: PushSender;
   auth?: Partial<Auth>;
   registerOptions?: Record<string, unknown>;
   user?: AuthUser | null;
@@ -70,6 +73,10 @@ export async function createApiRouteApp(
     (options.mediaStore ?? new InMemoryMediaStore()) as MediaStore,
   );
   app.decorate('mailer', options.mailer ?? new InMemoryMailer());
+  app.decorate(
+    'pushSender',
+    options.pushSender ?? new NotConfiguredPushSender(),
+  );
   app.decorate('auth', (options.auth ?? {}) as Auth);
   app.decorate('requireAuth', async (request, reply) => {
     if (!user) {

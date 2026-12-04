@@ -88,3 +88,13 @@ then on; drop it.
   is refused with `403`. A phone's own networking sends none of them; a
   script built on a browser-style `fetch` (Node's, for one) sends
   `Sec-Fetch-Mode` by itself, so use a plain HTTP client there.
+
+## Being rung for a call
+
+A phone app registers its device with `PUT /api/user/devices/current` at
+every launch. On a stack that lists `call-push` in its
+[server info](server-info.md) `features`, the stack then rings the phone for
+every call offered to its user, with a VoIP push carrying the offer, even
+when the app is closed. The payload, what the app must do with it, and why a
+ring is never cancelled by push are in
+[Devices](devices.md#how-a-phone-is-rung).

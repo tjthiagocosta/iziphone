@@ -2,6 +2,7 @@ import { ServerInfoSchema } from '@repo/dto';
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { afterEach, describe, expect, test } from 'vitest';
 import { rateLimitPlugin } from '../infra/index.js';
+import { InMemoryPushSender } from '../push/index.js';
 import { createApiRouteApp } from '../test/route-test-helpers.js';
 import { serverInfoRoutes } from './index.js';
 
@@ -31,6 +32,31 @@ describe('serverInfoRoutes', () => {
       callControllerUrl: 'https://calls.example.com',
     });
     expect(ServerInfoSchema.parse(response.json())).toEqual(response.json());
+  });
+
+  test('lists call-push on a stack that holds a push key', async () => {
+    app = await createApiRouteApp(serverInfoRoutes, {
+      pushSender: new InMemoryPushSender(),
+    });
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/server-info',
+    });
+
+    expect(response.json()).toMatchObject({ features: ['call-push'] });
+    expect(ServerInfoSchema.parse(response.json())).toEqual(response.json());
+  });
+
+  test('lists no call-push on a stack without one', async () => {
+    app = await createApiRouteApp(serverInfoRoutes);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/api/server-info',
+    });
+
+    expect(response.json()).toMatchObject({ features: [] });
   });
 
   test('answers null for a call controller the stack was not told about', async () => {

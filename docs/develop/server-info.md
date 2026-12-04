@@ -58,7 +58,8 @@ Content-Type: application/json
 - `product` is always `iziphone`, so a client can tell it reached a stack and
   not some other server.
 - `apiVersion` is the version of the API the stack speaks. It is **1**.
-- `features` names what was added since version 1. It is empty.
+- `features` names what was added since version 1: `call-push` on a stack
+  that can ring phones, nothing otherwise (see [the names](#the-features-rule)).
 - `callControllerUrl` is the call controller's public address
   (`WEBHOOK_BASE_URL`), or `null` when the stack was not given one. Only its
   scheme, host, port and path prefix are published, with no trailing slash:
@@ -90,7 +91,15 @@ have. A name is added with the thing it names, never ahead of it. Taking a
 published name away is a removal, which only a new version may make. A client
 ignores every name it does not know.
 
-The list is empty today.
+The names today:
+
+| Name | Listed when | Means |
+|---|---|---|
+| `call-push` | The stack holds a push key (the three `APNS_*` settings, see [Call push](../operate/call-push.md)) | A phone signed in here is rung for a call by a push, even with the app closed ([Devices](devices.md#how-a-phone-is-rung)). Without it the app can sign in and register, but nothing wakes it for a call. |
+
+`call-push` is the one name that depends on how the stack is configured,
+not only on its version: a stack can drop it by losing its key, and a client
+reads it each time rather than once.
 
 ## How a client uses them
 

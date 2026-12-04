@@ -18,17 +18,32 @@ export const API_VERSION = 1;
 export const FEATURES: readonly string[] = [];
 
 /**
+ * Listed only by a stack that holds a push key: it rings a signed-in phone
+ * for a call. A stack without one has the same routes but rings no phone.
+ */
+export const CALL_PUSH_FEATURE = 'call-push';
+
+/** What this stack can do that depends on how it was configured. */
+export interface StackCapabilities {
+  callPush: boolean;
+}
+
+/**
  * What the stack tells a client it has never met. Nothing about the software
  * build, the host or the account: only what a client needs to decide whether
  * it can talk to this stack, and where.
  */
 export function describeStack(
   callControllerPublicUrl: string | null,
+  capabilities: StackCapabilities,
 ): ServerInfo {
   return {
     product: 'iziphone',
     apiVersion: API_VERSION,
-    features: [...FEATURES],
+    features: [
+      ...FEATURES,
+      ...(capabilities.callPush ? [CALL_PUSH_FEATURE] : []),
+    ],
     callControllerUrl:
       callControllerPublicUrl === null
         ? null

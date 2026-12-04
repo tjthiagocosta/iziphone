@@ -3,6 +3,7 @@ import { resolveRoutingCacheTtl } from '@repo/events';
 import { z } from 'zod';
 import type { MailConfig } from './mail/index.js';
 import type { MediaStoreConfig } from './media-store/index.js';
+import { type PushConfig, readPushKey } from './push/index.js';
 
 /*
  * Every environment variable the API reads is declared here and validated
@@ -45,6 +46,15 @@ const EnvSchema = z.object({
     )
     .optional(),
   EMAIL_FROM: z.string().min(1).optional(),
+  APNS_KEY: z.string().optional(),
+  APNS_KEY_ID: z
+    .string()
+    .regex(/^[A-Z0-9]{10}$/, 'must be the key’s 10-character id')
+    .optional(),
+  APNS_TEAM_ID: z
+    .string()
+    .regex(/^[A-Z0-9]{10}$/, 'must be the 10-character team id')
+    .optional(),
   WEBHOOK_BASE_URL: z.url().optional(),
   TWILIO_ACCOUNT_SID: z.string().optional(),
   TWILIO_AUTH_TOKEN: z.string().optional(),
@@ -136,6 +146,11 @@ export interface ApiConfig {
    * reset links then; the admin console shows them to be passed on by hand.
    */
   mail: MailConfig | null;
+  /**
+   * The company's push key, which rings the app on a phone for a call. Null
+   * when it is not configured: the API runs, and no phone is rung.
+   */
+  push: PushConfig | null;
   /** The S3-compatible bucket that holds media; only the API talks to it. */
   storage: MediaStoreConfig;
 }
@@ -188,6 +203,7 @@ export function loadApiConfig(env: NodeJS.ProcessEnv): ApiConfig {
       : null,
     operatorVoiceFallbackUrl: values.TWILIO_VOICE_FALLBACK_URL ?? null,
     mail: resolveMail(values),
+    push: resolvePush(values),
     storage: {
       endpoint: values.STORAGE_ENDPOINT ?? null,
       region: values.STORAGE_REGION,
@@ -353,6 +369,45 @@ function resolveMail(values: {
   }
 
   return { smtpUrl, from };
+}
+
+/**
+ * All three or none. The key is checked here, so a wrong one stops the API
+ * at start rather than failing every call push; the message never quotes it.
+ */
+function resolvePush(values: {
+  APNS_KEY?: string | undefined;
+  APNS_KEY_ID?: string | undefined;
+  APNS_TEAM_ID?: string | undefined;
+}): PushConfig | null {
+  const { APNS_KEY: text, APNS_KEY_ID: keyId, APNS_TEAM_ID: teamId } = values;
+  const missing = Object.entries({
+    APNS_KEY: text,
+    APNS_KEY_ID: keyId,
+    APNS_TEAM_ID: teamId,
+  })
+    .filter(([, value]) => value === undefined)
+    .map(([name]) => name);
+
+  if (missing.length === 3) {
+    return null;
+  }
+
+  if (text === undefined || keyId === undefined || teamId === undefined) {
+    throw new ApiConfigError([
+      `APNS_KEY, APNS_KEY_ID and APNS_TEAM_ID must be set together; missing ${missing.join(', ')}`,
+    ]);
+  }
+
+  const key = readPushKey(text);
+
+  if (key === null) {
+    throw new ApiConfigError([
+      'APNS_KEY: is not an EC P-256 private key in PEM form (the text of the .p8 file)',
+    ]);
+  }
+
+  return { key, keyId, teamId };
 }
 
 /**

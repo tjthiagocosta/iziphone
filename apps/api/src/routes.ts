@@ -13,7 +13,7 @@ import {
   departmentGreetingRoutes,
   userDepartmentRoutes,
 } from './departments/index.js';
-import { userDeviceRoutes } from './devices/index.js';
+import { internalPhoneRingRoutes, userDeviceRoutes } from './devices/index.js';
 import { healthRoutes } from './health/index.js';
 import { internalAuthHook } from './infra/index.js';
 import {
@@ -71,6 +71,7 @@ export const internalApiRoutes: FastifyPluginAsync<{ token: string }> = async (
 
   await fastify.register(internalRoutingRoutes);
   await fastify.register(internalUserRoutes);
+  await fastify.register(internalPhoneRingRoutes);
 };
 
 /** The whole HTTP surface of the API, grouped by who may call it. */

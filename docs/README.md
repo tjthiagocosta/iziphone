@@ -19,6 +19,7 @@ For whoever runs a stack.
 - [Twilio configuration](operate/twilio.md) — API key, TwiML application, per-number webhooks, tunnels, account settings
 - [Object storage](operate/object-storage.md) — the bucket, the provider table, the permissions its key needs
 - [Email](operate/email.md) — the optional SMTP pair, and what happens without it
+- [Call push](operate/call-push.md) — the company's push key that rings the phone app for a call, and what happens without it
 - [Environment variables](operate/environment.md) — every variable, which service reads it, what it is for
 - [Deploying](operate/deploy.md) — the production build, the reverse proxy, `TRUST_PROXY`
 - [Validation and upgrading](operate/validation.md) — the checks, and what to run after pulling
@@ -51,7 +52,7 @@ For developers.
 - [Conventions and commands](develop/conventions.md) — the daily commands and the rules a change follows
 - [Testing](develop/testing.md) — what the suite covers and the one hard rule
 - [Browser tests](develop/browser-tests.md) — the web app in a real browser against fakes: running them and writing one
-- [Devices](develop/devices.md) — the phones a user is signed in on: the record, its two routes, its lifetime, its tokens
+- [Devices](develop/devices.md) — the phones a user is signed in on: the record, its two routes, how a phone is rung, who counts as ringable, its lifetime, its tokens
 - [How a client finds a stack](develop/server-info.md) — `/.well-known/iziphone`, `/api/server-info`, the version and feature rules
 - [Contributing](develop/contributing.md) — issue first, and where the full policy lives
 - [Security](develop/security.md) — how a request is authenticated, the cross-site rule, form bodies, the three credentials and how long each lasts, and reporting a vulnerability privately

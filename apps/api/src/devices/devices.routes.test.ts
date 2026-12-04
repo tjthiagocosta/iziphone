@@ -1,9 +1,12 @@
 import type { PrismaClient } from '@repo/db';
 import { RegisteredDeviceSchema } from '@repo/dto';
+import { RINGABLE_PHONES } from '@repo/events';
 import type { FastifyInstance, FastifyPluginAsync } from 'fastify';
 import { afterEach, describe, expect, test } from 'vitest';
 import type { AuthUser } from '../auth/index.js';
+import { InMemoryPushSender } from '../push/index.js';
 import { fakeDeviceDb } from '../test/fake-device-db.js';
+import { fakeRingableRedis } from '../test/fake-ringable-redis.js';
 import { createApiRouteApp } from '../test/route-test-helpers.js';
 import { userDeviceRoutes } from './devices.routes.js';
 
@@ -71,12 +74,15 @@ describe('userDeviceRoutes', () => {
       sessionId?: string;
       user?: AuthUser | null;
       logger?: ReturnType<typeof logCapture>['logger'];
+      redis?: ReturnType<typeof fakeRingableRedis>;
     } = {},
   ): Promise<FastifyInstance> {
     const app = await createApiRouteApp(
       asSession(options.sessionId ?? 'session-1'),
       {
         db,
+        redis: (options.redis ?? fakeRingableRedis()).redis,
+        pushSender: new InMemoryPushSender(),
         user: options.user === undefined ? alex : options.user,
         logger: options.logger,
       },
@@ -268,5 +274,38 @@ describe('userDeviceRoutes', () => {
     expect(log).toContain('Device removed');
     expect(log).not.toContain(CALL_TOKEN);
     expect(log).not.toContain(NOTIFICATION_TOKEN);
+  });
+
+  test('a registered phone counts as ringable at once, and stops when removed', async () => {
+    const store = fakeDeviceDb();
+    const redis = fakeRingableRedis();
+    const app = await appFor(store.db, { redis });
+
+    await app.inject({ method: 'PUT', url: '/current', payload: registration });
+
+    expect(redis.members(RINGABLE_PHONES.KEY)).toEqual(['user-1']);
+    expect(redis.lifetimeMs(RINGABLE_PHONES.KEY)).toBe(
+      RINGABLE_PHONES.LIFETIME_MS,
+    );
+
+    await app.inject({ method: 'DELETE', url: '/current' });
+
+    expect(redis.members(RINGABLE_PHONES.KEY)).toBeNull();
+  });
+
+  test('a failed rewrite of the ringable set does not fail the registration', async () => {
+    const store = fakeDeviceDb();
+    const redis = fakeRingableRedis();
+    redis.failNext(new Error('redis down'));
+    const app = await appFor(store.db, { redis });
+
+    const response = await app.inject({
+      method: 'PUT',
+      url: '/current',
+      payload: registration,
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(store.rows()).toHaveLength(1);
   });
 });

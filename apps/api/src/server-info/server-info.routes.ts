@@ -9,7 +9,9 @@ import { describeStack } from './server-info.js';
 export const serverInfoRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/api/server-info', async () =>
     ServerInfoSchema.parse(
-      describeStack(fastify.config.callControllerPublicUrl),
+      describeStack(fastify.config.callControllerPublicUrl, {
+        callPush: fastify.pushSender.configured,
+      }),
     ),
   );
 };

@@ -4,8 +4,8 @@ For developers, and for anyone who has found a vulnerability. Covers how the
 API decides who a request is from, the rule that keeps other sites from
 changing things through a signed-in browser, where form bodies are accepted,
 the three credentials a signed-in client holds and how long each lasts, how
-the device push tokens the API keeps are handled, and where to report a
-problem.
+the device push tokens the API keeps are handled, the push key that rings
+them, and where to report a problem.
 
 ## Reporting a security issue
 
@@ -159,12 +159,33 @@ returns one and an error never quotes one (the database client's query log,
 on only in development, prints what it is given), and the record holding it
 is deleted by the database with the session that registered it. A report
 of a token leaking through a log, an answer or an error is a security issue.
+Ringing a phone does not change that: the ring route answers counts, and its
+logs name devices, users and the push service's reason, never a token.
+
+## The push key
+
+A stack that rings phones holds its company's push key (`APNS_KEY`, with
+`APNS_KEY_ID` and `APNS_TEAM_ID`; see [Call push](../operate/call-push.md)).
+It is a secret of the stack, kept with the others and never in the
+repository. With the key, anyone can send a push to any installed copy of
+any of the company's apps whose device token they also hold: wake it, and
+put a call of their choosing on its screen. Without a token it reaches no
+phone, and it reads nothing anywhere. So the key and the tokens are kept
+apart from everything else: only the API holds either, the call controller
+asks the API to ring and never sees them, and a configuration error about
+the key never prints it. A key that leaked is revoked in the company's
+developer account and replaced.
+
+A call push carries the offer, the caller's number included, through the
+push service to the phone, over TLS. It carries nothing else: no session, no
+token of ours, and not the offer's `metadata`.
 
 ## Related
 
 - [A client that is not the web app](clients.md)
 - [Contributing](contributing.md)
 - [Devices](devices.md)
+- [Call push](../operate/call-push.md) — the push key
 - [Deploying](../operate/deploy.md) — the settings a deployment is expected to get right
 - [Architecture](architecture.md)
 - [Environment variables](../operate/environment.md) — `CORS_ORIGIN`

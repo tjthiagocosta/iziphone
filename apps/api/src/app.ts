@@ -10,6 +10,11 @@ import {
 } from './calls/index.js';
 import type { ApiConfig } from './config.js';
 import {
+  RingablePhones,
+  type RingablePhonesSweep,
+  startRingablePhonesSweep,
+} from './devices/index.js';
+import {
   apiErrorHandler,
   corsOptions,
   prismaPlugin,
@@ -26,6 +31,7 @@ import {
   startInboundCatchUp,
   startOutboundStatusSweep,
 } from './messaging/index.js';
+import { pushPlugin } from './push/index.js';
 import { registerRoutes } from './routes.js';
 import { RoutingCacheService } from './routing/index.js';
 
@@ -66,6 +72,7 @@ export async function buildApp(config: ApiConfig) {
   await fastify.register(redisPlugin);
   await fastify.register(mediaStorePlugin);
   await fastify.register(mailPlugin);
+  await fastify.register(pushPlugin);
   await fastify.register(authPlugin);
   await fastify.register(rateLimitPlugin);
 
@@ -115,6 +122,12 @@ export async function buildApp(config: ApiConfig) {
     log: fastify.log,
   });
   let statusSweepSchedule: OutboundStatusSweepSchedule | null = null;
+  const ringablePhones = new RingablePhones({
+    db: fastify.db,
+    redis: fastify.redis,
+    sender: fastify.pushSender,
+  });
+  let ringableSweep: RingablePhonesSweep | null = null;
 
   fastify.addHook('onReady', async () => {
     try {
@@ -133,12 +146,14 @@ export async function buildApp(config: ApiConfig) {
     statusSweepSchedule = statusSweep
       ? startOutboundStatusSweep(statusSweep, fastify.log)
       : null;
+    ringableSweep = startRingablePhonesSweep(ringablePhones, fastify.log);
   });
 
   fastify.addHook('onClose', async () => {
     sweepSchedule?.stop();
     catchUpSchedule?.stop();
     statusSweepSchedule?.stop();
+    ringableSweep?.stop();
     await callEventSubscriber.close();
   });
 

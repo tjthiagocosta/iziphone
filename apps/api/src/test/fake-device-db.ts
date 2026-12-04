@@ -18,14 +18,34 @@ export interface DeviceRow {
 
 type DeviceWhere = {
   id?: string;
+  userId?: { in: string[] };
   sessionId?: string | { not: string };
+  session?: { expiresAt: { gt: Date } };
   callPushToken?: string;
   notificationToken?: string;
+  lastRegisteredAt?: Date;
   OR?: DeviceWhere[];
 };
 
-function matches(row: DeviceRow, where: DeviceWhere): boolean {
+function matches(
+  row: DeviceRow,
+  where: DeviceWhere,
+  sessionExpiry: (sessionId: string) => Date,
+): boolean {
   if (where.id !== undefined && row.id !== where.id) return false;
+  if (where.userId !== undefined && !where.userId.in.includes(row.userId))
+    return false;
+  if (
+    where.session !== undefined &&
+    sessionExpiry(row.sessionId).getTime() <=
+      where.session.expiresAt.gt.getTime()
+  )
+    return false;
+  if (
+    where.lastRegisteredAt !== undefined &&
+    row.lastRegisteredAt.getTime() !== where.lastRegisteredAt.getTime()
+  )
+    return false;
   if (typeof where.sessionId === 'string' && row.sessionId !== where.sessionId)
     return false;
   if (
@@ -43,7 +63,10 @@ function matches(row: DeviceRow, where: DeviceWhere): boolean {
     row.notificationToken !== where.notificationToken
   )
     return false;
-  if (where.OR && !where.OR.some((branch) => matches(row, branch)))
+  if (
+    where.OR &&
+    !where.OR.some((branch) => matches(row, branch, sessionExpiry))
+  )
     return false;
   return true;
 }
@@ -65,10 +88,19 @@ function project(
  * and puts them back as they were when the callback throws.
  * The unique violation it raises, like Postgres's, quotes no value here; the
  * real one does, which is why the service never lets it through.
+ * Every session is alive until `2030-01-01` unless `sessionExpiry` says
+ * otherwise.
  */
-export function fakeDeviceDb(seed: DeviceRow[] = []) {
+export function fakeDeviceDb(
+  seed: DeviceRow[] = [],
+  options: { sessionExpiry?: Record<string, Date> } = {},
+) {
   let rows = seed.map((row) => ({ ...row }));
   let nextId = 1;
+  const sessionExpiry = (sessionId: string) =>
+    options.sessionExpiry?.[sessionId] ?? new Date('2030-01-01T00:00:00.000Z');
+  const isMatch = (row: DeviceRow, filter: DeviceWhere) =>
+    matches(row, filter, sessionExpiry);
 
   const assertUnique = (candidate: DeviceRow) => {
     for (const row of rows) {
@@ -96,13 +128,25 @@ export function fakeDeviceDb(seed: DeviceRow[] = []) {
         where: DeviceWhere;
         select?: Partial<Record<keyof DeviceRow, true>>;
       }) => {
-        const row = rows.find((candidate) => matches(candidate, where));
+        const row = rows.find((candidate) => isMatch(candidate, where));
         return row ? project(row, select) : null;
       },
     ),
-    deleteMany: vi.fn(async ({ where }: { where: DeviceWhere }) => {
+    findMany: vi.fn(
+      async ({
+        where: filter,
+        select,
+      }: {
+        where: DeviceWhere;
+        select?: Partial<Record<keyof DeviceRow, true>>;
+      }) =>
+        rows
+          .filter((row) => isMatch(row, filter))
+          .map((row) => project(row, select)),
+    ),
+    deleteMany: vi.fn(async ({ where: filter }: { where: DeviceWhere }) => {
       const before = rows.length;
-      rows = rows.filter((row) => !matches(row, where));
+      rows = rows.filter((row) => !isMatch(row, filter));
       return { count: before - rows.length };
     }),
     upsert: vi.fn(
