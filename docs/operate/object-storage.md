@@ -13,7 +13,7 @@ and Twilio fetches outbound attachments and greetings from there.
 
 | Provider | `STORAGE_ENDPOINT` | `STORAGE_REGION` | `STORAGE_FORCE_PATH_STYLE` |
 |---|---|---|---|
-| MinIO (dev compose) | `http://localhost:9000` | `us-east-1` (any value) | `true` (the default with an endpoint; MinIO only answers path-style unless `MINIO_DOMAIN` is set) |
+| Silo, a MinIO fork (dev compose), or MinIO | `http://localhost:9000` | `us-east-1` (any value) | `true` (the default with an endpoint; both only answer path-style unless `MINIO_DOMAIN` is set) |
 | AWS S3 | leave unset | the bucket's region, e.g. `us-east-1` | `false` (the default without an endpoint) |
 | Cloudflare R2 | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` | `auto` | either; the default `true` works |
 | Backblaze B2 | the bucket's endpoint, `https://s3.<region>.backblazeb2.com` | the `<region>` part of the endpoint, e.g. `us-west-004` | either; the default `true` works |
@@ -42,7 +42,7 @@ the bucket answers; the public `/health` does not depend on it.
 and its [AWS SDK JS v3 guide](https://www.backblaze.com/docs/cloud-storage-use-the-aws-sdk-for-javascript-v3-with-backblaze-b2),
 [IDrive e2 endpoint URLs](https://www.idrive.com/s3-storage-e2/e2-endpoint-urls)
 and its [developer guide](https://www.idrive.com/s3-storage-e2/guides/create_objects),
-[MinIO `MINIO_DOMAIN`](https://docs.min.io/enterprise/aistor-object-store/reference/aistor-server/settings/core/).
+[Silo `MINIO_DOMAIN`](https://silo.pgsty.com/reference/minio-server/settings/core/).
 
 ## Related
 

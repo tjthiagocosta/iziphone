@@ -9,7 +9,7 @@ commands that start the three services.
 - Node.js 24 LTS or newer (`.nvmrc` pins 24)
 - pnpm 12 or newer (`corepack enable` installs the pinned version automatically)
 - PostgreSQL 18 and Redis 8, running locally or reachable from your machine
-- An S3-compatible bucket for MMS attachments (MinIO locally; see [Object storage](object-storage.md))
+- An S3-compatible bucket for MMS attachments (Silo, a MinIO fork, locally; see [Object storage](object-storage.md))
 - A Twilio account with a phone number, an API key and secret, and a TwiML application
 - A public HTTPS URL for Twilio webhooks during development. A [Nouva.sh](https://nouva.sh/docs/tunnels) tunnel needs nothing installed: it runs over `ssh`, and the first connection prints a link to authorise in the browser
 
@@ -22,10 +22,15 @@ dev compose file:
 docker compose -f docker-compose.dev.yml up -d
 ```
 
-It starts Postgres, Redis and MinIO, and a one-shot `minio-init` container
-creates the `iziphone-media` bucket. These match the defaults in
-`.env.example`; the MinIO console is at http://localhost:9001 with the same
-credentials. Change the passwords for anything beyond local development.
+It starts Postgres, Redis and an S3-compatible store, and a one-shot
+`minio-init` container creates the `iziphone-media` bucket. The store is
+[Silo](https://silo.pgsty.com/docs/) (`pgsty/silo` on Docker Hub), the
+community-maintained fork of MinIO: MinIO's own community images can no longer
+be pulled. It keeps MinIO's settings, data format and `mc` client, so the
+service is still called `minio` and a volume written by MinIO opens as it is.
+These match the defaults in `.env.example`; the store's console is at
+http://localhost:9001 with the same credentials. Change the passwords for
+anything beyond local development.
 
 ## Installation
 

@@ -62,7 +62,7 @@ git clone https://github.com/<your-org>/iziphone.git
 cd iziphone
 pnpm install
 cp .env.example .env                                  # then fill it in
-docker compose -f docker-compose.dev.yml up -d         # Postgres, Redis, MinIO
+docker compose -f docker-compose.dev.yml up -d         # Postgres, Redis, object storage
 pnpm db:push
 pnpm dev                                               # web :3000, api :3001, controller :3002
 pnpm --filter @repo/api bootstrap-admin --email admin@example.com
@@ -97,7 +97,7 @@ multi-tenant hosting (the system is single-organization by design); automated
 database migrations (the schema is applied with `prisma db push` for now);
 deployment configuration (Dockerfiles exist for `api` and `call-controller`, but
 there is no production compose file or reference deployment yet —
-`docker-compose.dev.yml` runs Postgres, Redis and MinIO for local development).
+`docker-compose.dev.yml` runs Postgres, Redis and an S3-compatible store for local development).
 
 ## Contributing
 

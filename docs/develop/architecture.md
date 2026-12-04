@@ -519,7 +519,7 @@ registers is not replaced every second. See
 | Authentication | [Better Auth](https://www.better-auth.com) 1.7 (sessions in a cookie or a bearer header, HS256 JWT for the call controller) |
 | Database | PostgreSQL 18 via [Prisma](https://www.prisma.io) 7 |
 | Cache, call event stream, pub/sub, routing state | Redis 8 via ioredis 6 |
-| Media storage | Any S3-compatible bucket via `@aws-sdk/client-s3` 3 (MinIO in development) |
+| Media storage | Any S3-compatible bucket via `@aws-sdk/client-s3` 3 (Silo, a MinIO fork, in development) |
 | Realtime | [Socket.IO](https://socket.io) 4 with the Redis adapter |
 | Telephony backend | [Twilio](https://www.twilio.com) Programmable Voice and Messaging (Node SDK 6) |
 | Validation | [Zod](https://zod.dev) 4 |

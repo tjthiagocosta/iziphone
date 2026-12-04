@@ -105,7 +105,7 @@ Design rule that must hold: **the call controller never touches Postgres.** It r
 ## Commands
 
 Requires Node 24 LTS and pnpm 12 (`corepack enable`). Postgres, Redis and
-MinIO come from `docker compose -f docker-compose.dev.yml up -d`.
+an S3-compatible store (Silo, a MinIO fork) come from `docker compose -f docker-compose.dev.yml up -d`.
 
 - Install: `pnpm install`
 - Typecheck: `pnpm typecheck`

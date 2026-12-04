@@ -1,4 +1,4 @@
-# Local development infrastructure only (Postgres + Redis + MinIO).
+# Local development infrastructure only (Postgres + Redis + Silo, a MinIO fork).
 # Usage: docker compose -f docker-compose.dev.yml up -d
 # Host ports can be overridden with POSTGRES_PORT / REDIS_PORT / MINIO_PORT / MINIO_CONSOLE_PORT if taken.
 services:
@@ -31,10 +31,13 @@ services:
       retries: 10
 
   # S3-compatible object storage for MMS attachments. The API reads STORAGE_* from .env;
-  # the root credentials here double as its access key. Pulled from quay.io because
-  # MinIO no longer publishes community images to Docker Hub.
+  # the root credentials here double as its access key. The image is Silo, the
+  # community-maintained fork of MinIO: MinIO's own community images can no longer be
+  # pulled from Docker Hub or quay.io. Silo keeps MinIO's command, MINIO_* settings,
+  # on-disk format and `mc` client, so the service and its volume keep their names.
+  # The digest holds the tag to the build that was tested.
   minio:
-    image: quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${STORAGE_ACCESS_KEY_ID:-iziphone}
@@ -50,9 +53,10 @@ services:
       timeout: 3s
       retries: 10
 
-  # Creates the bucket once MinIO is up, then exits. Safe to run again.
+  # Creates the bucket once the store is up, then exits. Safe to run again. The server
+  # image carries the `mc` client, so there is one image to pull.
   minio-init:
-    image: quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z
+    image: pgsty/silo:RELEASE.2026-11-12T00-00-00Z@sha256:c20d112390b9a9ce8c11b8af95ad35bcaa62f4759663c09c936cd8d2b511f329
     depends_on:
       minio:
         condition: service_healthy

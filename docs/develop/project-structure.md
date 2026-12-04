@@ -18,7 +18,7 @@ iziphone/
 │   └── events/           Redis channel names, event schemas, cache types,
 │                         JWT verification, roles and permissions
 ├── biome.json
-├── docker-compose.dev.yml  Postgres + Redis + MinIO for local development
+├── docker-compose.dev.yml  Postgres + Redis + Silo (a MinIO fork) for local development
 ├── pnpm-workspace.yaml
 ├── tsconfig.base.json    Shared compiler options (strict, NodeNext)
 ├── turbo.json
